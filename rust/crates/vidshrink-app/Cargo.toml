@@ -14,5 +14,6 @@ gpui_platform.workspace = true
 image.workspace = true
 smallvec.workspace = true
 vidshrink-core.workspace = true
+vidshrink-ffmpeg.workspace = true
 vidshrink-mpv.workspace = true
 vidshrink-ui.workspace = true

@@ -65,11 +65,39 @@ impl BenchConfig {
     }
 }
 
+#[derive(Default)]
+struct TimingSeries {
+    samples_ms: Vec<f64>,
+}
+
+impl TimingSeries {
+    fn push_ms(&mut self, ms: f64) {
+        self.samples_ms.push(ms);
+    }
+
+    fn summary_json(&self) -> String {
+        let mut sorted = self.samples_ms.clone();
+        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let p50 = percentile(&sorted, 0.50);
+        let p95 = percentile(&sorted, 0.95);
+        let p99 = percentile(&sorted, 0.99);
+        let max = sorted.last().copied().unwrap_or(0.0);
+        format!(
+            "{{ \"count\": {}, \"p50_ms\": {p50:.3}, \"p95_ms\": {p95:.3}, \"p99_ms\": {p99:.3}, \"max_ms\": {max:.3} }}",
+            sorted.len()
+        )
+    }
+}
+
 pub struct BenchRecorder {
     pub config: BenchConfig,
     pub started_at: Option<Instant>,
     last_mem_sample: Instant,
-    frame_dts_ms: Vec<f64>,
+    frame_dts: TimingSeries,
+    frame_take: TimingSeries,
+    image_wrap: TimingSeries,
+    drop_image: TimingSeries,
+    render_fn: TimingSeries,
     mem_samples: Vec<(f64, f64)>,
     pub probe_15_done: bool,
     pub probe_30_done: bool,
@@ -77,6 +105,8 @@ pub struct BenchRecorder {
     pub probe_events: Vec<String>,
     pub finished: bool,
     pub start_frames: u64,
+    pub start_overwritten: u64,
+    pub start_ui_frames_uploaded: u64,
     pub start_vo_dropped: i64,
     pub start_dec_dropped: i64,
 }
@@ -87,7 +117,11 @@ impl BenchRecorder {
             config,
             started_at: None,
             last_mem_sample: Instant::now(),
-            frame_dts_ms: Vec::with_capacity(8192),
+            frame_dts: TimingSeries::default(),
+            frame_take: TimingSeries::default(),
+            image_wrap: TimingSeries::default(),
+            drop_image: TimingSeries::default(),
+            render_fn: TimingSeries::default(),
             mem_samples: Vec::with_capacity(256),
             probe_15_done: false,
             probe_30_done: false,
@@ -95,17 +129,21 @@ impl BenchRecorder {
             probe_events: Vec::new(),
             finished: false,
             start_frames: 0,
+            start_overwritten: 0,
+            start_ui_frames_uploaded: 0,
             start_vo_dropped: 0,
             start_dec_dropped: 0,
         }
     }
 
-    pub fn mark_started(&mut self, stats: &PlaybackStats) {
+    pub fn mark_started(&mut self, stats: &PlaybackStats, ui_frames_uploaded: u64) {
         if self.started_at.is_none() {
             let now = Instant::now();
             self.started_at = Some(now);
             self.last_mem_sample = now;
             self.start_frames = stats.frames_rendered;
+            self.start_overwritten = stats.frames_overwritten;
+            self.start_ui_frames_uploaded = ui_frames_uploaded;
             self.start_vo_dropped = stats.vo_dropped_frames;
             self.start_dec_dropped = stats.decoder_dropped_frames;
             self.mem_samples.push((0.0, process_working_set_mb()));
@@ -118,6 +156,28 @@ impl BenchRecorder {
             .unwrap_or(0.0)
     }
 
+    pub fn record_stage_timings(
+        &mut self,
+        take_ms: Option<f64>,
+        wrap_ms: Option<f64>,
+        drop_ms: Option<f64>,
+        render_ms: f64,
+    ) {
+        if self.started_at.is_none() || self.finished {
+            return;
+        }
+        if let Some(v) = take_ms {
+            self.frame_take.push_ms(v);
+        }
+        if let Some(v) = wrap_ms {
+            self.image_wrap.push_ms(v);
+        }
+        if let Some(v) = drop_ms {
+            self.drop_image.push_ms(v);
+        }
+        self.render_fn.push_ms(render_ms);
+    }
+
     pub fn record_frame(&mut self, dt_secs: f64) {
         let Some(started) = self.started_at else {
             return;
@@ -125,7 +185,7 @@ impl BenchRecorder {
         if self.finished {
             return;
         }
-        self.frame_dts_ms.push(dt_secs * 1000.0);
+        self.frame_dts.push_ms(dt_secs * 1000.0);
         if self.last_mem_sample.elapsed() >= Duration::from_millis(500) {
             self.last_mem_sample = Instant::now();
             self.mem_samples
@@ -146,18 +206,17 @@ impl BenchRecorder {
         let mem_peak = self.mem_samples.iter().map(|s| s.1).fold(0.0_f64, f64::max);
         let mem_delta = mem_end - mem_t10;
 
-        let mut dts = self.frame_dts_ms.clone();
-        dts.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        let p50 = percentile(&dts, 0.50);
-        let p95 = percentile(&dts, 0.95);
-        let p99 = percentile(&dts, 0.99);
-        let max_dt = dts.last().copied().unwrap_or(0.0);
-
         let frames_rendered = stats.frames_rendered.saturating_sub(self.start_frames);
+        let overwritten_frames = stats
+            .frames_overwritten
+            .saturating_sub(self.start_overwritten);
+        let ui_uploaded_delta = ui_frames_uploaded.saturating_sub(self.start_ui_frames_uploaded);
         let vo_dropped = (stats.vo_dropped_frames - self.start_vo_dropped).max(0);
         let dec_dropped = (stats.decoder_dropped_frames - self.start_dec_dropped).max(0);
         let total_expected = (frames_rendered + vo_dropped as u64 + dec_dropped as u64).max(1);
-        let drop_pct = ((vo_dropped + dec_dropped) as f64 / total_expected as f64) * 100.0;
+        let mpv_drop_pct = ((vo_dropped + dec_dropped) as f64 / total_expected as f64) * 100.0;
+        let undelivered_pct =
+            (1.0 - (ui_uploaded_delta as f64 / frames_rendered.max(1) as f64)).max(0.0) * 100.0;
 
         let av_offset_str = if stats.av_offset_seconds.is_finite() {
             format!("{:.4}", stats.av_offset_seconds)
@@ -172,7 +231,7 @@ impl BenchRecorder {
             .collect();
 
         let json = format!(
-            "{{\n  \"video\": \"{}\",\n  \"seconds\": {:.2},\n  \"hwdec_requested\": \"{}\",\n  \"hwdec_current\": \"{}\",\n  \"native_size\": {},\n  \"video_width\": {},\n  \"video_height\": {},\n  \"render_width\": {},\n  \"render_height\": {},\n  \"frames_rendered\": {},\n  \"ui_frames_uploaded\": {},\n  \"vo_dropped_frames\": {},\n  \"decoder_dropped_frames\": {},\n  \"vo_delayed_frames\": {},\n  \"drop_percent\": {:.4},\n  \"estimated_vf_fps\": {:.2},\n  \"video_bitrate_bps\": {:.0},\n  \"av_offset_seconds\": {},\n  \"alpha_all_opaque\": {},\n  \"memory_t10_mb\": {:.2},\n  \"memory_end_mb\": {:.2},\n  \"memory_delta_mb\": {:.2},\n  \"memory_peak_mb\": {:.2},\n  \"frame_dt_p50_ms\": {:.3},\n  \"frame_dt_p95_ms\": {:.3},\n  \"frame_dt_p99_ms\": {:.3},\n  \"frame_dt_max_ms\": {:.3},\n  \"ui_probes\": [{}],\n  \"last_error\": {}\n}}\n",
+            "{{\n  \"video\": \"{}\",\n  \"seconds\": {:.2},\n  \"hwdec_requested\": \"{}\",\n  \"hwdec_current\": \"{}\",\n  \"native_size\": {},\n  \"video_width\": {},\n  \"video_height\": {},\n  \"render_width\": {},\n  \"render_height\": {},\n  \"frames_rendered\": {},\n  \"ui_frames_uploaded\": {},\n  \"overwritten_frames\": {},\n  \"undelivered_percent\": {:.4},\n  \"vo_dropped_frames\": {},\n  \"decoder_dropped_frames\": {},\n  \"vo_delayed_frames\": {},\n  \"mpv_drop_percent\": {:.4},\n  \"mpv_render_avg_ms\": {:.3},\n  \"mpv_render_max_ms\": {:.3},\n  \"mpv_alpha_avg_ms\": {:.3},\n  \"mpv_alpha_max_ms\": {:.3},\n  \"estimated_vf_fps\": {:.2},\n  \"video_bitrate_bps\": {:.0},\n  \"av_offset_seconds\": {},\n  \"alpha_all_opaque\": {},\n  \"memory_t10_mb\": {:.2},\n  \"memory_end_mb\": {:.2},\n  \"memory_delta_mb\": {:.2},\n  \"memory_peak_mb\": {:.2},\n  \"frame_dt\": {},\n  \"frame_take\": {},\n  \"image_wrap\": {},\n  \"drop_image\": {},\n  \"render_fn\": {},\n  \"ui_probes\": [{}],\n  \"last_error\": {}\n}}\n",
             escape_json(&self.config.video_path.display().to_string()),
             elapsed,
             self.config.hwdec.as_mpv_value(),
@@ -183,11 +242,17 @@ impl BenchRecorder {
             stats.render_width,
             stats.render_height,
             frames_rendered,
-            ui_frames_uploaded,
+            ui_uploaded_delta,
+            overwritten_frames,
+            undelivered_pct,
             vo_dropped,
             dec_dropped,
             stats.vo_delayed_frames,
-            drop_pct,
+            mpv_drop_pct,
+            stats.mpv_render_avg_ms,
+            stats.mpv_render_max_ms,
+            stats.mpv_alpha_avg_ms,
+            stats.mpv_alpha_max_ms,
             stats.estimated_vf_fps,
             stats.video_bitrate_bps,
             av_offset_str,
@@ -196,10 +261,11 @@ impl BenchRecorder {
             mem_end,
             mem_delta,
             mem_peak,
-            p50,
-            p95,
-            p99,
-            max_dt,
+            self.frame_dts.summary_json(),
+            self.frame_take.summary_json(),
+            self.image_wrap.summary_json(),
+            self.drop_image.summary_json(),
+            self.render_fn.summary_json(),
             probes_json.join(", "),
             stats
                 .last_error

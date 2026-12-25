@@ -12,7 +12,6 @@ use crate::ffi::{
 use crate::locator::{MpvLocateError, locate_libmpv};
 use crate::vulkan_probe::has_vulkan_device;
 use parking_lot::{Condvar, Mutex};
-use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::collections::VecDeque;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
@@ -63,6 +62,11 @@ pub struct VideoFrame {
 #[derive(Debug, Clone, Default)]
 pub struct PlaybackStats {
     pub frames_rendered: u64,
+    pub frames_overwritten: u64,
+    pub mpv_render_avg_ms: f64,
+    pub mpv_render_max_ms: f64,
+    pub mpv_alpha_avg_ms: f64,
+    pub mpv_alpha_max_ms: f64,
     pub vo_dropped_frames: i64,
     pub decoder_dropped_frames: i64,
     pub vo_delayed_frames: i64,
@@ -110,61 +114,19 @@ pub enum MpvError {
     Closed,
 }
 
-struct AlignedBuffer {
-    ptr: *mut u8,
-    layout: Layout,
+struct ReadyFrame {
     width: u32,
     height: u32,
-    stride: usize,
-    len: usize,
-}
-
-unsafe impl Send for AlignedBuffer {}
-
-impl AlignedBuffer {
-    fn new(width: u32, height: u32) -> Self {
-        let stride = (width as usize).saturating_mul(4);
-        let len = stride.saturating_mul(height as usize).max(4);
-        let layout = Layout::from_size_align(len, 64).expect("valid aligned layout");
-        let ptr = unsafe { alloc_zeroed(layout) };
-        if ptr.is_null() {
-            std::alloc::handle_alloc_error(layout);
-        }
-        Self {
-            ptr,
-            layout,
-            width,
-            height,
-            stride,
-            len,
-        }
-    }
-
-    fn as_slice(&self) -> &[u8] {
-        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
-    }
-
-    fn as_slice_mut(&mut self) -> &mut [u8] {
-        unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) }
-    }
-}
-
-impl Drop for AlignedBuffer {
-    fn drop(&mut self) {
-        if !self.ptr.is_null() {
-            unsafe {
-                dealloc(self.ptr, self.layout);
-            }
-            self.ptr = std::ptr::null_mut();
-        }
-    }
+    bgra: Vec<u8>,
+    serial: u64,
+    pts_seconds: f64,
+    alpha_all_opaque: bool,
 }
 
 struct FrameSwap {
-    front: Option<AlignedBuffer>,
-    back: Option<AlignedBuffer>,
+    front: Option<ReadyFrame>,
+    back: Option<Vec<u8>>,
     serial: u64,
-    pts_seconds: f64,
     alpha_all_opaque: bool,
     render_width: u32,
     render_height: u32,
@@ -261,6 +223,12 @@ struct MpvShared {
     viewport_height: AtomicU32,
     force_native_size: AtomicBool,
     frames_rendered: AtomicU64,
+    frames_overwritten: AtomicU64,
+    render_time_us_total: AtomicU64,
+    render_time_us_max: AtomicU64,
+    alpha_time_us_total: AtomicU64,
+    alpha_time_us_max: AtomicU64,
+    render_timing_count: AtomicU64,
     position_bits: AtomicU64,
     duration_bits: AtomicU64,
     tone_map_active: AtomicBool,
@@ -571,7 +539,6 @@ impl MpvEngine {
                 front: None,
                 back: None,
                 serial: 0,
-                pts_seconds: 0.0,
                 alpha_all_opaque: true,
                 render_width: 0,
                 render_height: 0,
@@ -590,6 +557,12 @@ impl MpvEngine {
             viewport_height: AtomicU32::new(1080),
             force_native_size: AtomicBool::new(false),
             frames_rendered: AtomicU64::new(0),
+            frames_overwritten: AtomicU64::new(0),
+            render_time_us_total: AtomicU64::new(0),
+            render_time_us_max: AtomicU64::new(0),
+            alpha_time_us_total: AtomicU64::new(0),
+            alpha_time_us_max: AtomicU64::new(0),
+            render_timing_count: AtomicU64::new(0),
             position_bits: AtomicU64::new(0.0_f64.to_bits()),
             duration_bits: AtomicU64::new(0.0_f64.to_bits()),
             tone_map_active: AtomicBool::new(false),
@@ -794,15 +767,19 @@ impl MpvEngine {
 
     pub fn set_viewport_size(&self, width: u32, height: u32) {
         if width >= 2 && height >= 2 {
-            self.runtime
+            let prev_w = self
+                .runtime
                 .shared
                 .viewport_width
-                .store(width, Ordering::Relaxed);
-            self.runtime
+                .swap(width, Ordering::Relaxed);
+            let prev_h = self
+                .runtime
                 .shared
                 .viewport_height
-                .store(height, Ordering::Relaxed);
-            self.runtime.shared.update_signal.notify();
+                .swap(height, Ordering::Relaxed);
+            if prev_w != width || prev_h != height {
+                self.runtime.shared.update_signal.notify();
+            }
         }
     }
 
@@ -823,19 +800,19 @@ impl MpvEngine {
     }
 
     pub fn take_frame_if_newer(&self, last_serial: &mut u64) -> Option<VideoFrame> {
-        let guard = self.runtime.shared.frame_gate.lock();
+        let mut guard = self.runtime.shared.frame_gate.lock();
         if guard.serial == *last_serial {
             return None;
         }
-        let front = guard.front.as_ref()?;
-        *last_serial = guard.serial;
+        let ready = guard.front.take()?;
+        *last_serial = ready.serial;
         Some(VideoFrame {
-            width: front.width,
-            height: front.height,
-            bgra: front.as_slice().to_vec(),
-            serial: guard.serial,
-            pts_seconds: guard.pts_seconds,
-            alpha_all_opaque: guard.alpha_all_opaque,
+            width: ready.width,
+            height: ready.height,
+            bgra: ready.bgra,
+            serial: ready.serial,
+            pts_seconds: ready.pts_seconds,
+            alpha_all_opaque: ready.alpha_all_opaque,
         })
     }
 
@@ -851,8 +828,18 @@ impl MpvEngine {
             (Some(v), Some(a)) if s.has_audio.load(Ordering::Relaxed) => v - a,
             _ => f64::NAN,
         };
+        let t_count = s.render_timing_count.load(Ordering::Relaxed).max(1) as f64;
         PlaybackStats {
             frames_rendered: s.frames_rendered.load(Ordering::Relaxed),
+            frames_overwritten: s.frames_overwritten.load(Ordering::Relaxed),
+            mpv_render_avg_ms: s.render_time_us_total.load(Ordering::Relaxed) as f64
+                / t_count
+                / 1000.0,
+            mpv_render_max_ms: s.render_time_us_max.load(Ordering::Relaxed) as f64 / 1000.0,
+            mpv_alpha_avg_ms: s.alpha_time_us_total.load(Ordering::Relaxed) as f64
+                / t_count
+                / 1000.0,
+            mpv_alpha_max_ms: s.alpha_time_us_max.load(Ordering::Relaxed) as f64 / 1000.0,
             vo_dropped_frames: s.get_property_i64("frame-drop-count").unwrap_or(0),
             decoder_dropped_frames: s.get_property_i64("decoder-frame-drop-count").unwrap_or(0),
             vo_delayed_frames: s.get_property_i64("vo-delayed-frame-count").unwrap_or(0),
@@ -974,14 +961,12 @@ fn compute_render_size(
     (rw, rh)
 }
 
-fn check_and_fix_alpha(buf: &mut AlignedBuffer) -> bool {
-    let w = buf.width as usize;
-    let h = buf.height as usize;
-    let stride = buf.stride;
+fn check_and_fix_alpha(pixels: &mut [u8], width: u32, height: u32, stride: usize) -> bool {
+    let w = width as usize;
+    let h = height as usize;
     if w == 0 || h == 0 {
         return true;
     }
-    let pixels = buf.as_slice_mut();
     let samples = [
         3,
         (w - 1) * 4 + 3,
@@ -1110,14 +1095,13 @@ fn render_loop(shared: Arc<MpvShared>, render_ptr: RenderPtr) {
             shared.force_native_size.load(Ordering::Relaxed),
         );
 
-        let mut back = {
+        let needed_len = (rw as usize).saturating_mul(rh as usize).saturating_mul(4);
+        let mut buf = {
             let mut f = shared.frame_gate.lock();
             f.back.take()
-        };
-        if !matches!(&back, Some(b) if b.width == rw && b.height == rh) {
-            back = Some(AlignedBuffer::new(rw, rh));
         }
-        let Some(mut buf) = back else { continue };
+        .filter(|v| v.len() == needed_len)
+        .unwrap_or_else(|| vec![0u8; needed_len]);
 
         let mut info = mpv_render_frame_info::default();
         let info_rc = unsafe {
@@ -1134,7 +1118,7 @@ fn render_loop(shared: Arc<MpvShared>, render_ptr: RenderPtr) {
                 && (info.flags & MPV_RENDER_FRAME_INFO_REDRAW) == 0);
 
         let mut size: [c_int; 2] = [rw as c_int, rh as c_int];
-        let mut stride: usize = buf.stride;
+        let mut stride: usize = (rw as usize).saturating_mul(4);
         let mut block: c_int = 1;
         let mut params = [
             mpv_render_param {
@@ -1151,7 +1135,7 @@ fn render_loop(shared: Arc<MpvShared>, render_ptr: RenderPtr) {
             },
             mpv_render_param {
                 r#type: MPV_RENDER_PARAM_SW_POINTER,
-                data: buf.ptr.cast(),
+                data: buf.as_mut_ptr().cast(),
             },
             mpv_render_param {
                 r#type: MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
@@ -1163,19 +1147,47 @@ fn render_loop(shared: Arc<MpvShared>, render_ptr: RenderPtr) {
             },
         ];
 
+        let t_render_start = Instant::now();
         let rc =
             unsafe { (shared.api.mpv_render_context_render)(render_ptr.0, params.as_mut_ptr()) };
+        let render_us = t_render_start.elapsed().as_micros() as u64;
         if rc >= 0 {
-            let alpha_all_opaque = check_and_fix_alpha(&mut buf);
+            let t_alpha_start = Instant::now();
+            let alpha_all_opaque = check_and_fix_alpha(&mut buf, rw, rh, stride);
+            let alpha_us = t_alpha_start.elapsed().as_micros() as u64;
+            shared
+                .render_time_us_total
+                .fetch_add(render_us, Ordering::Relaxed);
+            shared
+                .render_time_us_max
+                .fetch_max(render_us, Ordering::Relaxed);
+            shared
+                .alpha_time_us_total
+                .fetch_add(alpha_us, Ordering::Relaxed);
+            shared
+                .alpha_time_us_max
+                .fetch_max(alpha_us, Ordering::Relaxed);
+            shared.render_timing_count.fetch_add(1, Ordering::Relaxed);
+
             let pts = shared.position();
             let mut f = shared.frame_gate.lock();
-            let prev_front = f.front.replace(buf);
-            f.back = prev_front;
-            f.serial = f.serial.wrapping_add(1);
-            f.pts_seconds = pts;
+            let serial = f.serial.wrapping_add(1);
+            f.serial = serial;
             f.alpha_all_opaque = alpha_all_opaque;
             f.render_width = rw;
             f.render_height = rh;
+            let prev_front = f.front.replace(ReadyFrame {
+                width: rw,
+                height: rh,
+                bgra: buf,
+                serial,
+                pts_seconds: pts,
+                alpha_all_opaque,
+            });
+            if let Some(unconsumed) = prev_front {
+                f.back = Some(unconsumed.bgra);
+                shared.frames_overwritten.fetch_add(1, Ordering::Relaxed);
+            }
             drop(f);
             if is_new {
                 shared.frames_rendered.fetch_add(1, Ordering::Relaxed);

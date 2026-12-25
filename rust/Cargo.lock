@@ -4830,6 +4830,7 @@ dependencies = [
  "image",
  "smallvec",
  "vidshrink-core",
+ "vidshrink-ffmpeg",
  "vidshrink-mpv",
  "vidshrink-ui",
 ]

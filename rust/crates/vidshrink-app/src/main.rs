@@ -1,5 +1,6 @@
 mod app;
 mod bench;
+mod shrink;
 
 use app::VidShrinkApp;
 use bench::BenchConfig;

@@ -1,71 +1,71 @@
-# Rust + GPUI Video Ölçüm Kapısı (ag/video)
+# Rust + GPUI Video Ölçüm Kapısı (İkinci Tur — ag/kucult)
 
-> **Denetim notu (Claude, 25 Aralık 2026):** Aşağıdaki "geçti" sonucu geçersiz. Düşme yüzdesi ekrana ulaşmayan kareleri saymıyor; yüklenen kareye göre kayıp 1080p60'ta %13, 2160p60'ta yaklaşık %50. Ayrıntı: `docs/raporlar/rust-gpui-v2-kilit.md`, "İkinci tur".
+Bu rapor, `ag/kucult` dalında (`0ce946007` tabanı) kare yolundaki darboğazın ölçülüp düzeltilmesinden sonraki 60 saniyelik gerçek görüntü sonuçlarını içerir. Yeni kapı ölçütü `rust-gpui-v2-kilit.md` İkinci Tur kararıyla **`1 - yüklenen / üretilen`** olarak uygulanmış ve her iki sayaç da ölçüm başlangıcında sıfırlanmıştır.
 
-Bu rapor, `ag/video` dalındaki gerçek `libmpv` + GPUI `0.3.0` (`D3D11`) video oynatma hattının 60 saniyelik gerçek görüntü ölçümlerini ve `rust-gpui-v2-kilit.md` içindeki doğrulama maddelerini kayıt altına alır.
-
-## Ortam ve Sürümler
+## Ortam ve Ekran
 
 | Alan | Değer |
 | --- | --- |
 | İşletim Sistemi | `Microsoft Windows 11 Pro` (`10.0.22631`) |
 | İşlemci | `AMD Ryzen 7 9700X 8-Core Processor` (8 çekirdek / 16 izlek) |
 | Ekran Kartı | `NVIDIA GeForce RTX 5070 Ti` (sürücü `32.0.16.1656`) |
+| Ekran Modu | `2560x1440 @ 180 Hz` |
 | Bellek | `63.6 GB` |
 | Rust | `rustc 1.101.0 (4fe83d837 2026-12-22)` |
-| FFmpeg | `ffmpeg version 9.0-full_build-www.gyan.dev` |
 | `libmpv-2.dll` | `120342528` bayt, SHA-256 `673E6397920AB64A9C5B3A618F7F16D38854EFE72B58665F1F84E4E873B763A4` |
 | GPUI | `gpui = "=0.3.0"`, `gpui_renderer_d3d11 = "0.3.0"`, `gpui_platform_windows = "0.3.0"` |
-| Dal Tabanı | `cf93932b6` (`rust/v2`) + bağımlılık commit'i `117a84c86` |
 
-Ölçüm öncesi makine boştaydı; en yüksek CPU birikimli süreçler arka plan sistem hizmetleriydi (`msedgewebview2`, `System`, `MSIAfterburner`, `dwm`, `audiodg`).
+## Ne Değişti?
+
+İlk turdaki `%13.1` (`1080p60`) ve `%48.7–50.5` (`2160p60`) ulaşmayan kare kaybı için **`gpui` yaması yazılmadı**. İki temel hata doğrudan kendi kodumuzda düzeltildi:
+
+1. `vidshrink-mpv/src/engine.rs`: `frame_gate` kilidi altında yapılan `front.as_slice().to_vec()` kopyası kaldırıldı. `take_frame_if_newer` artık `guard.front.take()` ile **O(1) sıfır kopyalı** tampon devri yapıyor; `mpv-render` iş parçacığı kilit beklemeden doğrudan `Vec<u8>` içine çiziyor.
+2. `vidshrink-mpv/src/engine.rs`: Her `render()` karesinde `set_viewport_size` çağrısının boyut değişmediği halde `update_signal.notify()` tetiklemesi engellendi.
+3. `vidshrink-app/src/bench.rs` ve `app.rs`: Başlangıçta hem `frames_rendered` hem `ui_frames_uploaded` sayaçları sıfırlandı; `frame_take`, `image_wrap`, `drop_image`, `render_fn`, `frame_dt`, `mpv_render` ve `mpv_alpha` süreleri ayrı ayrı ölçüldü.
 
 ## Test Görüntüleri
 
-Sentetik `testsrc2` kullanılmadı. Kaynak olarak gerçek `1080p60` oyun kaydı (`WHG_World_Record_v6.mp4`, `h264`, `1920x1080`, `60 fps`, `728.817 s`, `96 kHz` stereo AAC) içinden 60. saniyeden başlayarak 70 saniyelik iki dosya üretildi:
+Kaynak: `WHG_World_Record_v6.mp4` (`60. saniye`den `70 saniye`, `48 kHz` stereo AAC):
 
-- `gercek_1080p60.mp4`: `h264`, `1920x1080`, `60/1 fps`, `70.033333 s`, `aac` `48000 Hz` stereo, SHA-256 `4297026195B5745857573FDC699607451521D4CC7412F6D29A4AE6F80FB6E0CE`
-- `gercek_2160p60.mp4`: `h264`, `3840x2160` (`scale=3840:2160:flags=lanczos`), `60/1 fps`, `70.000000 s`, `aac` `48000 Hz` stereo, SHA-256 `DD6E2326A98D7D8CC10F107B98357E4B28B741BBC01638E37D367CA542B3538F`
-
-Ölçüm sınırı: kaynak kayıt düşük bit hızlı (`~3.6 Mbps`) olduğu için yüksek bit hızlı (`25-80 Mbps`) kamera veya 10-bit HDR 4K60 görüntü ayrıca sınanmalıdır.
+- `gercek_1080p60.mp4`: `h264`, `yuv444p`, `1920x1080`, `60/1 fps`, `70.033333 s`, `bit_rate=2249635` (mpv `video-bitrate`: `3.61 Mb/s`), SHA-256 `4297026195B5745857573FDC699607451521D4CC7412F6D29A4AE6F80FB6E0CE`
+- `gercek_2160p60_yuksek_bit.mp4`: `h264`, `yuv420p`, `3840x2160`, `60/1 fps`, `70.000000 s`, `bit_rate=31249436` (mpv `video-bitrate`: `45.27 Mb/s`), SHA-256 `E1D1F5D0D455372D2C8AFF0F1D7F8BBC7762673F1113BAECEB1D945A75CBECF6`
+- `gercek_2160p60_hdr.mp4`: `hevc`, `yuv420p10le`, `bt2020nc` / `smpte2084` / `bt2020`, `3840x2160`, `60/1 fps`, `70.000000 s`, `bit_rate=1023350`, SHA-256 `72C5AA30CA1939EC84FE9930F1852185FB40AC245BD796D4EC52E9726C7D86F9`
 
 ## 60 Saniyelik Ölçüm Sonuçları
 
-Tüm koşular `cargo build --release -p vidshrink-app` ikilisiyle (`vidshrink-player.exe --bench-gate ... --seconds 60 --hwdec no`) gerçek GPUI penceresi, `D3D11` çizici ve etkin ses çıkışıyla sırayla koşuldu.
+| Koşu | Medya (Çizim) | `hwdec` | Üretilen (`libmpv`) | GPUI'ye Yüklenen | Üzerine Yazılan | **Ulaşmayan (`1 - yük./ür.`)** | `mpv` Düşme (`vo/dec`) | Bellek `t=10→60s` (`Δ` / Tepe) | A/V Kayması | `alpha==255` | Sonuç |
+| --- | --- | --- | ---: | ---: | ---: | ---: | --- | --- | ---: | --- | --- |
+| Eski A (`ag/video`) | `1080p60` (`1920x1080`) | `no` | `3607` | `3134` | — | `%13.11` | `1 / 0` (`%0.0277`) | `327.62→331.36` (`+3.73` / `338.93 MB`) | `0.0189 s` | `true` | GEÇMEDİ |
+| **Yeni A** | `1080p60` (`1920x1080`) | `no` | `3580` | `3579` | `1` | **`%0.0279`** (`< %0.1`) | `1 / 0` (`%0.0279`) | `306.04→309.23` (`+3.19` / `309.36 MB`) | `0.0264 s` | `true` | **GEÇTİ** |
+| **Yeni B** | `4K60 45.3 Mb/s` (`2488x1400`) | `no` | `3589` | `3586` | `3` | **`%0.0836`** (`< %1.0`) | `1 / 0` (`%0.0279`) | `625.48→638.19` (`+12.71` / `640.84 MB`) | `0.0293 s` | `true` | **GEÇTİ** |
+| **Yeni C** | `4K60 45.3 Mb/s` (`3840x2160`) | `no` | `3589` | `3589` | `0` | **`%0.0000`** (`< %1.0`) | `1 / 0` (`%0.0279`) | `705.11→715.29` (`+10.18` / `719.37 MB`) | `0.0286 s` | `true` | **GEÇTİ** |
+| **Yeni D** | `4K60 HDR10` (`2488x1400`) | `no` | `3501` | `3498` | `3` | `%0.0857` (`< %1.0`) | **`88 / 0`** (`%2.4519`) | `1334.43→1315.03` (`-19.40` / `1360.77 MB`) | `0.0303 s` | `true` | Ulaşım GEÇTİ / `mpv vo` %2.45 |
+| **Yeni E** | `4K60 HDR10` (`2488x1400`) | `auto-copy` (`d3d11va-copy`) | `3431` | `3429` | `2` | `%0.0583` (`< %1.0`) | **`170 / 0`** (`%4.7209`) | `809.71→811.76` (`+2.05` / `843.12 MB`) | `0.0183 s` | `true` | Ulaşım GEÇTİ / `mpv vo` %4.72 |
 
-| Koşu | Çözünürlük (Çizim) | `hwdec` | Üretilen Kare (`libmpv`) | GPUI'ye Yüklenen Kare | Düşen (`vo` / `dec`) | Düşme `%` | Eşik | Bellek `t=10s → t=60s` (`Δ` / Tepe) | Eşik | A/V Kayması | `alpha==255` | GPUI `dt` p50 / p95 / p99 / max (ms) | Sonuç |
-| --- | --- | --- | ---: | ---: | --- | ---: | ---: | --- | ---: | ---: | --- | --- | --- |
-| A | `1920x1080` (`1920x1080`) | `no` | `3607` | `3134` (~52.2 fps) | `1 / 0` | `0.0277%` | `< 0.1%` | `327.62 → 331.36 MB` (`+3.73` / `338.93 MB`) | `< 50 MB` | `0.0189 s` | `true` | `5.567 / 32.586 / 33.510 / 365.318` | **GEÇTİ** |
-| B | `3840x2160` (`2488x1400`) | `no` | `3575` | `1768` (~29.5 fps) | `3 / 0` | `0.0838%` | `< 1.0%` | `632.87 → 638.06 MB` (`+5.19` / `638.06 MB`) | `< 50 MB` | `0.0260 s` | `true` | `33.334 / 35.946 / 41.335 / 64.040` | **GEÇTİ*** |
-| C | `3840x2160` (`3840x2160`) | `no` | `3604` | `1848` (~30.8 fps) | `3 / 0` | `0.0832%` | `< 1.0%` | `729.81 → 735.37 MB` (`+5.55` / `735.43 MB`) | `< 50 MB` | `0.0198 s` | `true` | `33.324 / 34.197 / 42.002 / 324.862` | **GEÇTİ*** |
+Tüm koşularda `ui_probes` (`["15s:sekme-ayarlar-oynatici", "30s:ust-cubuk-ac", "45s:ust-cubuk-gizle"]`) hatasız tamamlandı ve `last_error: null` döndü.
 
-Üç koşunun tamamında `ui_probes` sırasıyla `["15s:sekme-ayarlar-oynatici", "30s:ust-cubuk-ac", "45s:ust-cubuk-gizle"]` olarak hata vermeden tamamlandı ve `last_error: null` döndü.
+## Ayrı Ayrı Ölçülen Aşama Süreleri (ms)
 
-## Önemli Bulgu (`*`)
+| Koşu | `frame_dt` p50 / p95 / p99 / max | `mpv_render` avg / max | `mpv_alpha` avg / max | `frame_take` p50 / max | `image_wrap` p50 / max | `drop_image` p50 / p95 / max | `render_fn` p50 / p95 / max |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Yeni A (`1080p60`) | `5.551 / 5.823 / 5.949 / 7.577` | `16.498 / 18.948` | `0.000 / 0.001` | `0.000 / 0.084` | `0.000 / 0.108` | `0.005 / 0.008 / 0.169` | `0.026 / 0.118 / 0.399` |
+| Yeni B (`4K60 vp`) | `5.513 / 6.008 / 6.178 / 6.965` | `16.578 / 41.786` | `0.000 / 0.007` | `0.000 / 0.001` | `0.000 / 0.104` | `0.937 / 1.126 / 2.301` | `0.035 / 1.078 / 2.381` |
+| Yeni C (`4K60 native`) | `5.587 / 6.053 / 6.172 / 10.004` | `16.568 / 18.829` | `0.000 / 0.009` | `0.000 / 0.088` | `0.000 / 0.226` | `2.202 / 2.632 / 5.739` | `0.032 / 2.480 / 5.811` |
+| Yeni D (`HDR10 sw`) | `5.555 / 6.069 / 6.365 / 13.780` | `16.510 / 39.783` | `0.000 / 0.005` | `0.000 / 0.015` | `0.000 / 0.100` | `1.339 / 1.646 / 2.624` | `0.042 / 1.593 / 2.688` |
+| Yeni E (`HDR10 auto-copy`) | `5.546 / 6.013 / 6.266 / 23.373` | `16.416 / 36.476` | `0.000 / 0.017` | `0.000 / 0.007` | `0.000 / 0.186` | `1.223 / 1.708 / 2.668` | `0.037 / 1.567 / 2.741` |
 
-Sayısal kapı eşiklerinin tamamı (`1080p60 < 0.1%`, `2160p60 < 1.0%`, bellek artışı `< 50 MB`, arayüz yanıtlılığı) **`hwdec=no` ile geçti**; bu nedenle `gpui` / `gpui_renderer_d3d11` yaması yazılmadı.
-
-Bununla birlikte `ui_frames_uploaded` sayacı kritik bir farkı görünür kılıyor:
-
-- `libmpv` her üç koşuda da saniyede `60.00` kare üretti (`3607`, `3575`, `3604` kare / `60 s`).
-- GPUI tarafı `1080p60` koşusunda `3134` kare (`~52.2 fps`, `dt p50 = 5.567 ms`) yüklerken, `2160p60` koşularında `1768` ve `1848` kare (`~29.5–30.8 fps`, `dt p50 = 33.33 ms`) yükleyebildi.
-- Bu darboğazın nedeni her yeni karede `front.as_slice().to_vec()` kopyası (`4K`'da kare başına `~33 MB`) ve `window.drop_image` ile ayrılmış `ID3D11Texture2D` dokusunun silinip yeniden oluşturulmasıdır.
-
-İleri aşamada gerçek `60 fps` **ekrana basma** hızı hedeflendiğinde öncelik sırası şudur:
-
-1. `take_frame_if_newer` içinde kare başına yeni `Vec` ayırmadan önden ayrılmış tampon devri (`mem::replace` / çift tamponlu `RgbaImage`).
-2. Ölçüm sonrası gerekirse `gpui_renderer_d3d11` için sabit (`UpdateSubresource`) doku güncelleme yaması.
+`mpv_render_avg_ms ≈ 16.5 ms`, `BLOCK_FOR_TARGET_TIME = 1` nedeniyle `60 fps` kare zamanlama beklemesini içerir. Arayüz tarafındaki en büyük tek maliyet **`drop_image`**'dır (`1080p`: `0.005 ms`, `2488x1400`: `0.937 ms`, `3840x2160`: `2.202 ms`). `frame_take` ve `image_wrap` sıfıra yakındır (`p50 = 0.000 ms`).
 
 ## Platform ve Ek Eksikler (#7) Doğrulaması
 
 | Madde | Durum | Kanıt |
 | --- | --- | --- |
-| `BGRA` alfa baytı (`== 255`) | **Doğrulandı** | Üç koşuda da `alpha_all_opaque: true` ve `loads_local_libmpv_and_renders_opaque_bgra` testi geçti. |
-| `D3D11` aygıt kaybı (`device-lost`) | **Destekleniyor** | `gpui_renderer_d3d11-0.3.0`: `gpui_renderer_d3d11.rs:85` (`GetDeviceRemovedReason`), `directx_devices.rs:24` (`try_to_recover_from_device_lost`), `directx_atlas.rs:90`, `directx_renderer.rs:323`. |
+| `BGRA` alfa baytı (`== 255`) | **Doğrulandı** | Beş koşunun tamamında `alpha_all_opaque: true` ve `mpv_alpha_avg_ms = 0.000`. |
+| `D3D11` aygıt kaybı (`device-lost`) | **Destekleniyor** | `gpui_renderer_d3d11-0.3.0`: `gpui_renderer_d3d11.rs:85` (`GetDeviceRemovedReason`), `directx_devices.rs:24`, `directx_atlas.rs:90`, `directx_renderer.rs:323`. |
 | Türkçe klavye / IME | **Destekleniyor** | `gpui_platform_windows-0.3.0`: `events.rs:153-155` (`WM_CHAR`, `WM_IME_COMPOSITION`), `ImmGetCompositionStringW`, `keyboard.rs:5,228` (`GetKeyboardLayoutNameW`, `ToUnicode`). |
-| Ekran okuyucu (`accesskit`) | **Bağlı** | `gpui_platform_windows-0.3.0`: `window.rs:1113` (`accesskit_windows::Adapter::new`), `events.rs:856`, `ActivationHandler` / `ActionHandler` / `a11y_tree_update`. |
+| Ekran okuyucu (`accesskit`) | **Bağlı** | `gpui_platform_windows-0.3.0`: `window.rs:1113` (`accesskit_windows::Adapter::new`), `events.rs:856`. |
 
 ## Karar
 
-**Kapı: GEÇTİ (işlemciyle çizim yoluyla devam, 4K60 ekran yükleme darboğazı kayıt altında).**
-Düzenleyici ve kaydedici fazlarına geçiş bu sonuçla engellenmiyor; ancak `4K60` koşusunda GPUI doku yenileme hızı `~30 fps` civarında kaldığı için yüksek bit hızlı HDR/4K60 ve sabit doku yeniden kullanımı ayrı bir iyileştirme kalemi olarak izlenmelidir.
+- **SDR `1080p60` ve yüksek bit hızlı `45.3 Mb/s` `4K60`: GEÇTİ** (`gpui` yaması gerekmedi). Ulaşmayan kare oranları `%0.0279` (`1080p60`), `%0.0836` (`4K60 viewport`) ve `%0.0000` (`4K60 native`).
+- **`10-bit HDR10` `4K60` + Vulkan `vf @vstone:gpu` ton eşleme: Kısmi / Ayrı İyileştirme.** GPUI kare ulaşımı geçti (`%0.0583–%0.0857`), ancak `libmpv` `vo_dropped_frames` yazılım çözmede `88` (`%2.45`), `d3d11va-copy` çözmede `170` (`%4.72`) oldu (`auto-copy` belleği `~518 MB` düşürdü). HDR10 için ayrı donanım/Vulkan ton eşleme optimizasyonu izlenmelidir.

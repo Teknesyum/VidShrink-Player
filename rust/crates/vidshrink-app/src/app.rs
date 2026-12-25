@@ -1,4 +1,5 @@
 use crate::bench::{BenchConfig, BenchRecorder};
+use crate::shrink::{ShrinkCodec, ShrinkHandle, ShrinkOutcome, ShrinkProgressSnapshot};
 use gpui::{
     AnyElement, ClickEvent, ExternalPaths, FocusHandle, FontWeight, ImageSource, KeyDownEvent,
     MouseDownEvent, MouseMoveEvent, ObjectFit, PathPromptOptions, Render, RenderImage,
@@ -30,17 +31,32 @@ struct PlayerSurfaceState {
 }
 
 impl PlayerSurfaceState {
-    fn upload_frame(&mut self, window: &mut Window, width: u32, height: u32, bgra: Vec<u8>) {
+    fn upload_frame(
+        &mut self,
+        window: &mut Window,
+        width: u32,
+        height: u32,
+        bgra: Vec<u8>,
+    ) -> (Option<f64>, Option<f64>) {
+        let t_wrap = Instant::now();
         let Some(buffer) = RgbaImage::from_raw(width, height, bgra) else {
-            return;
+            return (None, None);
         };
+        let next = Arc::new(RenderImage::new(smallvec![Frame::new(buffer)]));
+        let wrap_ms = t_wrap.elapsed().as_secs_f64() * 1000.0;
+
+        let t_drop = Instant::now();
+        let mut dropped = false;
         if let Some(old) = self.retired_image.take() {
             let _ = window.drop_image(old);
+            dropped = true;
         }
+        let drop_ms = dropped.then(|| t_drop.elapsed().as_secs_f64() * 1000.0);
+
         self.retired_image = self.current_image.take();
-        let next = Arc::new(RenderImage::new(smallvec![Frame::new(buffer)]));
         self.current_image = Some(next);
         self.frames_uploaded = self.frames_uploaded.saturating_add(1);
+        (Some(wrap_ms), drop_ms)
     }
 
     fn clear(&mut self, window: &mut Window) {
@@ -112,6 +128,12 @@ pub struct VidShrinkApp {
     pending_open: Option<PathBuf>,
     status_line: String,
     bench: Option<BenchRecorder>,
+    shrink_input: Option<PathBuf>,
+    shrink_target_mb: f64,
+    shrink_codec: ShrinkCodec,
+    shrink_handle: Option<ShrinkHandle>,
+    shrink_last_progress: Option<ShrinkProgressSnapshot>,
+    shrink_last_outcome: Option<ShrinkOutcome>,
 }
 
 impl VidShrinkApp {
@@ -167,6 +189,12 @@ impl VidShrinkApp {
             pending_open,
             status_line: "Oynatma motoru hazırlanıyor...".to_string(),
             bench,
+            shrink_input: None,
+            shrink_target_mb: 25.0,
+            shrink_codec: ShrinkCodec::Auto,
+            shrink_handle: None,
+            shrink_last_progress: None,
+            shrink_last_outcome: None,
         };
 
         app.init_engine_async(cx);
@@ -270,7 +298,7 @@ impl VidShrinkApp {
                         }
                         if let (Some(bench), Some(engine)) = (&mut app.bench, &app.mpv_engine) {
                             let stats = engine.stats();
-                            bench.mark_started(&stats);
+                            bench.mark_started(&stats, app.surface.frames_uploaded);
                         }
                     }
                     Err(err) => {
@@ -1188,6 +1216,390 @@ impl VidShrinkApp {
             .into_any_element()
     }
 
+    fn open_shrink_dialog(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Küçültülecek video dosyasını seçin".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |app, cx| {
+                    app.shrink_input = Some(path);
+                    app.shrink_last_outcome = None;
+                    app.status_line = "Küçültülecek dosya seçildi.".to_string();
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn start_shrink(&mut self, cx: &mut Context<Self>) {
+        if self.shrink_handle.as_ref().is_some_and(|h| h.snapshot().0) {
+            return;
+        }
+        let Some(input) = self.shrink_input.clone() else {
+            self.status_line = "Önce bir video dosyası seçin.".to_string();
+            cx.notify();
+            return;
+        };
+        self.shrink_last_outcome = None;
+        self.shrink_last_progress = None;
+        self.shrink_handle = Some(ShrinkHandle::start(
+            input,
+            self.shrink_target_mb,
+            self.shrink_codec,
+        ));
+        self.status_line = "Küçültme işlemi başlatıldı...".to_string();
+        cx.notify();
+    }
+
+    fn cancel_shrink(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = &self.shrink_handle {
+            handle.cancel();
+            self.status_line = "Küçültme iptal ediliyor...".to_string();
+            cx.notify();
+        }
+    }
+
+    fn render_shrink_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let pal = palette();
+        let (running, progress, outcome) = if let Some(handle) = &self.shrink_handle {
+            let snap = handle.snapshot();
+            self.shrink_last_progress = snap.1.clone();
+            if snap.2.is_some() {
+                self.shrink_last_outcome = snap.2.clone();
+            }
+            snap
+        } else {
+            (
+                false,
+                self.shrink_last_progress.clone(),
+                self.shrink_last_outcome.clone(),
+            )
+        };
+
+        let file_info = match &self.shrink_input {
+            Some(path) => {
+                let mb = std::fs::metadata(path)
+                    .map(|m| m.len() as f64 / (1024.0 * 1024.0))
+                    .unwrap_or(0.0);
+                format!("{} ({mb:.2} MB)", path.display())
+            }
+            None => "Henüz dosya seçilmedi. Seçin veya buraya sürükleyin.".to_string(),
+        };
+
+        let mut target_row = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(tema::SPACE_2));
+        for preset in [8.0_f64, 25.0, 50.0, 100.0] {
+            let active = (self.shrink_target_mb - preset).abs() < 0.01;
+            let id = SharedString::from(format!("shrink-preset-{preset:.0}"));
+            target_row = target_row.child(
+                div()
+                    .id(id)
+                    .cursor_pointer()
+                    .px(px(tema::SPACE_3))
+                    .py(px(tema::SPACE_1 + 2.0))
+                    .rounded(px(tema::RADIUS))
+                    .text_size(px(tema::FONT_SIZE_1 - 1.0))
+                    .bg(if active {
+                        pal.renk_1.to_hsla()
+                    } else {
+                        pal.hover_overlay.to_hsla()
+                    })
+                    .text_color(if active {
+                        pal.on_renk_1.to_hsla()
+                    } else {
+                        pal.text_body.to_hsla()
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !running {
+                            this.shrink_target_mb = preset;
+                            cx.notify();
+                        }
+                    }))
+                    .child(SharedString::from(format!("{preset:.0} MB"))),
+            );
+        }
+        for (id, label, delta) in [
+            ("shrink-dec-5", "−5", -5.0_f64),
+            ("shrink-dec-1", "−1", -1.0_f64),
+            ("shrink-inc-1", "+1", 1.0_f64),
+            ("shrink-inc-5", "+5", 5.0_f64),
+        ] {
+            target_row = target_row.child(action_button(
+                id,
+                label,
+                false,
+                cx.listener(move |this, _, _, cx| {
+                    if !running {
+                        this.shrink_target_mb = (this.shrink_target_mb + delta).clamp(1.0, 4096.0);
+                        cx.notify();
+                    }
+                }),
+            ));
+        }
+
+        let mut codec_row = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(tema::SPACE_2));
+        for codec in ShrinkCodec::ALL {
+            let active = self.shrink_codec == codec;
+            let id = SharedString::from(format!("shrink-codec-{}", codec.label()));
+            codec_row = codec_row.child(
+                div()
+                    .id(id)
+                    .cursor_pointer()
+                    .px(px(tema::SPACE_3))
+                    .py(px(tema::SPACE_1 + 2.0))
+                    .rounded(px(tema::RADIUS))
+                    .text_size(px(tema::FONT_SIZE_1 - 1.0))
+                    .bg(if active {
+                        pal.renk_1.to_hsla()
+                    } else {
+                        pal.hover_overlay.to_hsla()
+                    })
+                    .text_color(if active {
+                        pal.on_renk_1.to_hsla()
+                    } else {
+                        pal.text_body.to_hsla()
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !running {
+                            this.shrink_codec = codec;
+                            cx.notify();
+                        }
+                    }))
+                    .child(codec.label()),
+            );
+        }
+
+        let progress_block = progress.map(|p| {
+            let pct = (p.fraction * 100.0).clamp(0.0, 100.0);
+            let rem = p
+                .remaining
+                .map(|r| format!(" · kalan {} sn", r.as_secs()))
+                .unwrap_or_default();
+            let size_text = if p.output_mb > 0.0 {
+                format!(" · {:.2} MB", p.output_mb)
+            } else {
+                String::new()
+            };
+            div()
+                .p(px(tema::SPACE_3))
+                .rounded(px(tema::RADIUS))
+                .bg(pal.surface.to_hsla())
+                .border_1()
+                .border_color(pal.border_decorative.to_hsla())
+                .flex()
+                .flex_col()
+                .gap(px(tema::SPACE_2))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .justify_between()
+                        .text_size(px(tema::FONT_SIZE_1 - 1.0))
+                        .child(
+                            div()
+                                .text_color(pal.text_body.to_hsla())
+                                .child(SharedString::from(p.stage)),
+                        )
+                        .child(
+                            div()
+                                .text_color(pal.renk_1.to_hsla())
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(SharedString::from(format!("%{pct:.0}{size_text}{rem}"))),
+                        ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(8.0))
+                        .rounded(px(4.0))
+                        .bg(pal.border_decorative.to_hsla())
+                        .child(
+                            div()
+                                .h_full()
+                                .w(gpui::relative(p.fraction.clamp(0.0, 1.0) as f32))
+                                .rounded(px(4.0))
+                                .bg(pal.renk_1.to_hsla()),
+                        ),
+                )
+        });
+
+        let outcome_block = outcome.map(|res| {
+            let summary = if let Some(path) = &res.output_path {
+                format!(
+                    "{}: {:.2} MB → {:.2} MB (hedef {:.1} MB)\nÇıktı: {}",
+                    res.status.label(),
+                    res.input_mb,
+                    res.output_mb,
+                    res.target_mb,
+                    path.display()
+                )
+            } else {
+                format!(
+                    "{}: {}",
+                    res.status.label(),
+                    res.message.as_deref().unwrap_or("")
+                )
+            };
+            div()
+                .p(px(tema::SPACE_3))
+                .rounded(px(tema::RADIUS))
+                .bg(pal.surface.to_hsla())
+                .border_1()
+                .border_color(pal.border_default.to_hsla())
+                .text_size(px(tema::FONT_SIZE_1 - 1.0))
+                .text_color(pal.text_body.to_hsla())
+                .child(SharedString::from(summary))
+        });
+
+        let mut card = div()
+            .w_full()
+            .max_w(px(720.0))
+            .p(px(tema::SPACE_5))
+            .rounded(px(tema::RADIUS))
+            .bg(pal.panel.to_hsla())
+            .border_1()
+            .border_color(pal.border_default.to_hsla())
+            .flex()
+            .flex_col()
+            .gap(px(tema::SPACE_3))
+            .child(
+                div()
+                    .text_size(px(tema::FONT_SIZE_3))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(pal.renk_1.to_hsla())
+                    .child("Videoyu Hedef Boyuta Küçült"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(tema::SPACE_3))
+                    .p(px(tema::SPACE_3))
+                    .rounded(px(tema::RADIUS))
+                    .bg(pal.surface.to_hsla())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(tema::FONT_SIZE_1 - 1.0))
+                            .text_color(pal.text_body.to_hsla())
+                            .child(SharedString::from(file_info)),
+                    )
+                    .child(action_button(
+                        "btn-shrink-pick",
+                        "Dosya Seç",
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            if !this.shrink_handle.as_ref().is_some_and(|h| h.snapshot().0) {
+                                this.open_shrink_dialog(cx);
+                            }
+                        }),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(tema::SPACE_1))
+                    .child(
+                        div()
+                            .text_size(px(tema::FONT_SIZE_1 - 1.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text_label.to_hsla())
+                            .child(SharedString::from(format!(
+                                "Hedef Boyut: {:.0} MB",
+                                self.shrink_target_mb
+                            ))),
+                    )
+                    .child(target_row),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(tema::SPACE_1))
+                    .child(
+                        div()
+                            .text_size(px(tema::FONT_SIZE_1 - 1.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text_label.to_hsla())
+                            .child("Kodek"),
+                    )
+                    .child(codec_row),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(tema::SPACE_2))
+                    .child(action_button(
+                        "btn-shrink-start",
+                        if running {
+                            "Çalışıyor..."
+                        } else {
+                            "Küçültmeyi Başlat"
+                        },
+                        true,
+                        cx.listener(|this, _, _, cx| this.start_shrink(cx)),
+                    ))
+                    .child(action_button(
+                        "btn-shrink-cancel",
+                        "İptal Et",
+                        false,
+                        cx.listener(|this, _, _, cx| this.cancel_shrink(cx)),
+                    )),
+            );
+
+        if let Some(block) = progress_block {
+            card = card.child(block);
+        }
+        if let Some(block) = outcome_block {
+            card = card.child(block);
+        }
+
+        div()
+            .id("shrink-surface")
+            .flex_1()
+            .p(px(tema::SPACE_4))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _window, cx| {
+                if !this.shrink_handle.as_ref().is_some_and(|h| h.snapshot().0)
+                    && let Some(first) = paths.paths().first()
+                {
+                    this.shrink_input = Some(first.clone());
+                    this.shrink_last_outcome = None;
+                    this.status_line = "Küçültülecek dosya bırakıldı.".to_string();
+                    cx.notify();
+                }
+            }))
+            .child(card)
+            .into_any_element()
+    }
+
     fn render_placeholder_tab(&self, title: &str, detail: &str) -> AnyElement {
         let pal = palette();
         div()
@@ -1240,6 +1652,11 @@ impl Render for VidShrinkApp {
             self.chrome.tick(dt);
         }
 
+        let render_start = Instant::now();
+        let mut take_ms: Option<f64> = None;
+        let mut wrap_ms: Option<f64> = None;
+        let mut drop_ms: Option<f64> = None;
+
         if let Some(ref engine) = self.mpv_engine {
             let vp = window.viewport_size();
             let scale = window.scale_factor();
@@ -1247,9 +1664,17 @@ impl Render for VidShrinkApp {
             let phys_h = (f32::from(vp.height) * scale).round().max(2.0) as u32;
             engine.set_viewport_size(phys_w, phys_h);
 
-            if let Some(frame) = engine.take_frame_if_newer(&mut self.surface.last_serial) {
-                self.surface
-                    .upload_frame(window, frame.width, frame.height, frame.bgra);
+            let t_take = Instant::now();
+            let maybe_frame = engine.take_frame_if_newer(&mut self.surface.last_serial);
+            if maybe_frame.is_some() {
+                take_ms = Some(t_take.elapsed().as_secs_f64() * 1000.0);
+            }
+            if let Some(frame) = maybe_frame {
+                let (w_ms, d_ms) =
+                    self.surface
+                        .upload_frame(window, frame.width, frame.height, frame.bgra);
+                wrap_ms = w_ms;
+                drop_ms = d_ms;
             }
             if engine.eof_reached() && self.player_playing && self.bench.is_none() {
                 self.player_playing = false;
@@ -1257,6 +1682,8 @@ impl Render for VidShrinkApp {
                 self.status_line = "Oynatma tamamlandı.".to_string();
             }
         }
+
+        let shrink_running = self.shrink_handle.as_ref().is_some_and(|h| h.snapshot().0);
 
         if let Some(ref mut bench) = self.bench {
             bench.record_frame(dt);
@@ -1268,6 +1695,7 @@ impl Render for VidShrinkApp {
             || self.inspector.is_animating()
             || self.chrome.is_animating()
             || self.mpv_initializing
+            || shrink_running
             || self.bench.is_some();
         if needs_next_frame {
             window.request_animation_frame();
@@ -1311,10 +1739,7 @@ impl Render for VidShrinkApp {
         let body = match self.active_tab {
             AppTab::Player => self.render_player_tab(window, cx),
             AppTab::Editor => self.render_editor_tab(cx),
-            AppTab::Shrink => self.render_placeholder_tab(
-                "Küçült",
-                "Hedef boyuta sıkıştırma motoru çekirdek geçişi tamamlanınca bağlanacak.",
-            ),
+            AppTab::Shrink => self.render_shrink_tab(cx),
             AppTab::Convert => self.render_placeholder_tab(
                 "Dönüştür",
                 "MP4 / MKV / WebM / ProRes / DNxHR / GIF dönüştürme araçları çekirdek geçişinden sonra açılacak.",
@@ -1374,6 +1799,15 @@ impl Render for VidShrinkApp {
                         .child(SharedString::from(self.status_line.clone())),
                 );
             root = root.child(title_bar).child(body).child(status_bar);
+        }
+
+        if let Some(ref mut bench) = self.bench {
+            bench.record_stage_timings(
+                take_ms,
+                wrap_ms,
+                drop_ms,
+                render_start.elapsed().as_secs_f64() * 1000.0,
+            );
         }
 
         root
