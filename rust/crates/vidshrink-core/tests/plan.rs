@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde_json::{Value, json};
 use vidshrink_core::engine::arguments::{self, BuildContext, Pass};
 use vidshrink_core::engine::calculator;
-use vidshrink_core::engine::codec;
+use vidshrink_core::engine::codec::{self, HostPlatform};
 use vidshrink_core::engine::complexity::ComplexityProfile;
 use vidshrink_core::engine::options::PlanOptions;
 use vidshrink_core::engine::plan::{
@@ -310,6 +310,16 @@ fn karsilastir(veri: &str, beklenen_adet: usize) {
                 beklenen["tahmin"] = json!({ "expectedMb": orta, "lowMb": alt, "highMb": ust });
             }
             let mut satir_farki = Vec::new();
+            let baska_sistemin = options
+                .locked_codec
+                .as_deref()
+                .is_some_and(|k| !codec::is_offered_on(k, HostPlatform::current()));
+            if baska_sistemin {
+                if gelen.get("hata").is_none() {
+                    farklar.push((baslik, vec![("hata".into(), "  reddedilmedi".into())]));
+                }
+                continue;
+            }
             for (alan, beklenen) in beklenen.iter() {
                 let gelen = gelen.get(alan).unwrap_or(&Value::Null);
                 farklari_yaz(alan, gelen, beklenen, &mut satir_farki);
