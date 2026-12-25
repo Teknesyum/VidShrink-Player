@@ -109,7 +109,7 @@ pub fn normalize_locked_codec(
         .ok_or_else(|| PlanError::UnknownLockedCodec(name.to_owned()))
 }
 
-fn locked_fallback_codec(name: &str) -> &'static str {
+pub fn locked_fallback_codec(name: &str) -> &'static str {
     let fallback = match codec::family(name).as_str() {
         "av1" => "libsvtav1",
         "hevc" => "libx265",

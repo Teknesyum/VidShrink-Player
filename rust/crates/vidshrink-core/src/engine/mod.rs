@@ -1,4 +1,5 @@
 pub mod arguments;
+pub mod calculator;
 pub mod codec;
 pub mod complexity;
 pub mod filters;

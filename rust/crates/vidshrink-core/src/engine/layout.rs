@@ -301,7 +301,8 @@ pub fn score_layout(
 }
 
 pub fn runnable_video_bitrate_k(width: i32, height: i32, fps: f64) -> i32 {
-    let macroblocks = (f64::from(width) / 16.0).ceil() * (f64::from(height) / 16.0).ceil();
+    let macroblocks =
+        (f64::from(width.max(1)) / 16.0).ceil() * (f64::from(height.max(1)) / 16.0).ceil();
     (macroblocks * fps.max(1.0) * RUNNABLE_BITS_PER_MACROBLOCK / 1000.0).ceil() as i32
         + RUNNABLE_VIDEO_BITRATE_OFFSET_K
 }
