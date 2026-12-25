@@ -125,10 +125,10 @@ pub fn resolve(
             }
         }
         color_args.extend(["-x265-params".into(), params]);
-    } else if is_svt(codec) {
-        if let Some(params) = svt_av1_static_params(info) {
-            color_args.extend(["-svtav1-params".into(), params]);
-        }
+    } else if is_svt(codec)
+        && let Some(params) = svt_av1_static_params(info)
+    {
+        color_args.extend(["-svtav1-params".into(), params]);
     }
     let carried = dolby_vision_carriable && carries_dolby_vision(info, codec);
     let bridge = info.has_hdr10_plus && is_x265(codec);

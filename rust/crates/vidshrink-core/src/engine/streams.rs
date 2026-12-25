@@ -389,10 +389,11 @@ impl StreamPlan {
             if let Some(title) = dolu(&track.title) {
                 a.extend([format!("-metadata:s:a:{i}"), format!("title={title}")]);
             }
-            if track.input_path.is_some() && !self.request.drop_metadata {
-                if let Some(language) = dolu(&track.language) {
-                    a.extend([format!("-metadata:s:a:{i}"), format!("language={language}")]);
-                }
+            if track.input_path.is_some()
+                && !self.request.drop_metadata
+                && let Some(language) = dolu(&track.language)
+            {
+                a.extend([format!("-metadata:s:a:{i}"), format!("language={language}")]);
             }
         }
         a.extend(subtitle_tag_arguments(&self.subtitles));
@@ -872,13 +873,12 @@ impl AudioContext<'_> {
         } else if !is_mp4_family(container) && codec == "aac" && !request.explicit_audio_codec {
             codec = "libopus".into();
         }
-        if codec == "aac" {
-            if let Some(ceiling) = request
+        if codec == "aac"
+            && let Some(ceiling) = request
                 .audio_sample_rate
                 .and_then(|rate| aac_ceiling_k(rate, wide))
-            {
-                track_k = track_k.min(ceiling);
-            }
+        {
+            track_k = track_k.min(ceiling);
         }
         track.codec = codec;
         track.bitrate_k = track_k;
@@ -984,24 +984,26 @@ pub fn decide(
 
     let mut cover_map = None;
     let mut cover_bytes = 0;
-    if container == OutputContainer::Mp4 && !request.platform_delivery {
-        if let Some(cover) = info
+    if container == OutputContainer::Mp4
+        && !request.platform_delivery
+        && let Some(cover) = info
             .streams
             .iter()
             .find(|s| s.is_attached_picture && contains(&COVER_CODECS, &s.codec))
-        {
-            cover_map = Some(map_of(cover));
-            cover_bytes = cover.bytes;
-        }
+    {
+        cover_map = Some(map_of(cover));
+        cover_bytes = cover.bytes;
     }
     let mut cover_attachment = None;
-    if cover_map.is_none() && container != OutputContainer::WebM && !request.platform_delivery {
-        if let Some(picture) = info.streams.iter().find(|s| s.is_attached_picture) {
-            cover_attachment = cover_attachment_for(container, picture);
-            match &cover_attachment {
-                None => notes.push(StreamNote::CoverDropped),
-                Some(c) => cover_bytes = c.bytes,
-            }
+    if cover_map.is_none()
+        && container != OutputContainer::WebM
+        && !request.platform_delivery
+        && let Some(picture) = info.streams.iter().find(|s| s.is_attached_picture)
+    {
+        cover_attachment = cover_attachment_for(container, picture);
+        match &cover_attachment {
+            None => notes.push(StreamNote::CoverDropped),
+            Some(c) => cover_bytes = c.bytes,
         }
     }
     if container == OutputContainer::WebM

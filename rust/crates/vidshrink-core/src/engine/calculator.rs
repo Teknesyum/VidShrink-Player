@@ -121,6 +121,14 @@ pub fn build(
     Ok(result)
 }
 
+fn planned_preference(options: &PlanOptions, regime: CompressionRegime) -> CodecPreference {
+    if options.codec == CodecPreference::Auto {
+        regime.auto_preference()
+    } else {
+        options.codec
+    }
+}
+
 struct CodecPick {
     codec: String,
     locked: Option<&'static str>,
@@ -132,13 +140,13 @@ struct CodecPick {
 fn pick_video_codec(
     info: &MediaInfo,
     options: &PlanOptions,
-    preference: CodecPreference,
     regime: CompressionRegime,
     mean_luma: Option<f64>,
     availability: Availability,
     probe: &mut ProbeState,
     codes: &mut Vec<ReasonNote>,
 ) -> Result<CodecPick, PlanError> {
+    let preference = planned_preference(options, regime);
     let fast = options.speed_mode == SpeedMode::Fast;
     let order: &[&'static str] = if options.codec == CodecPreference::Compatible {
         &COMPATIBLE_HARDWARE_ORDER
@@ -428,15 +436,10 @@ fn build_core(
     let mut notes = Vec::new();
     let mut codes = Vec::new();
     let suggested_preference = regime.auto_preference();
-    let preference = if options.codec == CodecPreference::Auto {
-        suggested_preference
-    } else {
-        options.codec
-    };
+    let preference = planned_preference(options, regime);
     let pick = pick_video_codec(
         info,
         options,
-        preference,
         regime,
         complexity.mean_luma,
         availability,
@@ -1189,7 +1192,7 @@ pub fn raw_encoder_yield(plan: &EncodePlan, actual_mb: f64, duration: f64) -> Op
     }
     let requested = size_mb(f64::from(plan.video_bitrate_k), 0.0, duration);
     let delivered = (actual_mb - size_mb(0.0, plan.non_video_k(), duration)).max(0.0);
-    (requested > 0.01).then(|| delivered / requested)
+    (requested > 0.01).then_some(delivered / requested)
 }
 
 pub fn measured_encoder_efficiency(
