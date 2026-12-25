@@ -65,23 +65,23 @@ pub fn probe_media(path: impl AsRef<Path>) -> Result<MediaInfo, ProbeError> {
     let file_size_bytes = format
         .and_then(|f| f.get("size"))
         .and_then(Value::as_str)
-        .and_then(|s| s.parse::<u64>().ok())
+        .and_then(|s| s.parse::<i64>().ok())
         .unwrap_or(0);
 
-    let bitrate_bps = format
+    let total_bitrate_bps = format
         .and_then(|f| f.get("bit_rate"))
         .and_then(Value::as_str)
-        .and_then(|s| s.parse::<u64>().ok())
+        .and_then(|s| s.parse::<i64>().ok())
         .unwrap_or(0);
 
     let width = video
         .and_then(|v| v.get("width"))
         .and_then(Value::as_u64)
-        .unwrap_or(0) as u32;
+        .unwrap_or(0) as i32;
     let height = video
         .and_then(|v| v.get("height"))
         .and_then(Value::as_u64)
-        .unwrap_or(0) as u32;
+        .unwrap_or(0) as i32;
     let fps = video
         .and_then(|v| v.get("avg_frame_rate").or_else(|| v.get("r_frame_rate")))
         .and_then(Value::as_str)
@@ -98,12 +98,14 @@ pub fn probe_media(path: impl AsRef<Path>) -> Result<MediaInfo, ProbeError> {
         video_codec: video
             .and_then(|v| v.get("codec_name"))
             .and_then(Value::as_str)
-            .map(str::to_owned),
+            .map(str::to_owned)
+            .unwrap_or_default(),
         audio_codec: audio
             .and_then(|a| a.get("codec_name"))
             .and_then(Value::as_str)
             .map(str::to_owned),
-        bitrate_bps,
+        total_bitrate_bps,
+        ..MediaInfo::default()
     })
 }
 
