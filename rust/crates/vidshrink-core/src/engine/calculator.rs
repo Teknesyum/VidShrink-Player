@@ -14,7 +14,7 @@ use super::plan::{
 use super::strategy::{self, CompressionRegime, SpeedMode};
 use super::streams::{self, AudioChoice, OutputContainer, StreamNote, StreamPlan, StreamRequest};
 use crate::media::{MEGABAYT_KBIT, MediaInfo, StreamKind};
-use crate::sayi::{bicim, yuvarla};
+use crate::sayi::{bicim, us, yuvarla};
 
 pub const TWO_PASS_UNCERTAINTY: f64 = 0.012;
 pub const SOURCE_SIZE_CAP: f64 = 0.95;
@@ -1315,7 +1315,7 @@ pub fn target_mb_for_quality(
     let steps = ((span.ln() / QUALITY_SCAN_STEP.ln()).ceil() as i32).clamp(1, scan_budget);
     let (mut low_mb, mut best_mb, mut best) = (floor_mb, ceiling_mb, ceiling);
     for i in 1..steps {
-        let mb = floor_mb * span.powf(f64::from(i) / f64::from(steps));
+        let mb = floor_mb * us(span, f64::from(i) / f64::from(steps));
         let (n, probe) = at(mb)?;
         count = n;
         if probe.predicted_quality >= requested {

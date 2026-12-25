@@ -7,5 +7,6 @@ Plan: `docs/raporlar/tam-rust-gecisi-analizi.md`, kararlar: `docs/raporlar/rust-
 - `vidshrink-ffmpeg`: ffprobe ve ffmpeg süreçleri. `core`'a bağlıdır, tersi yasak.
 - `vidshrink-mpv`, `vidshrink-ui`, `vidshrink-app`: Antigravity. `core`, `ffmpeg`, `cli`: Claude.
 - Çekirdekte `.round()` ve ham ondalık biçimleme yok: `core::sayi` kullanılır (C# `Math.Round` çifte yuvarlar).
+- Çekirdekte `.powf()` yok: `core::sayi::us` kullanılır (iyileştirici `2^x`i değiştirir, yayın derlemesi C#'tan son basamakta kayar).
 - Cevap anahtarı `crates/vidshrink-core/tests/veri/`. Elle düzenlenmez, `tools/VidShrink.CevapAnahtari` üretir.
 - Teslim ölçüsü: `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo test --locked --workspace`.

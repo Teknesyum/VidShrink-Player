@@ -1,7 +1,9 @@
+use serde::{Deserialize, Serialize};
+
 use super::codec;
 use super::plan::{EncodeMode, EncodePlan};
 use crate::media::MediaInfo;
-use crate::sayi::yuvarla_uzak;
+use crate::sayi::{us, yuvarla_uzak};
 
 pub const PROBE_CRF: f64 = 23.0;
 pub const PROBE_PRESET: &str = "medium";
@@ -41,7 +43,8 @@ const ESTIMATED_BAND: f64 = 0.32;
 const SCALE_TOLERANCE: f64 = 0.005;
 const FPS_TOLERANCE: f64 = 0.01;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CalibrationSignature {
     pub codec: String,
     pub width: i32,
@@ -58,7 +61,8 @@ impl CalibrationSignature {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EncodeSpeed {
     pub codec: String,
     pub preset: String,
@@ -86,7 +90,7 @@ pub struct TimeEstimate {
     pub stream_copy: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WindowBiasSource {
     None,
     Packets,
@@ -99,7 +103,8 @@ pub struct QualitySample {
     pub vmaf_neg: f64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct QualityAnchor {
     pub bppf: f64,
     pub vmaf_neg: f64,
@@ -116,7 +121,8 @@ pub struct QualityLevel {
     pub slope_measured: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SizeEstimate {
     pub expected_mb: f64,
     pub low_mb: f64,
@@ -136,7 +142,8 @@ pub struct Probe {
     pub bias_source: WindowBiasSource,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ComplexityProfile {
     pub reference_bppf: f64,
     pub measured: bool,
@@ -296,7 +303,7 @@ impl ComplexityProfile {
         let mut motion = self.motion_exponent;
         if self.motion_measured {
             let motion_frames = frames_per_window * SAMPLE_MOTION_FPS_RATIO;
-            let clean_motion = bytes_per_frame * 2f64.powf(self.motion_exponent)
+            let clean_motion = bytes_per_frame * us(2f64, self.motion_exponent)
                 - (SAMPLE_CONTAINER_FIXED_BYTES / motion_frames + SAMPLE_CONTAINER_BYTES_PER_FRAME);
             if clean_motion > 0.0 {
                 motion = (clean_motion / clean_full)
@@ -388,7 +395,7 @@ impl ComplexityProfile {
         }
         Self {
             quality_anchor: Some(QualityAnchor {
-                bppf: 2f64.powf(mean_log),
+                bppf: us(2f64, mean_log),
                 vmaf_neg: mean_vmaf,
                 points: usable.len(),
                 spread_halvings: spread,
@@ -401,10 +408,10 @@ impl ComplexityProfile {
     pub fn scale_factor(&self, scale: f64) -> f64 {
         let s = scale.clamp(0.05, 1.0);
         if s >= PROBE_SCALE {
-            return s.powf(self.detail_exponent);
+            return us(s, self.detail_exponent);
         }
-        PROBE_SCALE.powf(self.detail_exponent)
-            * (s / PROBE_SCALE).powf(self.detail_exponent * LOW_SCALE_DAMPING)
+        us(PROBE_SCALE, self.detail_exponent)
+            * us(s / PROBE_SCALE, self.detail_exponent * LOW_SCALE_DAMPING)
     }
 
     pub fn required_bppf(&self, codec: &str, scale: f64, fps: f64, source_fps: f64) -> f64 {
@@ -415,9 +422,7 @@ impl ComplexityProfile {
     }
 
     pub fn temporal_factor(&self, fps: f64, source_fps: f64) -> f64 {
-        (fps / source_fps.max(0.1))
-            .max(0.05)
-            .powf(-self.motion_exponent)
+        us((fps / source_fps.max(0.1)).max(0.05), -self.motion_exponent)
     }
 
     pub fn floor_bppf(&self, codec: &str, fps: f64, source_fps: f64) -> f64 {
@@ -426,9 +431,11 @@ impl ComplexityProfile {
 
     pub fn floor_adaptation(&self) -> f64 {
         if self.measured && self.reference_bppf > 0.0 {
-            (self.reference_bppf / FLOOR_COMPLEXITY_ANCHOR)
-                .powf(FLOOR_ADAPT_EXPONENT)
-                .clamp(FLOOR_ADAPT_MIN, FLOOR_ADAPT_MAX)
+            us(
+                self.reference_bppf / FLOOR_COMPLEXITY_ANCHOR,
+                FLOOR_ADAPT_EXPONENT,
+            )
+            .clamp(FLOOR_ADAPT_MIN, FLOOR_ADAPT_MAX)
         } else {
             1.0
         }
@@ -445,7 +452,7 @@ impl ComplexityProfile {
 
     pub fn bppf_at_crf(&self, codec: &str, crf: f64, scale: f64, fps: f64, source_fps: f64) -> f64 {
         let (reference, step) = self.reference_and_step(codec, scale, fps, source_fps);
-        reference * 2f64.powf((codec::reference_crf(codec) - crf) / step)
+        reference * us(2f64, (codec::reference_crf(codec) - crf) / step)
     }
 
     pub fn crf_for_bppf(
@@ -474,7 +481,7 @@ impl ComplexityProfile {
         } else {
             codec::crf_halving_step(codec)
         };
-        2f64.powf(1.0 / step.max(HALVING_STEP_MIN)) - 1.0
+        us(2f64, 1.0 / step.max(HALVING_STEP_MIN)) - 1.0
     }
 
     pub fn calibrate(
@@ -519,7 +526,10 @@ impl ComplexityProfile {
         let modelled =
             self.required_bppf(&signature.codec, signature.scale, signature.fps, source_fps)
                 * self.window_domain_factor()
-                * 2f64.powf((codec::reference_crf(&signature.codec) - low_crf) / step);
+                * us(
+                    2f64,
+                    (codec::reference_crf(&signature.codec) - low_crf) / step,
+                );
         if !is_usable(modelled) || !is_usable(low_bppf / modelled) {
             return None;
         }

@@ -24,3 +24,7 @@ gpui_platform = "=0.3.0"
 vidshrink-core = { path = "crates/vidshrink-core" }
 vidshrink-mpv = { path = "crates/vidshrink-mpv" }
 vidshrink-ui = { path = "crates/vidshrink-ui" }
+
+[profile.dev.package]
+vidshrink-core.opt-level = 1
+serde_json.opt-level = 2

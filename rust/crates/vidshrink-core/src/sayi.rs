@@ -7,6 +7,11 @@ pub fn yuvarla_uzak(x: f64, basamak: u32) -> f64 {
     olcekli(x, basamak, f64::round)
 }
 
+#[allow(clippy::disallowed_methods)]
+pub fn us(taban: f64, us: f64) -> f64 {
+    std::hint::black_box(taban).powf(us)
+}
+
 fn olcekli(x: f64, basamak: u32, islem: fn(f64) -> f64) -> f64 {
     if x.abs() >= 1e16 {
         return x;

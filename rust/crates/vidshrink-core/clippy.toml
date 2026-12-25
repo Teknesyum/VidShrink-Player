@@ -1,3 +1,4 @@
 disallowed-methods = [
     { path = "f64::round", reason = "core::sayi kullan; C# Math.Round cifte yuvarlar" },
+    { path = "f64::powf", reason = "core::sayi::us kullan; iyilestirici 2^x icin son basamagi degistirir" },
 ]

@@ -20,7 +20,7 @@ internal sealed class Yetenek(string ad, string[] kodekler, bool secenekler, str
     public string? Hdr10PixelFormat(string codec) => HasEncoder(codec) ? hdr10 : null;
 }
 
-internal static class Program
+internal static partial class Program
 {
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -110,7 +110,8 @@ internal static class Program
         Directory.CreateDirectory(args[0]);
         var plan = Planlar(Path.Combine(args[0], "plan.jsonl"));
         var sayi = Sayilar(Path.Combine(args[0], "sayi.jsonl"));
-        Console.WriteLine($"plan {plan}, sayi {sayi}");
+        var genis = Genis(Path.Combine(args[0], "genis.jsonl"));
+        Console.WriteLine($"plan {plan}, sayi {sayi}, genis {genis}");
         return 0;
     }
 

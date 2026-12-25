@@ -3,7 +3,7 @@ use super::complexity::ComplexityProfile;
 use super::options::{PlanOptions, modulus};
 use super::strategy::{CompressionRegime, PenaltyWeights, RegimeFloors};
 use crate::media::{MEGABAYT_KBIT, MediaInfo};
-use crate::sayi::yuvarla;
+use crate::sayi::{us, yuvarla};
 
 pub const CONTAINER_OVERHEAD: f64 = 0.995;
 pub const CALIBRATED_SHAPE_HYSTERESIS: f64 = 0.25;
@@ -189,7 +189,7 @@ fn scale_penalty(scale: f64, weights: &PenaltyWeights) -> f64 {
         return 0.0;
     }
     codec::SCALE_PENALTY_SCALE
-        * (1.0 / scale.max(0.05) - 1.0).powf(codec::SCALE_PENALTY_EXPONENT)
+        * us(1.0 / scale.max(0.05) - 1.0, codec::SCALE_PENALTY_EXPONENT)
         * weights.scale
 }
 
@@ -492,8 +492,11 @@ pub fn measured_quality_stop_crf(
         return None;
     }
     let required = complexity.required_bppf(codec, best.scale, best.fps, info.fps);
-    let stop_bppf =
-        required * 2f64.powf((anchor.vmaf_neg - level.at_reference) / level.per_halving);
+    let stop_bppf = required
+        * us(
+            2f64,
+            (anchor.vmaf_neg - level.at_reference) / level.per_halving,
+        );
     if !stop_bppf.is_finite() || stop_bppf <= 0.0 {
         return None;
     }
