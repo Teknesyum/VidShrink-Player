@@ -1,6 +1,8 @@
+pub mod arguments;
 pub mod codec;
 pub mod complexity;
 pub mod filters;
+pub mod hdr;
 pub mod plan;
 pub mod strategy;
 pub mod streams;
@@ -12,6 +14,10 @@ pub enum PlanError {
     NoQualityScale(String),
     #[error("süresi bilinmeyen kaynakta kesimin bitişi verilmeli")]
     OpenTrimWithoutDuration,
+    #[error("kalite kipinde CRF yok")]
+    MissingCrf,
+    #[error("argüman dizisinde girdi bayrağı yok")]
+    MissingInput,
     #[error("kesim boş: {start}-{end}")]
     EmptyTrim { start: String, end: String },
 }
