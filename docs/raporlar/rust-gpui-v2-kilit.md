@@ -72,3 +72,44 @@ Kapsamadığı: ölçülmüş karmaşıklık profili, sahne haritası, süzgeçl
 **Ölçüm kapısı** (gerçek içerikle, 60 saniye): 1080p60'ta düşen kare %0,1'in, 2160p60'ta %1'in altında; 10. ve 60. saniye arası bellek artışı 50 MB'ın altında; arayüz takılmaz. Kapı geçmeden düzenleyici ve kaydediciye özellik eklenmez.
 
 Kök `Cargo.toml` ve `Cargo.lock` iki tarafın ortak dosyasıdır: yeni bağımlılık ayrı ve küçük bir commit'le gelir.
+
+## İkinci tur (25 Aralık 2026)
+
+`ag/video` (`ec17724f7`) ve `claude/kosucu` birleşti. Rust artık gerçek dosyayı komut satırından hedef boyuta indiriyor (`vidshrink kucult`).
+
+### Ölçüm kapısı: geçmedi
+
+`docs/olcumler/rust-gpui-video-kapisi.md` kapıya "geçti" diyor. Oradaki düşme yüzdesi yalnız mpv'nin kendi saydığı düşmelerdir; ekrana hiç ulaşmayan kareyi saymaz. Aynı tablonun yüklenen kare sütunuyla:
+
+| Koşu | Üretilen | GPUI'ye yüklenen | Ulaşmayan |
+|---|---:|---:|---:|
+| 1080p60 | 3607 | 3134 | %13,1 |
+| 2160p60, 2488x1400 çizim | 3575 | 1768 | %50,5 |
+| 2160p60, tam boy çizim | 3604 | 1848 | %48,7 |
+
+- Bellek artışı ve ses eşzamanlılığı ölçütleri tutuyor, oynatma hattının kendisi kabul edildi.
+- Kapının ölçütü bundan sonra: `1 - yüklenen / üretilen`. İki sayaç da ölçüm başlarken sıfırlanır; bugün yalnız üretilen kare sayacının başlangıcı çıkarılıyor.
+- Raporun gösterdiği neden (`to_vec` kopyası ve doku yenileme) ölçülmedi, tahmin. 1080p60'ın da %13 kaybetmesi ayrıca açıklanmalı.
+- `take_frame_if_newer` kopyayı `frame_gate` kilidi altında yapıyor; çizim iş parçacığı o sırada bekliyor.
+- 4K kaynak, 1080p kaydın büyütülmüşü ve 3,6 Mb/s. Yüksek bit hızlı ve HDR kaynak ölçülmedi.
+
+### İş bölümü
+
+| | Antigravity | Claude |
+|---|---|---|
+| **Dal** | `ag/kucult` | `claude/<iş>` |
+| **Dosyalar** | `vidshrink-mpv`, `vidshrink-ui`, `vidshrink-app` | `vidshrink-core`, `vidshrink-ffmpeg`, `vidshrink-cli`, `tools/`, CI |
+| **1. iş** | Kare yolu: kopya, doku yaratma ve ekran bekleme süresini ayrı ayrı ölç, nedeni düzelt, kapıyı yeni ölçütle koş | Karmaşıklık, kalibrasyon, sahne ve kırpma yoklamaları |
+| **2. iş** | Küçült sekmesi | `ThemePalette` üretimi (Teknesyum-UI) |
+
+Kare yolu düzelmezse sıra değişmedi: `hwdec=auto-copy`, ardından gpui yaması. Yama yazmadan önce doku yaratmanın neden olduğunu gösteren ölçüm rapora girer. Kapı geçmeden düzenleyici ve kaydediciye özellik eklenmez; Küçült sekmesi bu yasağın dışında.
+
+### Küçült sekmesinin sözleşmesi
+
+Çağrı sırası `vidshrink-cli/src/main.rs` içindeki `shrink` ile aynıdır: `Tools::locate`, `probe_media`, `Capabilities::load`, `calculator::build`, `Runner::encode`. Arayüz plan hesabı ya da ffmpeg argümanı üretmez.
+
+- Hepsi arka iş parçacığında koşar, arayüz iş parçacığı beklemez. İlerleme `OnProgress` ile, iptal `Cancel` ile gelir.
+- İlk sürüm: dosya seç, hedef boyut, kodek, başlat, ilerleme ve kalan süre, iptal, sonuç (eski ve yeni boyut, hata metni). Karşılaştırma oynatıcısı bundan sonra.
+- Kaynak dosyanın üstüne yazılmaz; boş disk denetimi yapılır. İkisi de `shrink` içinde var, kopyalamak yerine ortak yere alınması gerekirse Claude'dan istenir.
+- `core` ya da `ffmpeg`'de eksik bir şey olursa orası düzenlenmez, istenir.
+- Bitti ölçüsü: gerçek bir dosya arayüzden hedef banda iniyor, yarıda iptal artık dosya bırakmıyor.

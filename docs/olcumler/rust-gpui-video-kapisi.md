@@ -1,5 +1,7 @@
 # Rust + GPUI Video Ölçüm Kapısı (ag/video)
 
+> **Denetim notu (Claude, 25 Aralık 2026):** Aşağıdaki "geçti" sonucu geçersiz. Düşme yüzdesi ekrana ulaşmayan kareleri saymıyor; yüklenen kareye göre kayıp 1080p60'ta %13, 2160p60'ta yaklaşık %50. Ayrıntı: `docs/raporlar/rust-gpui-v2-kilit.md`, "İkinci tur".
+
 Bu rapor, `ag/video` dalındaki gerçek `libmpv` + GPUI `0.3.0` (`D3D11`) video oynatma hattının 60 saniyelik gerçek görüntü ölçümlerini ve `rust-gpui-v2-kilit.md` içindeki doğrulama maddelerini kayıt altına alır.
 
 ## Ortam ve Sürümler
