@@ -111,7 +111,8 @@ internal static partial class Program
         var plan = Planlar(Path.Combine(args[0], "plan.jsonl"));
         var sayi = Sayilar(Path.Combine(args[0], "sayi.jsonl"));
         var genis = Genis(Path.Combine(args[0], "genis.jsonl"));
-        Console.WriteLine($"plan {plan}, sayi {sayi}, genis {genis}");
+        var kosu = Kosular(Path.Combine(args[0], "kosu.jsonl"));
+        Console.WriteLine($"plan {plan}, sayi {sayi}, genis {genis}, kosu {kosu}");
         return 0;
     }
 

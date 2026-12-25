@@ -1,4 +1,4 @@
-use super::PlanError;
+pub use super::PlanError;
 use super::codec::{self, EncoderVendor, HostPlatform, args};
 use super::filters;
 use super::hdr;

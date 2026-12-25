@@ -8,6 +8,7 @@ pub mod layout;
 pub mod options;
 pub mod picking;
 pub mod plan;
+pub mod retry;
 pub mod strategy;
 pub mod streams;
 pub mod trim;
