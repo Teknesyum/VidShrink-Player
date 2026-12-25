@@ -1,83 +1,556 @@
 use crate::ffi::{
-    LibMpv, MPV_FORMAT_DOUBLE, MPV_FORMAT_FLAG, MPV_RENDER_PARAM_API_TYPE,
-    MPV_RENDER_PARAM_INVALID, MPV_RENDER_PARAM_SW_FORMAT, MPV_RENDER_PARAM_SW_POINTER,
-    MPV_RENDER_PARAM_SW_SIZE, MPV_RENDER_PARAM_SW_STRIDE, mpv_handle, mpv_render_context,
-    mpv_render_param,
+    LibMpv, MPV_END_FILE_REASON_ERROR, MPV_ERROR_OPTION_NOT_FOUND, MPV_EVENT_END_FILE,
+    MPV_EVENT_FILE_LOADED, MPV_EVENT_LOG_MESSAGE, MPV_EVENT_PROPERTY_CHANGE, MPV_EVENT_SHUTDOWN,
+    MPV_EVENT_VIDEO_RECONFIG, MPV_FORMAT_DOUBLE, MPV_FORMAT_FLAG, MPV_FORMAT_INT64,
+    MPV_RENDER_FRAME_INFO_PRESENT, MPV_RENDER_FRAME_INFO_REDRAW, MPV_RENDER_PARAM_API_TYPE,
+    MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, MPV_RENDER_PARAM_INVALID,
+    MPV_RENDER_PARAM_NEXT_FRAME_INFO, MPV_RENDER_PARAM_SW_FORMAT, MPV_RENDER_PARAM_SW_POINTER,
+    MPV_RENDER_PARAM_SW_SIZE, MPV_RENDER_PARAM_SW_STRIDE, MPV_RENDER_UPDATE_FRAME,
+    mpv_event_end_file, mpv_event_log_message, mpv_event_property, mpv_handle, mpv_render_context,
+    mpv_render_frame_info, mpv_render_param,
 };
 use crate::locator::{MpvLocateError, locate_libmpv};
-use parking_lot::Mutex;
-use std::ffi::{CString, c_int, c_void};
+use crate::vulkan_probe::has_vulkan_device;
+use parking_lot::{Condvar, Mutex};
+use std::alloc::{Layout, alloc_zeroed, dealloc};
+use std::collections::VecDeque;
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 use thiserror::Error;
+
+const PROP_EOF_ID: u64 = 1;
+const PROP_TIME_ID: u64 = 2;
+const PROP_PAUSE_ID: u64 = 3;
+const LOG_CAPACITY: usize = 64;
+const LINUX_AUDIO_OUTPUTS: &str = "pulse,pipewire,alsa,jack";
+const TONE_MAP_LABEL: &str = "vstone";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HardwareDecoding {
+    No,
+    AutoCopy,
+}
+
+impl HardwareDecoding {
+    pub fn as_mpv_value(self) -> &'static str {
+        match self {
+            Self::No => "no",
+            Self::AutoCopy => "auto-copy",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeekPrecision {
+    Keyframe,
+    Exact,
+}
 
 #[derive(Debug, Clone)]
 pub struct VideoFrame {
     pub width: u32,
     pub height: u32,
     pub bgra: Vec<u8>,
+    pub serial: u64,
+    pub pts_seconds: f64,
+    pub alpha_all_opaque: bool,
 }
 
-pub trait VideoSurface: Send {
-    fn latest_frame(&mut self) -> Option<VideoFrame>;
+#[derive(Debug, Clone, Default)]
+pub struct PlaybackStats {
+    pub frames_rendered: u64,
+    pub vo_dropped_frames: i64,
+    pub decoder_dropped_frames: i64,
+    pub vo_delayed_frames: i64,
+    pub hwdec_current: String,
+    pub video_bitrate_bps: f64,
+    pub estimated_vf_fps: f64,
+    pub av_offset_seconds: f64,
+    pub video_width: u32,
+    pub video_height: u32,
+    pub render_width: u32,
+    pub render_height: u32,
+    pub alpha_all_opaque: bool,
+    pub position_seconds: f64,
+    pub duration_seconds: f64,
+    pub is_open: bool,
+    pub is_paused: bool,
+    pub eof_reached: bool,
+    pub last_error: Option<String>,
 }
 
 #[derive(Debug, Error)]
 pub enum MpvError {
     #[error(transparent)]
     Locate(#[from] MpvLocateError),
-    #[error("failed to load libmpv from {path}: {source}")]
+    #[error("libmpv yüklenemedi ({path}): {source}")]
     Load {
         path: PathBuf,
         source: libloading::Error,
     },
-    #[error("mpv_create returned null")]
+    #[error("mpv_create boş işaretçi döndürdü")]
     CreateFailed,
-    #[error("mpv call '{op}' failed with code {code}")]
-    Api { op: &'static str, code: c_int },
-    #[error("string contains interior null byte")]
+    #[error("mpv '{op}' çağrısı başarısız ({code}): {message}")]
+    Api {
+        op: &'static str,
+        code: c_int,
+        message: String,
+    },
+    #[error("metin içinde boş bayt var")]
     NullByte,
+    #[error("medya açılamadı: {0}")]
+    OpenFailed(String),
+    #[error("medya açma zaman aşımına uğradı")]
+    OpenTimedOut,
+    #[error("oynatma motoru kapatıldı")]
+    Closed,
 }
 
-struct MpvHandle {
-    api: Arc<LibMpv>,
-    handle: *mut mpv_handle,
-    render: *mut mpv_render_context,
-    sw_size: (u32, u32),
-    sw_buf: Vec<u8>,
+struct AlignedBuffer {
+    ptr: *mut u8,
+    layout: Layout,
+    width: u32,
+    height: u32,
+    stride: usize,
+    len: usize,
 }
 
-// libmpv calls are serialized behind Mutex<MpvHandle>.
-unsafe impl Send for MpvHandle {}
+unsafe impl Send for AlignedBuffer {}
 
-impl Drop for MpvHandle {
+impl AlignedBuffer {
+    fn new(width: u32, height: u32) -> Self {
+        let stride = (width as usize).saturating_mul(4);
+        let len = stride.saturating_mul(height as usize).max(4);
+        let layout = Layout::from_size_align(len, 64).expect("valid aligned layout");
+        let ptr = unsafe { alloc_zeroed(layout) };
+        if ptr.is_null() {
+            std::alloc::handle_alloc_error(layout);
+        }
+        Self {
+            ptr,
+            layout,
+            width,
+            height,
+            stride,
+            len,
+        }
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+    }
+
+    fn as_slice_mut(&mut self) -> &mut [u8] {
+        unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) }
+    }
+}
+
+impl Drop for AlignedBuffer {
     fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            unsafe {
+                dealloc(self.ptr, self.layout);
+            }
+            self.ptr = std::ptr::null_mut();
+        }
+    }
+}
+
+struct FrameSwap {
+    front: Option<AlignedBuffer>,
+    back: Option<AlignedBuffer>,
+    serial: u64,
+    pts_seconds: f64,
+    alpha_all_opaque: bool,
+    render_width: u32,
+    render_height: u32,
+}
+
+struct UpdateSignal {
+    dirty: Mutex<bool>,
+    cv: Condvar,
+}
+
+impl UpdateSignal {
+    fn new() -> Self {
+        Self {
+            dirty: Mutex::new(false),
+            cv: Condvar::new(),
+        }
+    }
+
+    fn notify(&self) {
+        let mut dirty = self.dirty.lock();
+        *dirty = true;
+        self.cv.notify_one();
+    }
+
+    fn wait(&self, timeout: Duration) {
+        let mut dirty = self.dirty.lock();
+        if !*dirty {
+            self.cv.wait_for(&mut dirty, timeout);
+        }
+        *dirty = false;
+    }
+}
+
+#[derive(Default)]
+struct OpenWaiter {
+    state: Mutex<Option<Result<(), String>>>,
+    cv: Condvar,
+}
+
+impl OpenWaiter {
+    fn reset(&self) {
+        *self.state.lock() = None;
+    }
+
+    fn resolve(&self, result: Result<(), String>) {
+        let mut guard = self.state.lock();
+        if guard.is_none() {
+            *guard = Some(result);
+            self.cv.notify_all();
+        }
+    }
+
+    fn wait(&self, timeout: Duration) -> Result<(), MpvError> {
+        let deadline = Instant::now() + timeout;
+        let mut guard = self.state.lock();
+        while guard.is_none() {
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(MpvError::OpenTimedOut);
+            }
+            self.cv.wait_for(&mut guard, deadline - now);
+        }
+        match guard.take().unwrap_or(Ok(())) {
+            Ok(()) => Ok(()),
+            Err(msg) => Err(MpvError::OpenFailed(msg)),
+        }
+    }
+}
+
+struct HandleSlot {
+    ptr: *mut mpv_handle,
+}
+
+unsafe impl Send for HandleSlot {}
+
+struct RenderPtr(*mut mpv_render_context);
+unsafe impl Send for RenderPtr {}
+
+struct MpvShared {
+    api: Arc<LibMpv>,
+    handle_gate: Mutex<HandleSlot>,
+    frame_gate: Mutex<FrameSwap>,
+    update_signal: Arc<UpdateSignal>,
+    open_waiter: OpenWaiter,
+    stopping: AtomicBool,
+    is_open: AtomicBool,
+    paused: AtomicBool,
+    eof_reached: AtomicBool,
+    has_audio: AtomicBool,
+    has_video: AtomicBool,
+    video_width: AtomicU32,
+    video_height: AtomicU32,
+    viewport_width: AtomicU32,
+    viewport_height: AtomicU32,
+    force_native_size: AtomicBool,
+    frames_rendered: AtomicU64,
+    position_bits: AtomicU64,
+    duration_bits: AtomicU64,
+    tone_map_active: AtomicBool,
+    recent_log: Mutex<VecDeque<String>>,
+    last_error: Mutex<Option<String>>,
+}
+
+impl MpvShared {
+    fn set_position(&self, secs: f64) {
+        if secs.is_finite() {
+            self.position_bits.store(secs.to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    fn position(&self) -> f64 {
+        f64::from_bits(self.position_bits.load(Ordering::Relaxed))
+    }
+
+    fn set_duration(&self, secs: f64) {
+        if secs.is_finite() && secs > 0.0 {
+            self.duration_bits.store(secs.to_bits(), Ordering::Relaxed);
+        } else {
+            self.duration_bits
+                .store(0.0_f64.to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    fn duration(&self) -> f64 {
+        f64::from_bits(self.duration_bits.load(Ordering::Relaxed))
+    }
+
+    fn push_log(&self, line: String) {
+        let mut log = self.recent_log.lock();
+        log.push_back(line);
+        while log.len() > LOG_CAPACITY {
+            log.pop_front();
+        }
+    }
+
+    fn problem_log_suffix(&self) -> String {
+        let log = self.recent_log.lock();
+        let problems: Vec<&str> = log
+            .iter()
+            .map(String::as_str)
+            .filter(|l| l.contains("/warn:") || l.contains("/error:") || l.contains("/fatal:"))
+            .collect();
+        if problems.is_empty() {
+            String::new()
+        } else {
+            let start = problems.len().saturating_sub(4);
+            format!(" | {}", problems[start..].join(" | "))
+        }
+    }
+
+    fn error_string(&self, code: c_int) -> String {
         unsafe {
-            if !self.render.is_null() {
-                (self.api.mpv_render_context_free)(self.render);
-                self.render = std::ptr::null_mut();
+            let ptr = (self.api.mpv_error_string)(code);
+            if ptr.is_null() {
+                format!("hata {code}")
+            } else {
+                CStr::from_ptr(ptr).to_string_lossy().into_owned()
             }
-            if !self.handle.is_null() {
-                (self.api.mpv_terminate_destroy)(self.handle);
-                self.handle = std::ptr::null_mut();
+        }
+    }
+
+    fn get_property_string(&self, name: &str) -> Option<String> {
+        let cname = CString::new(name).ok()?;
+        let guard = self.handle_gate.lock();
+        if guard.ptr.is_null() {
+            return None;
+        }
+        unsafe {
+            let raw = (self.api.mpv_get_property_string)(guard.ptr, cname.as_ptr());
+            if raw.is_null() {
+                return None;
             }
+            let val = CStr::from_ptr(raw).to_string_lossy().into_owned();
+            (self.api.mpv_free)(raw.cast());
+            Some(val)
+        }
+    }
+
+    fn get_property_double(&self, name: &str) -> Option<f64> {
+        let cname = CString::new(name).ok()?;
+        let guard = self.handle_gate.lock();
+        if guard.ptr.is_null() {
+            return None;
+        }
+        let mut val: f64 = 0.0;
+        let rc = unsafe {
+            (self.api.mpv_get_property)(
+                guard.ptr,
+                cname.as_ptr(),
+                MPV_FORMAT_DOUBLE,
+                (&mut val as *mut f64).cast(),
+            )
+        };
+        if rc < 0 || !val.is_finite() {
+            None
+        } else {
+            Some(val)
+        }
+    }
+
+    fn get_property_i64(&self, name: &str) -> Option<i64> {
+        let cname = CString::new(name).ok()?;
+        let guard = self.handle_gate.lock();
+        if guard.ptr.is_null() {
+            return None;
+        }
+        let mut val: i64 = 0;
+        let rc = unsafe {
+            (self.api.mpv_get_property)(
+                guard.ptr,
+                cname.as_ptr(),
+                MPV_FORMAT_INT64,
+                (&mut val as *mut i64).cast(),
+            )
+        };
+        if rc < 0 { None } else { Some(val) }
+    }
+
+    fn command_sync(&self, args: &[&str]) -> Result<(), MpvError> {
+        let cargs: Vec<CString> = args
+            .iter()
+            .map(|s| CString::new(*s).map_err(|_| MpvError::NullByte))
+            .collect::<Result<_, _>>()?;
+        let mut ptrs: Vec<*const c_char> = cargs.iter().map(|s| s.as_ptr()).collect();
+        ptrs.push(std::ptr::null());
+
+        let guard = self.handle_gate.lock();
+        if guard.ptr.is_null() {
+            return Err(MpvError::Closed);
+        }
+        let rc = unsafe { (self.api.mpv_command)(guard.ptr, ptrs.as_mut_ptr()) };
+        if rc < 0 {
+            return Err(MpvError::Api {
+                op: "mpv_command",
+                code: rc,
+                message: self.error_string(rc),
+            });
+        }
+        Ok(())
+    }
+
+    fn command_async(&self, tag: u64, args: &[&str]) -> Result<(), MpvError> {
+        let cargs: Vec<CString> = args
+            .iter()
+            .map(|s| CString::new(*s).map_err(|_| MpvError::NullByte))
+            .collect::<Result<_, _>>()?;
+        let mut ptrs: Vec<*const c_char> = cargs.iter().map(|s| s.as_ptr()).collect();
+        ptrs.push(std::ptr::null());
+
+        let guard = self.handle_gate.lock();
+        if guard.ptr.is_null() {
+            return Err(MpvError::Closed);
+        }
+        let rc = unsafe { (self.api.mpv_command_async)(guard.ptr, tag, ptrs.as_mut_ptr()) };
+        if rc < 0 {
+            return Err(MpvError::Api {
+                op: "mpv_command_async",
+                code: rc,
+                message: self.error_string(rc),
+            });
+        }
+        Ok(())
+    }
+
+    fn read_video_size(&self) {
+        let w = self.get_property_i64("dwidth").unwrap_or(0);
+        let h = self.get_property_i64("dheight").unwrap_or(0);
+        if w > 0 && h > 0 {
+            self.video_width.store(w as u32, Ordering::Release);
+            self.video_height.store(h as u32, Ordering::Release);
+            self.update_signal.notify();
+        }
+    }
+
+    fn count_tracks(&self) -> (u32, u32) {
+        let count = self.get_property_i64("track-list/count").unwrap_or(0);
+        let mut audio = 0u32;
+        let mut video = 0u32;
+        for i in 0..count {
+            let Some(kind) = self.get_property_string(&format!("track-list/{i}/type")) else {
+                continue;
+            };
+            if kind == "audio" {
+                audio += 1;
+            } else if kind == "video"
+                && self
+                    .get_property_string(&format!("track-list/{i}/albumart"))
+                    .as_deref()
+                    != Some("yes")
+            {
+                video += 1;
+            }
+        }
+        (audio, video)
+    }
+
+    fn apply_tone_mapping(&self) {
+        let primaries = self
+            .get_property_string("video-params/primaries")
+            .unwrap_or_default();
+        let gamma = self
+            .get_property_string("video-params/gamma")
+            .unwrap_or_default();
+        let is_hdr = matches!(gamma.as_str(), "pq" | "hlg") || primaries == "bt.2020";
+        if is_hdr && has_vulkan_device() {
+            if !self.tone_map_active.swap(true, Ordering::AcqRel) {
+                let _ = self.command_sync(&["vf", "add", &format!("@{TONE_MAP_LABEL}:gpu")]);
+            }
+        } else if self.tone_map_active.swap(false, Ordering::AcqRel) {
+            let _ = self.command_sync(&["vf", "remove", &format!("@{TONE_MAP_LABEL}")]);
+        }
+    }
+}
+
+struct EngineRuntime {
+    shared: Arc<MpvShared>,
+    render_ctx: RenderPtr,
+    callback_ctx: *mut UpdateSignal,
+    events_thread: Option<JoinHandle<()>>,
+    render_thread: Option<JoinHandle<()>>,
+    lib_path: PathBuf,
+}
+
+unsafe impl Send for EngineRuntime {}
+unsafe impl Sync for EngineRuntime {}
+
+impl Drop for EngineRuntime {
+    fn drop(&mut self) {
+        self.shared.stopping.store(true, Ordering::Release);
+        {
+            let guard = self.shared.handle_gate.lock();
+            if !guard.ptr.is_null() {
+                unsafe {
+                    (self.shared.api.mpv_wakeup)(guard.ptr);
+                }
+            }
+        }
+        self.shared.update_signal.notify();
+
+        if let Some(t) = self.events_thread.take() {
+            let _ = t.join();
+        }
+        if let Some(t) = self.render_thread.take() {
+            let _ = t.join();
+        }
+
+        if !self.render_ctx.0.is_null() {
+            unsafe {
+                (self.shared.api.mpv_render_context_free)(self.render_ctx.0);
+            }
+            self.render_ctx.0 = std::ptr::null_mut();
+        }
+
+        if !self.callback_ctx.is_null() {
+            unsafe {
+                drop(Arc::from_raw(self.callback_ctx));
+            }
+            self.callback_ctx = std::ptr::null_mut();
+        }
+
+        let mut guard = self.shared.handle_gate.lock();
+        if !guard.ptr.is_null() {
+            unsafe {
+                (self.shared.api.mpv_terminate_destroy)(guard.ptr);
+            }
+            guard.ptr = std::ptr::null_mut();
         }
     }
 }
 
 #[derive(Clone)]
 pub struct MpvEngine {
-    inner: Arc<Mutex<MpvHandle>>,
-    lib_path: PathBuf,
+    runtime: Arc<EngineRuntime>,
 }
 
 impl MpvEngine {
     pub fn new() -> Result<Self, MpvError> {
-        let path = locate_libmpv()?;
-        Self::from_path(&path)
+        Self::new_with_options(HardwareDecoding::No)
     }
 
-    pub fn from_path(path: &Path) -> Result<Self, MpvError> {
+    pub fn new_with_options(hwdec: HardwareDecoding) -> Result<Self, MpvError> {
+        let path = locate_libmpv()?;
+        Self::from_path(&path, hwdec)
+    }
+
+    pub fn from_path(path: &Path, hwdec: HardwareDecoding) -> Result<Self, MpvError> {
         let api = Arc::new(
             unsafe { LibMpv::load(path) }.map_err(|source| MpvError::Load {
                 path: path.to_path_buf(),
@@ -90,80 +563,170 @@ impl MpvEngine {
             return Err(MpvError::CreateFailed);
         }
 
-        let mut inner = MpvHandle {
+        let update_signal = Arc::new(UpdateSignal::new());
+        let shared = Arc::new(MpvShared {
             api: Arc::clone(&api),
-            handle,
-            render: std::ptr::null_mut(),
-            sw_size: (640, 360),
-            sw_buf: vec![0u8; 640 * 360 * 4],
+            handle_gate: Mutex::new(HandleSlot { ptr: handle }),
+            frame_gate: Mutex::new(FrameSwap {
+                front: None,
+                back: None,
+                serial: 0,
+                pts_seconds: 0.0,
+                alpha_all_opaque: true,
+                render_width: 0,
+                render_height: 0,
+            }),
+            update_signal: Arc::clone(&update_signal),
+            open_waiter: OpenWaiter::default(),
+            stopping: AtomicBool::new(false),
+            is_open: AtomicBool::new(false),
+            paused: AtomicBool::new(true),
+            eof_reached: AtomicBool::new(false),
+            has_audio: AtomicBool::new(false),
+            has_video: AtomicBool::new(true),
+            video_width: AtomicU32::new(0),
+            video_height: AtomicU32::new(0),
+            viewport_width: AtomicU32::new(1920),
+            viewport_height: AtomicU32::new(1080),
+            force_native_size: AtomicBool::new(false),
+            frames_rendered: AtomicU64::new(0),
+            position_bits: AtomicU64::new(0.0_f64.to_bits()),
+            duration_bits: AtomicU64::new(0.0_f64.to_bits()),
+            tone_map_active: AtomicBool::new(false),
+            recent_log: Mutex::new(VecDeque::with_capacity(LOG_CAPACITY)),
+            last_error: Mutex::new(None),
+        });
+
+        let init_result = (|| -> Result<*mut mpv_render_context, MpvError> {
+            for (k, v) in base_options(hwdec) {
+                let ck = CString::new(k).map_err(|_| MpvError::NullByte)?;
+                let cv = CString::new(v).map_err(|_| MpvError::NullByte)?;
+                let rc = unsafe { (api.mpv_set_option_string)(handle, ck.as_ptr(), cv.as_ptr()) };
+                if rc < 0 && !is_absent_optional_option(k, rc) {
+                    return Err(MpvError::Api {
+                        op: "mpv_set_option_string",
+                        code: rc,
+                        message: shared.error_string(rc),
+                    });
+                }
+            }
+
+            let rc = unsafe { (api.mpv_initialize)(handle) };
+            if rc < 0 {
+                return Err(MpvError::Api {
+                    op: "mpv_initialize",
+                    code: rc,
+                    message: shared.error_string(rc),
+                });
+            }
+
+            let _ = unsafe { (api.mpv_request_log_messages)(handle, c"warn".as_ptr()) };
+            for (id, prop, fmt) in [
+                (PROP_EOF_ID, c"eof-reached", MPV_FORMAT_FLAG),
+                (PROP_TIME_ID, c"time-pos", MPV_FORMAT_DOUBLE),
+                (PROP_PAUSE_ID, c"pause", MPV_FORMAT_FLAG),
+            ] {
+                let rc = unsafe { (api.mpv_observe_property)(handle, id, prop.as_ptr(), fmt) };
+                if rc < 0 {
+                    return Err(MpvError::Api {
+                        op: "mpv_observe_property",
+                        code: rc,
+                        message: shared.error_string(rc),
+                    });
+                }
+            }
+
+            let mut params = [
+                mpv_render_param {
+                    r#type: MPV_RENDER_PARAM_API_TYPE,
+                    data: c"sw".as_ptr() as *mut c_void,
+                },
+                mpv_render_param {
+                    r#type: MPV_RENDER_PARAM_INVALID,
+                    data: std::ptr::null_mut(),
+                },
+            ];
+            let mut render: *mut mpv_render_context = std::ptr::null_mut();
+            let rc = unsafe {
+                (api.mpv_render_context_create)(&mut render, handle, params.as_mut_ptr())
+            };
+            if rc < 0 {
+                return Err(MpvError::Api {
+                    op: "mpv_render_context_create",
+                    code: rc,
+                    message: shared.error_string(rc),
+                });
+            }
+            Ok(render)
+        })();
+
+        let render_ptr = match init_result {
+            Ok(r) => r,
+            Err(err) => {
+                let mut guard = shared.handle_gate.lock();
+                if !guard.ptr.is_null() {
+                    unsafe { (api.mpv_terminate_destroy)(guard.ptr) };
+                    guard.ptr = std::ptr::null_mut();
+                }
+                return Err(err);
+            }
         };
 
-        for (k, v) in [
-            ("vo", "libmpv"),
-            ("hwdec", "no"),
-            ("keep-open", "always"),
-            ("idle", "yes"),
-            ("ytdl", "no"),
-            ("audio-fallback-to-null", "yes"),
-            ("pause", "yes"),
-        ] {
-            set_option_str(&inner, k, v)?;
+        let callback_raw = Arc::into_raw(Arc::clone(&update_signal)) as *mut UpdateSignal;
+        unsafe {
+            (api.mpv_render_context_set_update_callback)(
+                render_ptr,
+                Some(on_render_update),
+                callback_raw.cast(),
+            );
         }
 
-        let rc = unsafe { (inner.api.mpv_initialize)(inner.handle) };
-        if rc < 0 {
-            return Err(MpvError::Api {
-                op: "mpv_initialize",
-                code: rc,
-            });
-        }
+        let events_shared = Arc::clone(&shared);
+        let events_handle = HandleSlot { ptr: handle };
+        let events_thread = thread::Builder::new()
+            .name("mpv-events".to_string())
+            .spawn(move || event_loop(events_shared, events_handle))
+            .ok();
 
-        let sw_type = c"sw";
-        let mut params = [
-            mpv_render_param {
-                r#type: MPV_RENDER_PARAM_API_TYPE,
-                data: sw_type.as_ptr() as *mut c_void,
-            },
-            mpv_render_param {
-                r#type: MPV_RENDER_PARAM_INVALID,
-                data: std::ptr::null_mut(),
-            },
-        ];
-        let mut render: *mut mpv_render_context = std::ptr::null_mut();
-        let rc = unsafe {
-            (inner.api.mpv_render_context_create)(&mut render, inner.handle, params.as_mut_ptr())
-        };
-        if rc < 0 {
-            return Err(MpvError::Api {
-                op: "mpv_render_context_create",
-                code: rc,
-            });
-        }
-        inner.render = render;
+        let render_shared = Arc::clone(&shared);
+        let render_send = RenderPtr(render_ptr);
+        let render_thread = thread::Builder::new()
+            .name("mpv-render".to_string())
+            .spawn(move || render_loop(render_shared, render_send))
+            .ok();
 
         Ok(Self {
-            inner: Arc::new(Mutex::new(inner)),
-            lib_path: path.to_path_buf(),
+            runtime: Arc::new(EngineRuntime {
+                shared,
+                render_ctx: RenderPtr(render_ptr),
+                callback_ctx: callback_raw,
+                events_thread,
+                render_thread,
+                lib_path: path.to_path_buf(),
+            }),
         })
     }
 
     pub fn lib_path(&self) -> &Path {
-        &self.lib_path
+        &self.runtime.lib_path
     }
 
-    pub fn open(&self, path: &str) -> Result<(), MpvError> {
-        let guard = self.inner.lock();
-        let cmd = CString::new("loadfile").map_err(|_| MpvError::NullByte)?;
-        let target = CString::new(path).map_err(|_| MpvError::NullByte)?;
-        let mut args = [cmd.as_ptr(), target.as_ptr(), std::ptr::null()];
-        let rc = unsafe { (guard.api.mpv_command)(guard.handle, args.as_mut_ptr()) };
-        if rc < 0 {
-            return Err(MpvError::Api {
-                op: "loadfile",
-                code: rc,
-            });
-        }
-        Ok(())
+    pub fn open_async(&self, path: &str) -> Result<(), MpvError> {
+        self.runtime.shared.is_open.store(false, Ordering::Release);
+        self.runtime
+            .shared
+            .eof_reached
+            .store(false, Ordering::Release);
+        *self.runtime.shared.last_error.lock() = None;
+        self.runtime.shared.open_waiter.reset();
+        self.runtime
+            .shared
+            .command_async(1, &["loadfile", path, "replace"])
+    }
+
+    pub fn open_blocking(&self, path: &str, timeout: Duration) -> Result<(), MpvError> {
+        self.open_async(path)?;
+        self.runtime.shared.open_waiter.wait(timeout)
     }
 
     pub fn play(&self) -> Result<(), MpvError> {
@@ -175,129 +738,154 @@ impl MpvEngine {
     }
 
     pub fn is_paused(&self) -> bool {
-        let guard = self.inner.lock();
-        let Ok(name) = CString::new("pause") else {
-            return true;
-        };
-        let mut val: c_int = 1;
-        let rc = unsafe {
-            (guard.api.mpv_get_property)(
-                guard.handle,
-                name.as_ptr(),
-                MPV_FORMAT_FLAG,
-                (&mut val as *mut c_int).cast(),
-            )
-        };
-        if rc < 0 { true } else { val != 0 }
+        self.runtime.shared.paused.load(Ordering::Acquire)
     }
 
-    pub fn seek(&self, seconds: f64) -> Result<(), MpvError> {
-        let guard = self.inner.lock();
-        let cmd = CString::new("seek").map_err(|_| MpvError::NullByte)?;
-        let pos =
-            CString::new(format!("{:.3}", seconds.max(0.0))).map_err(|_| MpvError::NullByte)?;
-        let mode = CString::new("absolute").map_err(|_| MpvError::NullByte)?;
-        let mut args = [cmd.as_ptr(), pos.as_ptr(), mode.as_ptr(), std::ptr::null()];
-        let rc = unsafe { (guard.api.mpv_command)(guard.handle, args.as_mut_ptr()) };
-        if rc < 0 {
-            return Err(MpvError::Api {
-                op: "seek",
-                code: rc,
-            });
-        }
-        Ok(())
+    pub fn is_open(&self) -> bool {
+        self.runtime.shared.is_open.load(Ordering::Acquire)
+    }
+
+    pub fn eof_reached(&self) -> bool {
+        self.runtime.shared.eof_reached.load(Ordering::Acquire)
+    }
+
+    pub fn seek(&self, seconds: f64, precision: SeekPrecision) -> Result<(), MpvError> {
+        let target = format!("{:.6}", seconds.max(0.0));
+        let mode = match precision {
+            SeekPrecision::Keyframe => "absolute+keyframes",
+            SeekPrecision::Exact => "absolute+exact",
+        };
+        self.runtime
+            .shared
+            .command_async(2, &["seek", &target, mode])
     }
 
     pub fn set_volume(&self, volume_0_100: f64) -> Result<(), MpvError> {
-        let mut val = volume_0_100.clamp(0.0, 100.0);
-        let guard = self.inner.lock();
-        let name = CString::new("volume").map_err(|_| MpvError::NullByte)?;
+        self.set_double("volume", volume_0_100.clamp(0.0, 100.0))
+    }
+
+    pub fn set_muted(&self, muted: bool) -> Result<(), MpvError> {
+        self.set_flag("mute", muted)
+    }
+
+    pub fn set_hardware_decoding(&self, mode: HardwareDecoding) -> Result<(), MpvError> {
+        let cname = CString::new("hwdec").map_err(|_| MpvError::NullByte)?;
+        let cval = CString::new(mode.as_mpv_value()).map_err(|_| MpvError::NullByte)?;
+        let guard = self.runtime.shared.handle_gate.lock();
+        if guard.ptr.is_null() {
+            return Err(MpvError::Closed);
+        }
         let rc = unsafe {
-            (guard.api.mpv_set_property)(
-                guard.handle,
-                name.as_ptr(),
-                MPV_FORMAT_DOUBLE,
-                (&mut val as *mut f64).cast(),
+            (self.runtime.shared.api.mpv_set_property_string)(
+                guard.ptr,
+                cname.as_ptr(),
+                cval.as_ptr(),
             )
         };
         if rc < 0 {
             return Err(MpvError::Api {
-                op: "set volume",
+                op: "set hwdec",
                 code: rc,
+                message: self.runtime.shared.error_string(rc),
             });
         }
         Ok(())
     }
 
+    pub fn set_viewport_size(&self, width: u32, height: u32) {
+        if width >= 2 && height >= 2 {
+            self.runtime
+                .shared
+                .viewport_width
+                .store(width, Ordering::Relaxed);
+            self.runtime
+                .shared
+                .viewport_height
+                .store(height, Ordering::Relaxed);
+            self.runtime.shared.update_signal.notify();
+        }
+    }
+
+    pub fn set_force_native_size(&self, force: bool) {
+        self.runtime
+            .shared
+            .force_native_size
+            .store(force, Ordering::Relaxed);
+        self.runtime.shared.update_signal.notify();
+    }
+
     pub fn position(&self) -> f64 {
-        self.get_double("time-pos").unwrap_or(0.0)
+        self.runtime.shared.position()
     }
 
     pub fn duration(&self) -> f64 {
-        self.get_double("duration").unwrap_or(0.0)
+        self.runtime.shared.duration()
     }
 
-    pub fn set_render_size(&self, width: u32, height: u32) {
-        let w = width.clamp(64, 1920);
-        let h = height.clamp(64, 1080);
-        let mut guard = self.inner.lock();
-        if guard.sw_size != (w, h) {
-            guard.sw_size = (w, h);
-            guard.sw_buf.resize((w * h * 4) as usize, 0);
-        }
-    }
-
-    pub fn render_frame(&self) -> Option<VideoFrame> {
-        let mut guard = self.inner.lock();
-        if guard.render.is_null() {
+    pub fn take_frame_if_newer(&self, last_serial: &mut u64) -> Option<VideoFrame> {
+        let guard = self.runtime.shared.frame_gate.lock();
+        if guard.serial == *last_serial {
             return None;
         }
-        let (w, h) = guard.sw_size;
-        let mut size: [c_int; 2] = [w as c_int, h as c_int];
-        let mut stride: usize = (w * 4) as usize;
-        let fmt = c"bgra";
-        let ptr = guard.sw_buf.as_mut_ptr() as *mut c_void;
-        let mut params = [
-            mpv_render_param {
-                r#type: MPV_RENDER_PARAM_SW_SIZE,
-                data: size.as_mut_ptr().cast(),
-            },
-            mpv_render_param {
-                r#type: MPV_RENDER_PARAM_SW_FORMAT,
-                data: fmt.as_ptr() as *mut c_void,
-            },
-            mpv_render_param {
-                r#type: MPV_RENDER_PARAM_SW_STRIDE,
-                data: (&mut stride as *mut usize).cast(),
-            },
-            mpv_render_param {
-                r#type: MPV_RENDER_PARAM_SW_POINTER,
-                data: ptr,
-            },
-            mpv_render_param {
-                r#type: MPV_RENDER_PARAM_INVALID,
-                data: std::ptr::null_mut(),
-            },
-        ];
-        let rc =
-            unsafe { (guard.api.mpv_render_context_render)(guard.render, params.as_mut_ptr()) };
-        if rc < 0 {
-            return None;
-        }
+        let front = guard.front.as_ref()?;
+        *last_serial = guard.serial;
         Some(VideoFrame {
-            width: w,
-            height: h,
-            bgra: guard.sw_buf.clone(),
+            width: front.width,
+            height: front.height,
+            bgra: front.as_slice().to_vec(),
+            serial: guard.serial,
+            pts_seconds: guard.pts_seconds,
+            alpha_all_opaque: guard.alpha_all_opaque,
         })
     }
 
+    pub fn stats(&self) -> PlaybackStats {
+        let s = &self.runtime.shared;
+        let (render_width, render_height, alpha_all_opaque) = {
+            let f = s.frame_gate.lock();
+            (f.render_width, f.render_height, f.alpha_all_opaque)
+        };
+        let time_pos = s.get_property_double("time-pos");
+        let audio_pts = s.get_property_double("audio-pts");
+        let av_offset_seconds = match (time_pos, audio_pts) {
+            (Some(v), Some(a)) if s.has_audio.load(Ordering::Relaxed) => v - a,
+            _ => f64::NAN,
+        };
+        PlaybackStats {
+            frames_rendered: s.frames_rendered.load(Ordering::Relaxed),
+            vo_dropped_frames: s.get_property_i64("frame-drop-count").unwrap_or(0),
+            decoder_dropped_frames: s.get_property_i64("decoder-frame-drop-count").unwrap_or(0),
+            vo_delayed_frames: s.get_property_i64("vo-delayed-frame-count").unwrap_or(0),
+            hwdec_current: s
+                .get_property_string("hwdec-current")
+                .unwrap_or_else(|| "no".to_string()),
+            video_bitrate_bps: s.get_property_double("video-bitrate").unwrap_or(0.0),
+            estimated_vf_fps: s.get_property_double("estimated-vf-fps").unwrap_or(0.0),
+            av_offset_seconds,
+            video_width: s.video_width.load(Ordering::Relaxed),
+            video_height: s.video_height.load(Ordering::Relaxed),
+            render_width,
+            render_height,
+            alpha_all_opaque,
+            position_seconds: s.position(),
+            duration_seconds: s.duration(),
+            is_open: s.is_open.load(Ordering::Acquire),
+            is_paused: s.paused.load(Ordering::Acquire),
+            eof_reached: s.eof_reached.load(Ordering::Acquire),
+            last_error: s.last_error.lock().clone(),
+        }
+    }
+
     fn set_flag(&self, name: &str, value: bool) -> Result<(), MpvError> {
-        let guard = self.inner.lock();
         let cname = CString::new(name).map_err(|_| MpvError::NullByte)?;
         let mut flag: c_int = if value { 1 } else { 0 };
+        let guard = self.runtime.shared.handle_gate.lock();
+        if guard.ptr.is_null() {
+            return Err(MpvError::Closed);
+        }
         let rc = unsafe {
-            (guard.api.mpv_set_property)(
-                guard.handle,
+            (self.runtime.shared.api.mpv_set_property)(
+                guard.ptr,
                 cname.as_ptr(),
                 MPV_FORMAT_FLAG,
                 (&mut flag as *mut c_int).cast(),
@@ -305,50 +893,306 @@ impl MpvEngine {
         };
         if rc < 0 {
             return Err(MpvError::Api {
-                op: "set flag",
+                op: "set_flag",
                 code: rc,
+                message: self.runtime.shared.error_string(rc),
             });
         }
         Ok(())
     }
 
-    fn get_double(&self, name: &str) -> Option<f64> {
-        let guard = self.inner.lock();
-        let cname = CString::new(name).ok()?;
-        let mut val: f64 = 0.0;
+    fn set_double(&self, name: &str, value: f64) -> Result<(), MpvError> {
+        let cname = CString::new(name).map_err(|_| MpvError::NullByte)?;
+        let mut val = value;
+        let guard = self.runtime.shared.handle_gate.lock();
+        if guard.ptr.is_null() {
+            return Err(MpvError::Closed);
+        }
         let rc = unsafe {
-            (guard.api.mpv_get_property)(
-                guard.handle,
+            (self.runtime.shared.api.mpv_set_property)(
+                guard.ptr,
                 cname.as_ptr(),
                 MPV_FORMAT_DOUBLE,
                 (&mut val as *mut f64).cast(),
             )
         };
-        if rc < 0 || !val.is_finite() {
-            None
-        } else {
-            Some(val)
+        if rc < 0 {
+            return Err(MpvError::Api {
+                op: "set_double",
+                code: rc,
+                message: self.runtime.shared.error_string(rc),
+            });
+        }
+        Ok(())
+    }
+}
+
+fn base_options(hwdec: HardwareDecoding) -> Vec<(&'static str, &'static str)> {
+    let mut opts = vec![
+        ("vo", "libmpv"),
+        ("hwdec", hwdec.as_mpv_value()),
+        ("keep-open", "always"),
+        ("idle", "yes"),
+        ("pause", "yes"),
+        ("terminal", "no"),
+        ("input-default-bindings", "no"),
+        ("input-vo-keyboard", "no"),
+        ("load-scripts", "no"),
+        ("ytdl", "no"),
+        ("osd-level", "0"),
+        ("osd-bar", "no"),
+        ("sub-auto", "no"),
+        ("sid", "no"),
+        ("audio-display", "embedded-first"),
+        ("audio-fallback-to-null", "yes"),
+    ];
+    if cfg!(target_os = "linux") {
+        opts.push(("ao", LINUX_AUDIO_OUTPUTS));
+    }
+    opts
+}
+
+fn is_absent_optional_option(name: &str, rc: c_int) -> bool {
+    rc == MPV_ERROR_OPTION_NOT_FOUND && matches!(name, "ytdl" | "media-controls")
+}
+
+fn compute_render_size(
+    src_w: u32,
+    src_h: u32,
+    vp_w: u32,
+    vp_h: u32,
+    force_native: bool,
+) -> (u32, u32) {
+    if force_native || vp_w < 2 || vp_h < 2 {
+        return (src_w.max(2) & !1, src_h.max(2) & !1);
+    }
+    let sx = vp_w as f64 / src_w.max(1) as f64;
+    let sy = vp_h as f64 / src_h.max(1) as f64;
+    let scale = sx.min(sy).min(1.0);
+    let rw = ((src_w as f64 * scale).round() as u32).max(2) & !1;
+    let rh = ((src_h as f64 * scale).round() as u32).max(2) & !1;
+    (rw, rh)
+}
+
+fn check_and_fix_alpha(buf: &mut AlignedBuffer) -> bool {
+    let w = buf.width as usize;
+    let h = buf.height as usize;
+    let stride = buf.stride;
+    if w == 0 || h == 0 {
+        return true;
+    }
+    let pixels = buf.as_slice_mut();
+    let samples = [
+        3,
+        (w - 1) * 4 + 3,
+        (h - 1) * stride + 3,
+        (h - 1) * stride + (w - 1) * 4 + 3,
+        (h / 2) * stride + (w / 2) * 4 + 3,
+    ];
+    let all_opaque = samples
+        .iter()
+        .all(|&idx| idx < pixels.len() && pixels[idx] == 255);
+    if !all_opaque {
+        for a in pixels.iter_mut().skip(3).step_by(4) {
+            *a = 255;
+        }
+    }
+    all_opaque
+}
+
+unsafe extern "C" fn on_render_update(ctx: *mut c_void) {
+    if ctx.is_null() {
+        return;
+    }
+    let signal = unsafe { &*(ctx as *const UpdateSignal) };
+    signal.notify();
+}
+
+fn event_loop(shared: Arc<MpvShared>, handle_slot: HandleSlot) {
+    while !shared.stopping.load(Ordering::Acquire) {
+        let ev_ptr = unsafe { (shared.api.mpv_wait_event)(handle_slot.ptr, 0.25) };
+        if ev_ptr.is_null() {
+            continue;
+        }
+        let ev = unsafe { &*ev_ptr };
+        match ev.event_id {
+            MPV_EVENT_SHUTDOWN => break,
+            MPV_EVENT_LOG_MESSAGE => {
+                if !ev.data.is_null() {
+                    let msg = unsafe { &*(ev.data as *const mpv_event_log_message) };
+                    let prefix = cstr_lossy(msg.prefix);
+                    let level = cstr_lossy(msg.level);
+                    let text = cstr_lossy(msg.text).trim_end().to_string();
+                    shared.push_log(format!("{prefix}/{level}: {text}"));
+                }
+            }
+            MPV_EVENT_FILE_LOADED => {
+                if let Some(dur) = shared.get_property_double("duration") {
+                    shared.set_duration(dur);
+                }
+                let (audio, video) = shared.count_tracks();
+                shared.has_audio.store(audio > 0, Ordering::Release);
+                shared.has_video.store(video > 0, Ordering::Release);
+                shared.read_video_size();
+                shared.is_open.store(true, Ordering::Release);
+                shared.open_waiter.resolve(Ok(()));
+            }
+            MPV_EVENT_END_FILE => {
+                if !ev.data.is_null() {
+                    let end = unsafe { &*(ev.data as *const mpv_event_end_file) };
+                    if end.reason == MPV_END_FILE_REASON_ERROR {
+                        let reason = format!(
+                            "{}{}",
+                            shared.error_string(end.error),
+                            shared.problem_log_suffix()
+                        );
+                        *shared.last_error.lock() = Some(reason.clone());
+                        shared.is_open.store(false, Ordering::Release);
+                        shared.open_waiter.resolve(Err(reason));
+                    }
+                }
+            }
+            MPV_EVENT_VIDEO_RECONFIG => {
+                shared.read_video_size();
+                shared.apply_tone_mapping();
+            }
+            MPV_EVENT_PROPERTY_CHANGE if !ev.data.is_null() => {
+                let prop = unsafe { &*(ev.data as *const mpv_event_property) };
+                if !prop.data.is_null() {
+                    match ev.reply_userdata {
+                        PROP_EOF_ID if prop.format == MPV_FORMAT_FLAG => {
+                            let v = unsafe { *(prop.data as *const c_int) } != 0;
+                            shared.eof_reached.store(v, Ordering::Release);
+                        }
+                        PROP_PAUSE_ID if prop.format == MPV_FORMAT_FLAG => {
+                            let v = unsafe { *(prop.data as *const c_int) } != 0;
+                            shared.paused.store(v, Ordering::Release);
+                        }
+                        PROP_TIME_ID if prop.format == MPV_FORMAT_DOUBLE => {
+                            let v = unsafe { *(prop.data as *const f64) };
+                            shared.set_position(v);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
         }
     }
 }
 
-impl VideoSurface for MpvEngine {
-    fn latest_frame(&mut self) -> Option<VideoFrame> {
-        self.render_frame()
+fn render_loop(shared: Arc<MpvShared>, render_ptr: RenderPtr) {
+    let mut due = false;
+    while !shared.stopping.load(Ordering::Acquire) {
+        shared.update_signal.wait(Duration::from_millis(100));
+        if shared.stopping.load(Ordering::Acquire) {
+            break;
+        }
+        let flags = unsafe { (shared.api.mpv_render_context_update)(render_ptr.0) };
+        if (flags & MPV_RENDER_UPDATE_FRAME) != 0 {
+            due = true;
+        }
+        if !due {
+            continue;
+        }
+        let src_w = shared.video_width.load(Ordering::Acquire);
+        let src_h = shared.video_height.load(Ordering::Acquire);
+        if src_w == 0 || src_h == 0 {
+            continue;
+        }
+        due = false;
+
+        let (rw, rh) = compute_render_size(
+            src_w,
+            src_h,
+            shared.viewport_width.load(Ordering::Relaxed),
+            shared.viewport_height.load(Ordering::Relaxed),
+            shared.force_native_size.load(Ordering::Relaxed),
+        );
+
+        let mut back = {
+            let mut f = shared.frame_gate.lock();
+            f.back.take()
+        };
+        if !matches!(&back, Some(b) if b.width == rw && b.height == rh) {
+            back = Some(AlignedBuffer::new(rw, rh));
+        }
+        let Some(mut buf) = back else { continue };
+
+        let mut info = mpv_render_frame_info::default();
+        let info_rc = unsafe {
+            (shared.api.mpv_render_context_get_info)(
+                render_ptr.0,
+                mpv_render_param {
+                    r#type: MPV_RENDER_PARAM_NEXT_FRAME_INFO,
+                    data: (&mut info as *mut mpv_render_frame_info).cast(),
+                },
+            )
+        };
+        let is_new = info_rc < 0
+            || ((info.flags & MPV_RENDER_FRAME_INFO_PRESENT) != 0
+                && (info.flags & MPV_RENDER_FRAME_INFO_REDRAW) == 0);
+
+        let mut size: [c_int; 2] = [rw as c_int, rh as c_int];
+        let mut stride: usize = buf.stride;
+        let mut block: c_int = 1;
+        let mut params = [
+            mpv_render_param {
+                r#type: MPV_RENDER_PARAM_SW_SIZE,
+                data: size.as_mut_ptr().cast(),
+            },
+            mpv_render_param {
+                r#type: MPV_RENDER_PARAM_SW_FORMAT,
+                data: c"bgra".as_ptr() as *mut c_void,
+            },
+            mpv_render_param {
+                r#type: MPV_RENDER_PARAM_SW_STRIDE,
+                data: (&mut stride as *mut usize).cast(),
+            },
+            mpv_render_param {
+                r#type: MPV_RENDER_PARAM_SW_POINTER,
+                data: buf.ptr.cast(),
+            },
+            mpv_render_param {
+                r#type: MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
+                data: (&mut block as *mut c_int).cast(),
+            },
+            mpv_render_param {
+                r#type: MPV_RENDER_PARAM_INVALID,
+                data: std::ptr::null_mut(),
+            },
+        ];
+
+        let rc =
+            unsafe { (shared.api.mpv_render_context_render)(render_ptr.0, params.as_mut_ptr()) };
+        if rc >= 0 {
+            let alpha_all_opaque = check_and_fix_alpha(&mut buf);
+            let pts = shared.position();
+            let mut f = shared.frame_gate.lock();
+            let prev_front = f.front.replace(buf);
+            f.back = prev_front;
+            f.serial = f.serial.wrapping_add(1);
+            f.pts_seconds = pts;
+            f.alpha_all_opaque = alpha_all_opaque;
+            f.render_width = rw;
+            f.render_height = rh;
+            drop(f);
+            if is_new {
+                shared.frames_rendered.fetch_add(1, Ordering::Relaxed);
+            }
+        } else {
+            let mut f = shared.frame_gate.lock();
+            f.back = Some(buf);
+        }
     }
 }
 
-fn set_option_str(inner: &MpvHandle, key: &str, val: &str) -> Result<(), MpvError> {
-    let ck = CString::new(key).map_err(|_| MpvError::NullByte)?;
-    let cv = CString::new(val).map_err(|_| MpvError::NullByte)?;
-    let rc = unsafe { (inner.api.mpv_set_option_string)(inner.handle, ck.as_ptr(), cv.as_ptr()) };
-    if rc < 0 {
-        return Err(MpvError::Api {
-            op: "set_option_string",
-            code: rc,
-        });
+fn cstr_lossy(ptr: *const c_char) -> String {
+    if ptr.is_null() {
+        String::new()
+    } else {
+        unsafe { CStr::from_ptr(ptr).to_string_lossy().into_owned() }
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -356,14 +1200,63 @@ mod tests {
     use super::*;
 
     #[test]
-    fn loads_local_libmpv_and_drops_cleanly() {
-        let Ok(path) = locate_libmpv() else {
-            eprintln!("libmpv not found on this machine, skipping smoke test");
-            return;
+    fn compute_render_size_preserves_aspect_without_upscaling() {
+        assert_eq!(
+            compute_render_size(3840, 2160, 1920, 1080, false),
+            (1920, 1080)
+        );
+        assert_eq!(
+            compute_render_size(3840, 2160, 3840, 2160, false),
+            (3840, 2160)
+        );
+        assert_eq!(
+            compute_render_size(1280, 720, 2560, 1440, false),
+            (1280, 720)
+        );
+        assert_eq!(
+            compute_render_size(3840, 2160, 1280, 720, true),
+            (3840, 2160)
+        );
+    }
+
+    #[test]
+    fn loads_local_libmpv_and_renders_opaque_bgra() {
+        let require = std::env::var("VIDSHRINK_REQUIRE_LIBMPV").ok().as_deref() == Some("1");
+        let path = match locate_libmpv() {
+            Ok(p) => p,
+            Err(err) => {
+                if require {
+                    panic!("VIDSHRINK_REQUIRE_LIBMPV=1 ama libmpv bulunamadı: {err}");
+                }
+                eprintln!("SKIPPED: libmpv bulunamadı ({err})");
+                return;
+            }
         };
-        let engine = MpvEngine::from_path(&path).expect("MpvEngine should initialize");
+        let engine =
+            MpvEngine::from_path(&path, HardwareDecoding::No).expect("MpvEngine should initialize");
         assert!(engine.is_paused());
         engine.set_volume(75.0).expect("set_volume should succeed");
+        engine
+            .open_blocking(
+                "av://lavfi:color=c=blue:s=320x180:d=1",
+                Duration::from_secs(5),
+            )
+            .expect("lavfi color source should open");
+        let mut last_serial = 0;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let frame = loop {
+            if let Some(f) = engine.take_frame_if_newer(&mut last_serial) {
+                break Some(f);
+            }
+            if Instant::now() >= deadline {
+                break None;
+            }
+            thread::sleep(Duration::from_millis(20));
+        };
+        let frame = frame.expect("should render at least one BGRA frame");
+        assert!(frame.width >= 2 && frame.height >= 2);
+        assert_eq!(frame.bgra.len(), (frame.width * frame.height * 4) as usize);
+        assert_eq!(frame.bgra[3], 255);
         drop(engine);
     }
 }
