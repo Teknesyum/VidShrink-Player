@@ -17,6 +17,8 @@ on:
       - ".claude/**"
       - "docs/**"
       - "**/*.md"
+      - "rust/**"
+      - ".github/workflows/rust.yml"
   pull_request:
     branches: [main]
 

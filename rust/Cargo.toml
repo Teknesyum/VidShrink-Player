@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/vidshrink-core",
+    "crates/vidshrink-ffmpeg",
+    "crates/vidshrink-mpv",
+    "crates/vidshrink-ui",
+    "crates/vidshrink-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+thiserror = "2"
+libloading = "0.8"
+parking_lot = "0.12"
+gpui = "=0.3.0"
+gpui_platform = "=0.3.0"
+vidshrink-core = { path = "crates/vidshrink-core" }
+vidshrink-mpv = { path = "crates/vidshrink-mpv" }
+vidshrink-ui = { path = "crates/vidshrink-ui" }

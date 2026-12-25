@@ -1,0 +1,3 @@
+disallowed-methods = [
+    { path = "f64::round", reason = "core::sayi kullan; C# Math.Round cifte yuvarlar" },
+]

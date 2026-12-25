@@ -1,0 +1,16 @@
+[package]
+name = "vidshrink-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "vidshrink-player"
+path = "src/main.rs"
+
+[dependencies]
+gpui.workspace = true
+gpui_platform.workspace = true
+vidshrink-core.workspace = true
+vidshrink-mpv.workspace = true
+vidshrink-ui.workspace = true

@@ -1,0 +1,10 @@
+[package]
+name = "vidshrink-ffmpeg"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+thiserror.workspace = true
+vidshrink-core.workspace = true

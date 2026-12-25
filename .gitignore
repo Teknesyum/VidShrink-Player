@@ -23,3 +23,5 @@ tools/libmpv/
 
 tmp/
 .claude/settings.local.json
+
+rust/target/

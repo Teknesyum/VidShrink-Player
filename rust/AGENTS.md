@@ -1,0 +1,11 @@
+# rust/ (VidShrink v2)
+
+Plan: `docs/raporlar/tam-rust-gecisi-analizi.md`, kararlar: `docs/raporlar/rust-gpui-v2-kilit.md`.
+
+- Entegrasyon dalı `rust/v2`, tabanı 0.0.3. İş `claude/<iş>` ya da `ag/<iş>` dalında, ayrı worktree'de yapılır; birleştirmeyi Claude yapar.
+- `vidshrink-core`: dosya, süreç, ağ, saat ve ortam değişkeni okumaz. Gerekirse değer parametreyle gelir.
+- `vidshrink-ffmpeg`: ffprobe ve ffmpeg süreçleri. `core`'a bağlıdır, tersi yasak.
+- `vidshrink-mpv`, `vidshrink-ui`, `vidshrink-app`: Antigravity. `core`, `ffmpeg`, `cli`: Claude.
+- Çekirdekte `.round()` ve ham ondalık biçimleme yok: `core::sayi` kullanılır (C# `Math.Round` çifte yuvarlar).
+- Cevap anahtarı `crates/vidshrink-core/tests/veri/`. Elle düzenlenmez, `tools/VidShrink.CevapAnahtari` üretir.
+- Teslim ölçüsü: `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo test --locked --workspace`.

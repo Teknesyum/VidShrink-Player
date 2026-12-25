@@ -1,0 +1,10 @@
+[package]
+name = "vidshrink-mpv"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+libloading.workspace = true
+parking_lot.workspace = true
+thiserror.workspace = true

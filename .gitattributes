@@ -18,3 +18,6 @@
 
 # Uretecin ciktisiyla md5 karsilastirilan belge: LF, checkout makinesine bakmaz.
 docs/olcumler/max-mod-acilis.md text eol=lf
+
+# Cevap anahtari bayt bayt karsilastirilir.
+rust/crates/vidshrink-core/tests/veri/*.jsonl text eol=lf
