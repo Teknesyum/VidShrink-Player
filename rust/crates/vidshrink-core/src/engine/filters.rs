@@ -125,6 +125,30 @@ pub struct IdetCounts {
 }
 
 impl IdetCounts {
+    pub fn parse(output: &str) -> Option<Self> {
+        output
+            .lines()
+            .filter_map(|line| Self::parse_line(line.split_once("Multi frame detection:")?.1))
+            .rfind(|counts| counts.total() > 0)
+    }
+
+    fn parse_line(line: &str) -> Option<Self> {
+        let mut words = line.split(|c: char| c.is_whitespace() || c == ':');
+        let mut next = |label: &str| {
+            words
+                .by_ref()
+                .find(|w| !w.is_empty())
+                .filter(|w| *w == label)?;
+            words.by_ref().find(|w| !w.is_empty())?.parse().ok()
+        };
+        Some(Self {
+            tff: next("TFF")?,
+            bff: next("BFF")?,
+            progressive: next("Progressive")?,
+            undetermined: next("Undetermined")?,
+        })
+    }
+
     pub fn total(&self) -> i32 {
         self.tff + self.bff + self.progressive + self.undetermined
     }

@@ -1,0 +1,178 @@
+use std::path::{Path, PathBuf};
+
+use vidshrink_core::engine::options::PlanOptions;
+use vidshrink_core::engine::plan::CodecPreference;
+use vidshrink_core::engine::streams::{OutputContainer, container_of, extension_of};
+use vidshrink_ffmpeg::attempts::EncodeResult;
+
+pub const USAGE: &str = "\
+Kullanım: vidshrink kucult <dosya> --hedef <MB> [seçenekler]
+
+  --hedef, --target       hedef boyut: 25, 25MB, 1.5GB
+  --kodek, --codec        auto, h264, hevc, av1, vp9 (varsayılan auto)
+  --cikti, --output, -o   çıktı dosyası: .mp4 .mkv .webm .mov
+
+Çıkış kodları: 0 hedefte, 1 hata, 2 hedefin altında kaldı, 3 hedefi aştı,
+64 yanlış kullanım, 130 iptal
+";
+
+const OUTPUT_EXTENSIONS: [&str; 4] = ["mp4", "mkv", "webm", "mov"];
+
+pub mod exit {
+    pub const IN_BAND: u8 = 0;
+    pub const ERROR: u8 = 1;
+    pub const UNDER_BAND: u8 = 2;
+    pub const CEILING_EXCEEDED: u8 = 3;
+    pub const USAGE: u8 = 64;
+    pub const CANCELED: u8 = 130;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Codec {
+    #[default]
+    Auto,
+    H264,
+    Hevc,
+    Av1,
+    Vp9,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Request {
+    pub input: PathBuf,
+    pub target_mb: f64,
+    pub codec: Codec,
+    pub output: Option<PathBuf>,
+}
+
+pub fn parse_size(text: &str) -> Option<f64> {
+    let lower = text.trim().to_ascii_lowercase();
+    let (number, factor) = if let Some(n) = lower.strip_suffix("gb") {
+        (n, 1024.0)
+    } else {
+        let n = lower.strip_suffix("mb").or(lower.strip_suffix('m'));
+        (n.unwrap_or(&lower), 1.0)
+    };
+    let mb = number.trim().replace(',', ".").parse::<f64>().ok()? * factor;
+    (mb.is_finite() && mb > 0.0).then_some(mb)
+}
+
+pub fn parse_codec(text: &str) -> Option<Codec> {
+    Some(match text.trim().to_ascii_lowercase().as_str() {
+        "auto" | "otomatik" => Codec::Auto,
+        "h264" | "avc" | "x264" => Codec::H264,
+        "hevc" | "h265" | "x265" => Codec::Hevc,
+        "av1" => Codec::Av1,
+        "vp9" | "libvpx-vp9" => Codec::Vp9,
+        _ => return None,
+    })
+}
+
+pub fn parse(args: &[String]) -> Result<Request, String> {
+    let mut args = args.iter();
+    match args.next().map(String::as_str) {
+        Some("kucult" | "shrink") => {}
+        Some(other) => return Err(format!("bilinmeyen komut: {other}")),
+        None => return Err("komut verilmedi".into()),
+    }
+    let (mut input, mut target, mut output) = (None, None, None);
+    let mut codec = Codec::Auto;
+    while let Some(arg) = args.next() {
+        let mut value = || {
+            args.next()
+                .ok_or_else(|| format!("{arg} bir değer bekliyor"))
+        };
+        match arg.as_str() {
+            "--hedef" | "--target" => {
+                let v = value()?;
+                target = Some(parse_size(v).ok_or_else(|| format!("geçersiz boyut: {v}"))?);
+            }
+            "--kodek" | "--codec" => {
+                let v = value()?;
+                codec = parse_codec(v).ok_or_else(|| format!("bilinmeyen kodek: {v}"))?;
+            }
+            "--cikti" | "--output" | "-o" => {
+                let path = PathBuf::from(value()?);
+                let known = path
+                    .extension()
+                    .is_some_and(|e| OUTPUT_EXTENSIONS.iter().any(|o| e.eq_ignore_ascii_case(o)));
+                if !known {
+                    return Err(format!("desteklenmeyen çıktı uzantısı: {}", path.display()));
+                }
+                output = Some(path);
+            }
+            other if other.starts_with('-') => return Err(format!("bilinmeyen seçenek: {other}")),
+            other if input.is_none() => input = Some(PathBuf::from(other)),
+            other => return Err(format!("fazladan değer: {other}")),
+        }
+    }
+    Ok(Request {
+        input: input.ok_or("dosya verilmedi")?,
+        target_mb: target.ok_or("--hedef verilmedi")?,
+        codec,
+        output,
+    })
+}
+
+impl Request {
+    pub fn plan_options(&self) -> PlanOptions {
+        PlanOptions {
+            target_mb: self.target_mb,
+            codec: match self.codec {
+                Codec::H264 => CodecPreference::Compatible,
+                Codec::Av1 => CodecPreference::MaxCompression,
+                _ => CodecPreference::Auto,
+            },
+            locked_codec: match self.codec {
+                Codec::Hevc => Some("libx265".into()),
+                Codec::Vp9 => Some("libvpx-vp9".into()),
+                _ => None,
+            },
+            delivered_container: self
+                .output
+                .as_ref()
+                .map(|o| container_of(&o.to_string_lossy())),
+            ..PlanOptions::default()
+        }
+    }
+}
+
+pub fn unique_output(input: &Path, extension: &str, taken: impl Fn(&Path) -> bool) -> PathBuf {
+    let name = input
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let cut = name.len().saturating_sub("_shrunk".len());
+    let stem = match name.get(cut..) {
+        Some(tail) if tail.eq_ignore_ascii_case("_shrunk") => &name[..cut],
+        _ => &name,
+    };
+    let mut candidate = input.with_file_name(format!("{stem}_shrunk.{extension}"));
+    let mut index = 2;
+    while candidate == input || taken(&candidate) {
+        candidate = input.with_file_name(format!("{stem}_shrunk_{index}.{extension}"));
+        index += 1;
+    }
+    candidate
+}
+
+pub fn carried_output(output: &Path, plan_container: OutputContainer) -> PathBuf {
+    let asked = container_of(&output.to_string_lossy());
+    if asked == OutputContainer::WebM && plan_container != OutputContainer::WebM {
+        output.with_extension(extension_of(plan_container))
+    } else {
+        output.to_path_buf()
+    }
+}
+
+pub fn exit_code(result: &EncodeResult) -> u8 {
+    if result.ceiling_exceeded {
+        exit::CEILING_EXCEEDED
+    } else if !result.success {
+        exit::ERROR
+    } else if result.under_band {
+        exit::UNDER_BAND
+    } else {
+        exit::IN_BAND
+    }
+}

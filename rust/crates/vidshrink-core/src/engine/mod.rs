@@ -4,6 +4,7 @@ pub mod codec;
 pub mod complexity;
 pub mod filters;
 pub mod hdr;
+pub mod hdr10plus;
 pub mod layout;
 pub mod options;
 pub mod picking;

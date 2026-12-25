@@ -20,6 +20,8 @@ use vidshrink_core::engine::retry::{
 };
 use vidshrink_core::sayi::{bicim, yuvarla};
 
+use crate::tools::ToolError;
+
 pub const MAX_ATTEMPTS: u32 = 3;
 
 #[derive(Debug, Error)]
@@ -32,6 +34,17 @@ pub enum EncodeError {
     Plan(#[from] PlanError),
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    #[error("{0}")]
+    Tool(ToolError),
+}
+
+impl From<ToolError> for EncodeError {
+    fn from(error: ToolError) -> Self {
+        match error {
+            ToolError::Canceled => Self::Canceled,
+            other => Self::Tool(other),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

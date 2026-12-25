@@ -106,13 +106,17 @@ internal static partial class Program
     private static int Main(string[] args)
     {
         CultureInfo.DefaultThreadCurrentCulture = CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
-        if (args.Length != 1) { Console.Error.WriteLine("kullanim: CevapAnahtari <klasor>"); return 64; }
+        if (SahteYoklayici(args, out var kod)) return kod;
+        if (args.Length is not (1 or 2)) { Console.Error.WriteLine("kullanim: CevapAnahtari <klasor> [kume]"); return 64; }
         Directory.CreateDirectory(args[0]);
-        var plan = Planlar(Path.Combine(args[0], "plan.jsonl"));
-        var sayi = Sayilar(Path.Combine(args[0], "sayi.jsonl"));
-        var genis = Genis(Path.Combine(args[0], "genis.jsonl"));
-        var kosu = Kosular(Path.Combine(args[0], "kosu.jsonl"));
-        Console.WriteLine($"plan {plan}, sayi {sayi}, genis {genis}, kosu {kosu}");
+        var kumeler = new (string Ad, Func<string, int> Uret)[]
+        {
+            ("plan", Planlar), ("sayi", Sayilar), ("genis", Genis), ("kosu", Kosular),
+            ("yoklama", Yoklamalar), ("kirpma", Kirpmalar), ("hdr10arti", Hdr10Artilar)
+        };
+        foreach (var (ad, uret) in kumeler)
+            if (args.Length == 1 || args[1].Split(',').Contains(ad))
+                Console.WriteLine($"{ad} {uret(Path.Combine(args[0], ad + ".jsonl"))}");
         return 0;
     }
 

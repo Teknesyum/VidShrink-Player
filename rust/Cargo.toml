@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/vidshrink-core",
     "crates/vidshrink-ffmpeg",
+    "crates/vidshrink-cli",
     "crates/vidshrink-mpv",
     "crates/vidshrink-ui",
     "crates/vidshrink-app",
@@ -22,6 +23,7 @@ parking_lot = "0.12"
 gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
 vidshrink-core = { path = "crates/vidshrink-core" }
+vidshrink-ffmpeg = { path = "crates/vidshrink-ffmpeg" }
 vidshrink-mpv = { path = "crates/vidshrink-mpv" }
 vidshrink-ui = { path = "crates/vidshrink-ui" }
 

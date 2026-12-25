@@ -48,4 +48,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install --profile minimal
-      - run: cargo test --locked -p vidshrink-core
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+        working-directory: .
+      - run: cargo test --locked -p vidshrink-core -p vidshrink-ffmpeg -p vidshrink-cli
+      - run: cargo test --locked -p vidshrink-cli -- --ignored
