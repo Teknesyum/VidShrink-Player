@@ -27,6 +27,149 @@ const PROP_PAUSE_ID: u64 = 3;
 const LOG_CAPACITY: usize = 64;
 const LINUX_AUDIO_OUTPUTS: &str = "pulse,pipewire,alsa,jack";
 const TONE_MAP_LABEL: &str = "vstone";
+const ROTATE_LABEL: &str = "vsrotate";
+const MIRROR_LABEL: &str = "vsmirror";
+const REMOTE_SCHEMES: [&str; 6] = [
+    "http://", "https://", "rtsp://", "rtmp://", "srt://", "udp://",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaybackTrackKind {
+    Video,
+    Audio,
+    Subtitle,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaybackTrack {
+    pub id: i64,
+    pub kind: PlaybackTrackKind,
+    pub title: Option<String>,
+    pub lang: Option<String>,
+    pub external: bool,
+    pub selected: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct MediaDetails {
+    pub video_codec: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    pub fps: f64,
+    pub video_bitrate_bps: f64,
+    pub audio_codec: Option<String>,
+    pub audio_channels: i64,
+    pub audio_sample_rate: i64,
+    pub primaries: Option<String>,
+    pub transfer: Option<String>,
+    pub bit_depth: u32,
+    pub dolby_vision_profile: i64,
+}
+
+impl MediaDetails {
+    pub fn dynamic_range(&self) -> Option<&'static str> {
+        if self.dolby_vision_profile > 0 {
+            return Some("Dolby Vision");
+        }
+        let transfer = self.transfer.as_deref()?.trim().to_ascii_lowercase();
+        if transfer.is_empty() {
+            return None;
+        }
+        match transfer.as_str() {
+            "pq" => Some("HDR10"),
+            "hlg" => Some("HLG"),
+            _ => Some("SDR"),
+        }
+    }
+
+    pub fn color_summary(&self) -> String {
+        let mut parts: Vec<String> = Vec::with_capacity(3);
+        if let Some(p) = self.primaries.as_deref().and_then(format_color_name) {
+            parts.push(p);
+        }
+        if let Some(t) = self.transfer.as_deref().and_then(format_color_name) {
+            parts.push(t);
+        }
+        if self.bit_depth > 0 {
+            parts.push(format!("{} bit", self.bit_depth));
+        }
+        parts.join(" · ")
+    }
+}
+
+pub fn is_hdr_transfer(transfer: &str) -> bool {
+    matches!(transfer.trim().to_ascii_lowercase().as_str(), "pq" | "hlg")
+}
+
+pub fn normalize_target(path_or_url: &str) -> String {
+    let trimmed = path_or_url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("edl://")
+        || lower.starts_with("av://")
+        || REMOTE_SCHEMES.iter().any(|s| lower.starts_with(s))
+    {
+        return trimmed.to_string();
+    }
+    std::path::absolute(trimmed)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| trimmed.to_string())
+}
+
+pub fn bit_depth_of(pixel_format: &str) -> u32 {
+    let mut name = pixel_format.trim().to_ascii_lowercase();
+    if name.is_empty() {
+        return 0;
+    }
+    if name.ends_with("le") || name.ends_with("be") {
+        name.truncate(name.len() - 2);
+    }
+    if name.len() == 4
+        && let Some(rest) = name.strip_prefix("p0")
+        && let Ok(bits) = rest.parse::<u32>()
+        && (9..=16).contains(&bits)
+    {
+        return bits;
+    }
+    let planar = name.starts_with("yuv") || name.starts_with("gbr");
+    if planar
+        && let Some(at) = name.rfind('p')
+        && at > 0
+    {
+        let tail = &name[at + 1..];
+        if tail.is_empty() {
+            return 8;
+        }
+        if let Ok(bits) = tail.parse::<u32>()
+            && (9..=16).contains(&bits)
+        {
+            return bits;
+        }
+        return 0;
+    }
+    match name.as_str() {
+        "nv12" | "nv21" | "rgb24" | "bgr24" | "rgba" | "bgra" | "rgb0" | "bgr0" | "gray"
+        | "yuyv422" | "uyvy422" => 8,
+        _ => 0,
+    }
+}
+
+fn format_color_name(raw: &str) -> Option<String> {
+    let name = raw.trim().to_ascii_lowercase();
+    if name.is_empty() || name == "unknown" || name == "auto" {
+        return None;
+    }
+    if let Some(rest) = name.strip_prefix("bt.") {
+        return Some(format!("BT.{rest}"));
+    }
+    Some(match name.as_str() {
+        "pq" => "PQ".to_string(),
+        "hlg" => "HLG".to_string(),
+        "srgb" => "sRGB".to_string(),
+        "dci-p3" => "DCI-P3".to_string(),
+        "display-p3" => "Display P3".to_string(),
+        _ => name,
+    })
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HardwareDecoding {
@@ -231,7 +374,12 @@ struct MpvShared {
     render_timing_count: AtomicU64,
     position_bits: AtomicU64,
     duration_bits: AtomicU64,
-    tone_map_active: AtomicBool,
+    tone_gate: Mutex<()>,
+    tone_map_wanted: AtomicBool,
+    tone_map_attached: AtomicBool,
+    tone_map_refused: AtomicBool,
+    rotation_deg: Mutex<i32>,
+    mirrored: AtomicBool,
     recent_log: Mutex<VecDeque<String>>,
     last_error: Mutex<Option<String>>,
 }
@@ -429,21 +577,50 @@ impl MpvShared {
         (audio, video)
     }
 
-    fn apply_tone_mapping(&self) {
-        let primaries = self
-            .get_property_string("video-params/primaries")
-            .unwrap_or_default();
-        let gamma = self
-            .get_property_string("video-params/gamma")
-            .unwrap_or_default();
-        let is_hdr = matches!(gamma.as_str(), "pq" | "hlg") || primaries == "bt.2020";
-        if is_hdr && has_vulkan_device() {
-            if !self.tone_map_active.swap(true, Ordering::AcqRel) {
-                let _ = self.command_sync(&["vf", "add", &format!("@{TONE_MAP_LABEL}:gpu")]);
-            }
-        } else if self.tone_map_active.swap(false, Ordering::AcqRel) {
-            let _ = self.command_sync(&["vf", "remove", &format!("@{TONE_MAP_LABEL}")]);
+    fn set_property_string(&self, name: &str, value: &str) -> Result<(), MpvError> {
+        let cname = CString::new(name).map_err(|_| MpvError::NullByte)?;
+        let cval = CString::new(value).map_err(|_| MpvError::NullByte)?;
+        let guard = self.handle_gate.lock();
+        if guard.ptr.is_null() {
+            return Err(MpvError::Closed);
         }
+        let rc =
+            unsafe { (self.api.mpv_set_property_string)(guard.ptr, cname.as_ptr(), cval.as_ptr()) };
+        if rc < 0 {
+            return Err(MpvError::Api {
+                op: "mpv_set_property_string",
+                code: rc,
+                message: self.error_string(rc),
+            });
+        }
+        Ok(())
+    }
+
+    fn apply_tone_mapping(&self) {
+        let _gate = self.tone_gate.lock();
+        let wanted = self.tone_map_wanted.load(Ordering::Acquire)
+            && self
+                .get_property_string("video-params/gamma")
+                .is_some_and(|g| is_hdr_transfer(&g));
+        let prev = self.tone_map_attached.swap(wanted, Ordering::AcqRel);
+        if wanted == prev {
+            return;
+        }
+        let _ = self.command_sync(&["vf", "remove", &format!("@{TONE_MAP_LABEL}")]);
+        self.tone_map_refused.store(false, Ordering::Release);
+        if !wanted {
+            return;
+        }
+        if !has_vulkan_device() {
+            self.tone_map_refused.store(true, Ordering::Release);
+            return;
+        }
+        let _ = self.set_property_string("target-prim", "bt.709");
+        let _ = self.set_property_string("target-trc", "bt.1886");
+        let refused = self
+            .command_sync(&["vf", "pre", &format!("@{TONE_MAP_LABEL}:gpu")])
+            .is_err();
+        self.tone_map_refused.store(refused, Ordering::Release);
     }
 }
 
@@ -565,7 +742,12 @@ impl MpvEngine {
             render_timing_count: AtomicU64::new(0),
             position_bits: AtomicU64::new(0.0_f64.to_bits()),
             duration_bits: AtomicU64::new(0.0_f64.to_bits()),
-            tone_map_active: AtomicBool::new(false),
+            tone_gate: Mutex::new(()),
+            tone_map_wanted: AtomicBool::new(true),
+            tone_map_attached: AtomicBool::new(false),
+            tone_map_refused: AtomicBool::new(false),
+            rotation_deg: Mutex::new(0),
+            mirrored: AtomicBool::new(false),
             recent_log: Mutex::new(VecDeque::with_capacity(LOG_CAPACITY)),
             last_error: Mutex::new(None),
         });
@@ -685,6 +867,7 @@ impl MpvEngine {
     }
 
     pub fn open_async(&self, path: &str) -> Result<(), MpvError> {
+        let target = normalize_target(path);
         self.runtime.shared.is_open.store(false, Ordering::Release);
         self.runtime
             .shared
@@ -694,7 +877,7 @@ impl MpvEngine {
         self.runtime.shared.open_waiter.reset();
         self.runtime
             .shared
-            .command_async(1, &["loadfile", path, "replace"])
+            .command_async(1, &["loadfile", &target, "replace"])
     }
 
     pub fn open_blocking(&self, path: &str, timeout: Duration) -> Result<(), MpvError> {
@@ -742,27 +925,263 @@ impl MpvEngine {
     }
 
     pub fn set_hardware_decoding(&self, mode: HardwareDecoding) -> Result<(), MpvError> {
-        let cname = CString::new("hwdec").map_err(|_| MpvError::NullByte)?;
-        let cval = CString::new(mode.as_mpv_value()).map_err(|_| MpvError::NullByte)?;
-        let guard = self.runtime.shared.handle_gate.lock();
-        if guard.ptr.is_null() {
-            return Err(MpvError::Closed);
-        }
-        let rc = unsafe {
-            (self.runtime.shared.api.mpv_set_property_string)(
-                guard.ptr,
-                cname.as_ptr(),
-                cval.as_ptr(),
-            )
+        self.runtime
+            .shared
+            .set_property_string("hwdec", mode.as_mpv_value())
+    }
+
+    pub fn set_tone_mapping(&self, enabled: bool) {
+        self.runtime
+            .shared
+            .tone_map_wanted
+            .store(enabled, Ordering::Release);
+        self.runtime.shared.apply_tone_mapping();
+    }
+
+    pub fn tone_mapping_enabled(&self) -> bool {
+        self.runtime.shared.tone_map_wanted.load(Ordering::Acquire)
+    }
+
+    pub fn tone_mapping_active(&self) -> bool {
+        let vf = self
+            .runtime
+            .shared
+            .get_property_string("vf")
+            .unwrap_or_default();
+        let out_gamma = self
+            .runtime
+            .shared
+            .get_property_string("video-out-params/gamma")
+            .unwrap_or_default();
+        vf.contains(&format!("@{TONE_MAP_LABEL}:")) && !is_hdr_transfer(&out_gamma)
+    }
+
+    pub fn tone_mapping_refused(&self) -> bool {
+        self.runtime.shared.tone_map_refused.load(Ordering::Acquire)
+    }
+
+    pub fn set_speed(&self, speed: f64) -> Result<(), MpvError> {
+        self.set_double("speed", speed.clamp(0.25, 4.0))
+    }
+
+    pub fn speed(&self) -> f64 {
+        self.runtime
+            .shared
+            .get_property_double("speed")
+            .unwrap_or(1.0)
+    }
+
+    pub fn step_frame(&self, backward: bool) -> Result<(), MpvError> {
+        let cmd = if backward {
+            "frame-back-step"
+        } else {
+            "frame-step"
         };
-        if rc < 0 {
-            return Err(MpvError::Api {
-                op: "set hwdec",
-                code: rc,
-                message: self.runtime.shared.error_string(rc),
+        self.runtime.shared.command_async(3, &[cmd])
+    }
+
+    pub fn set_repeat_file(&self, repeat: bool) -> Result<(), MpvError> {
+        self.runtime
+            .shared
+            .set_property_string("loop-file", if repeat { "inf" } else { "no" })
+    }
+
+    pub fn repeat_file(&self) -> bool {
+        self.runtime
+            .shared
+            .get_property_string("loop-file")
+            .is_some_and(|v| v == "inf")
+    }
+
+    pub fn set_ab_loop(&self, a: Option<f64>, b: Option<f64>) -> Result<(), MpvError> {
+        let a_str = a.map_or_else(|| "no".to_string(), |v| format!("{:.6}", v.max(0.0)));
+        let b_str = b.map_or_else(|| "no".to_string(), |v| format!("{:.6}", v.max(0.0)));
+        self.runtime
+            .shared
+            .set_property_string("ab-loop-a", &a_str)?;
+        self.runtime.shared.set_property_string("ab-loop-b", &b_str)
+    }
+
+    pub fn set_rotation(&self, degrees: i32) -> Result<(), MpvError> {
+        let normalized = match degrees.rem_euclid(360) {
+            45..=134 => 90,
+            135..=224 => 180,
+            225..=314 => 270,
+            _ => 0,
+        };
+        let _ = self
+            .runtime
+            .shared
+            .command_sync(&["vf", "remove", &format!("@{ROTATE_LABEL}")]);
+        let filter = match normalized {
+            90 => Some("lavfi=[transpose=clock]"),
+            180 => Some("lavfi=[transpose=clock,transpose=clock]"),
+            270 => Some("lavfi=[transpose=cclock]"),
+            _ => None,
+        };
+        if let Some(f) = filter {
+            self.runtime
+                .shared
+                .command_sync(&["vf", "add", &format!("@{ROTATE_LABEL}:{f}")])?;
+        }
+        *self.runtime.shared.rotation_deg.lock() = normalized;
+        self.runtime.shared.update_signal.notify();
+        Ok(())
+    }
+
+    pub fn rotation(&self) -> i32 {
+        *self.runtime.shared.rotation_deg.lock()
+    }
+
+    pub fn set_mirrored(&self, mirrored: bool) -> Result<(), MpvError> {
+        let _ = self
+            .runtime
+            .shared
+            .command_sync(&["vf", "remove", &format!("@{MIRROR_LABEL}")]);
+        if mirrored {
+            self.runtime
+                .shared
+                .command_sync(&["vf", "add", &format!("@{MIRROR_LABEL}:hflip")])?;
+        }
+        self.runtime
+            .shared
+            .mirrored
+            .store(mirrored, Ordering::Release);
+        self.runtime.shared.update_signal.notify();
+        Ok(())
+    }
+
+    pub fn mirrored(&self) -> bool {
+        self.runtime.shared.mirrored.load(Ordering::Acquire)
+    }
+
+    pub fn tracks(&self) -> Vec<PlaybackTrack> {
+        let s = &self.runtime.shared;
+        let count = s.get_property_i64("track-list/count").unwrap_or(0);
+        let mut out = Vec::new();
+        for i in 0..count {
+            let Some(kind_str) = s.get_property_string(&format!("track-list/{i}/type")) else {
+                continue;
+            };
+            let kind = match kind_str.as_str() {
+                "video" => PlaybackTrackKind::Video,
+                "audio" => PlaybackTrackKind::Audio,
+                "sub" => PlaybackTrackKind::Subtitle,
+                _ => continue,
+            };
+            let id = s
+                .get_property_i64(&format!("track-list/{i}/id"))
+                .unwrap_or(0);
+            let title = s
+                .get_property_string(&format!("track-list/{i}/title"))
+                .filter(|v| !v.is_empty());
+            let lang = s
+                .get_property_string(&format!("track-list/{i}/lang"))
+                .filter(|v| !v.is_empty());
+            let external = s
+                .get_property_string(&format!("track-list/{i}/external"))
+                .as_deref()
+                == Some("yes");
+            let selected = s
+                .get_property_string(&format!("track-list/{i}/selected"))
+                .as_deref()
+                == Some("yes");
+            out.push(PlaybackTrack {
+                id,
+                kind,
+                title,
+                lang,
+                external,
+                selected,
             });
         }
-        Ok(())
+        out
+    }
+
+    pub fn set_audio_track(&self, id: i64) -> Result<(), MpvError> {
+        let val = if id <= 0 {
+            "no".to_string()
+        } else {
+            id.to_string()
+        };
+        self.runtime.shared.set_property_string("aid", &val)
+    }
+
+    pub fn set_subtitle_track(&self, id: i64) -> Result<(), MpvError> {
+        let val = if id <= 0 {
+            "no".to_string()
+        } else {
+            id.to_string()
+        };
+        self.runtime.shared.set_property_string("sid", &val)
+    }
+
+    pub fn add_subtitle(&self, path: &Path) -> Result<(), MpvError> {
+        let target = path.to_string_lossy();
+        self.runtime
+            .shared
+            .command_sync(&["sub-add", &target, "select"])
+    }
+
+    pub fn set_subtitle_visible(&self, visible: bool) -> Result<(), MpvError> {
+        self.set_flag("sub-visibility", visible)
+    }
+
+    pub fn subtitle_visible(&self) -> bool {
+        self.runtime
+            .shared
+            .get_property_string("sub-visibility")
+            .as_deref()
+            != Some("no")
+    }
+
+    pub fn save_screenshot(&self, path: &Path) -> Result<(), MpvError> {
+        let target = path.to_string_lossy();
+        self.runtime
+            .shared
+            .command_sync(&["screenshot-to-file", &target, "video"])
+    }
+
+    pub fn media_details(&self) -> MediaDetails {
+        let s = &self.runtime.shared;
+        let pixel_fmt = s
+            .get_property_string("video-params/pixelformat")
+            .unwrap_or_default();
+        let dv_profile = self
+            .tracks()
+            .into_iter()
+            .find(|t| t.kind == PlaybackTrackKind::Video && t.selected)
+            .and_then(|t| {
+                s.get_property_i64(&format!(
+                    "track-list/{}/dolby-vision-profile",
+                    t.id.saturating_sub(1)
+                ))
+            })
+            .unwrap_or(0);
+        MediaDetails {
+            video_codec: s
+                .get_property_string("video-codec")
+                .filter(|v| !v.is_empty()),
+            width: s.video_width.load(Ordering::Relaxed),
+            height: s.video_height.load(Ordering::Relaxed),
+            fps: s.get_property_double("estimated-vf-fps").unwrap_or(0.0),
+            video_bitrate_bps: s.get_property_double("video-bitrate").unwrap_or(0.0),
+            audio_codec: s
+                .get_property_string("audio-codec-name")
+                .filter(|v| !v.is_empty()),
+            audio_channels: s
+                .get_property_i64("audio-params/channel-count")
+                .unwrap_or(0),
+            audio_sample_rate: s.get_property_i64("audio-params/samplerate").unwrap_or(0),
+            primaries: s
+                .get_property_string("video-params/primaries")
+                .filter(|v| !v.is_empty()),
+            transfer: s
+                .get_property_string("video-params/gamma")
+                .filter(|v| !v.is_empty()),
+            bit_depth: bit_depth_of(&pixel_fmt),
+            dolby_vision_profile: dv_profile,
+        }
     }
 
     pub fn set_viewport_size(&self, width: u32, height: u32) {
@@ -1232,6 +1651,24 @@ mod tests {
     }
 
     #[test]
+    fn hdr_transfer_and_bit_depth_match_csharp() {
+        assert!(is_hdr_transfer("pq"));
+        assert!(is_hdr_transfer("HLG"));
+        assert!(!is_hdr_transfer("bt.1886"));
+        assert!(!is_hdr_transfer("bt.2020"));
+        assert_eq!(bit_depth_of("yuv420p10le"), 10);
+        assert_eq!(bit_depth_of("p010le"), 10);
+        assert_eq!(bit_depth_of("yuv420p"), 8);
+        assert_eq!(bit_depth_of("nv12"), 8);
+        assert_eq!(bit_depth_of("unknown"), 0);
+        assert_eq!(
+            normalize_target("  https://example.com/a.mp4  "),
+            "https://example.com/a.mp4"
+        );
+        assert_eq!(normalize_target("edl://%3%foo"), "edl://%3%foo");
+    }
+
+    #[test]
     fn loads_local_libmpv_and_renders_opaque_bgra() {
         let require = std::env::var("VIDSHRINK_REQUIRE_LIBMPV").ok().as_deref() == Some("1");
         let path = match locate_libmpv() {
@@ -1248,6 +1685,16 @@ mod tests {
             MpvEngine::from_path(&path, HardwareDecoding::No).expect("MpvEngine should initialize");
         assert!(engine.is_paused());
         engine.set_volume(75.0).expect("set_volume should succeed");
+        engine.set_speed(1.25).expect("set_speed should succeed");
+        assert!((engine.speed() - 1.25).abs() < 0.01);
+        engine
+            .set_rotation(90)
+            .expect("set_rotation should succeed");
+        assert_eq!(engine.rotation(), 90);
+        engine
+            .set_rotation(0)
+            .expect("reset rotation should succeed");
+        assert_eq!(engine.rotation(), 0);
         engine
             .open_blocking(
                 "av://lavfi:color=c=blue:s=320x180:d=1",
@@ -1269,6 +1716,15 @@ mod tests {
         assert!(frame.width >= 2 && frame.height >= 2);
         assert_eq!(frame.bgra.len(), (frame.width * frame.height * 4) as usize);
         assert_eq!(frame.bgra[3], 255);
+        let details = engine.media_details();
+        assert_eq!(details.width, 320);
+        assert_eq!(details.height, 180);
+        let shot = std::env::temp_dir().join(format!("vidshrink-shot-{}.png", std::process::id()));
+        engine
+            .save_screenshot(&shot)
+            .expect("save_screenshot should succeed");
+        assert!(shot.is_file());
+        let _ = std::fs::remove_file(&shot);
         drop(engine);
     }
 }

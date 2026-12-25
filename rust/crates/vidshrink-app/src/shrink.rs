@@ -150,6 +150,20 @@ impl ShrinkHandle {
     }
 }
 
+pub fn parse_size_mb(text: &str) -> Option<f64> {
+    let lower = text.trim().to_ascii_lowercase();
+    let (number, factor) = if let Some(n) = lower.strip_suffix("gb") {
+        (n, 1024.0)
+    } else if let Some(n) = lower.strip_suffix('g') {
+        (n, 1024.0)
+    } else {
+        let n = lower.strip_suffix("mb").or_else(|| lower.strip_suffix('m'));
+        (n.unwrap_or(&lower), 1.0)
+    };
+    let mb = number.trim().replace(',', ".").parse::<f64>().ok()? * factor;
+    (mb.is_finite() && (0.1..=65536.0).contains(&mb)).then_some(mb)
+}
+
 pub fn unique_output_path(input: &Path, extension: &str) -> PathBuf {
     let name = input
         .file_stem()
@@ -420,6 +434,81 @@ mod tests {
                 .to_string_lossy()
                 .contains("_kucult")
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_size_mb_matches_cli_formats() {
+        assert_eq!(parse_size_mb("25"), Some(25.0));
+        assert_eq!(parse_size_mb("25MB"), Some(25.0));
+        assert_eq!(parse_size_mb("1.5GB"), Some(1536.0));
+        assert_eq!(parse_size_mb("12,5m"), Some(12.5));
+        assert_eq!(parse_size_mb("0"), None);
+        assert_eq!(parse_size_mb("abc"), None);
+    }
+
+    #[test]
+    fn shrink_real_clip_lands_under_target() {
+        let Ok(tools) = Tools::locate(None) else {
+            eprintln!("SKIPPED: ffmpeg/ffprobe bulunamadı");
+            return;
+        };
+        let dir = temp_dir("real-encode");
+        let input = dir.join("source.mp4");
+        let created = ProcessCommand::new(&tools.ffmpeg)
+            .args([
+                "-y",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=640x360:rate=30:duration=4",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=4",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-b:v",
+                "4000k",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-shortest",
+            ])
+            .arg(&input)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !created {
+            eprintln!("SKIPPED: test videosu üretilemedi");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        let source_len = std::fs::metadata(&input).expect("source meta").len();
+        let cancel = Cancel::default();
+        let state = Arc::new(Mutex::new(ShrinkJobState::default()));
+        let outcome = run_shrink(&input, 1.0, ShrinkCodec::H264, &cancel, &state);
+        assert!(
+            matches!(
+                outcome.status,
+                ShrinkStatus::InBand | ShrinkStatus::UnderBand
+            ),
+            "unexpected shrink status: {:?} ({:?})",
+            outcome.status,
+            outcome.message
+        );
+        assert!(outcome.output_mb > 0.0 && outcome.output_mb <= 1.05);
+        let out_path = outcome.output_path.expect("output path should exist");
+        assert!(out_path.is_file());
+        assert_eq!(
+            std::fs::metadata(&input).expect("source meta after").len(),
+            source_len
+        );
+        assert!(!has_partial_files(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

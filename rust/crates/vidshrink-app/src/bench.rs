@@ -99,6 +99,7 @@ pub struct BenchRecorder {
     drop_image: TimingSeries,
     render_fn: TimingSeries,
     mem_samples: Vec<(f64, f64)>,
+    vo_dropped_at_t10: Option<i64>,
     pub probe_15_done: bool,
     pub probe_30_done: bool,
     pub probe_45_done: bool,
@@ -123,6 +124,7 @@ impl BenchRecorder {
             drop_image: TimingSeries::default(),
             render_fn: TimingSeries::default(),
             mem_samples: Vec::with_capacity(256),
+            vo_dropped_at_t10: None,
             probe_15_done: false,
             probe_30_done: false,
             probe_45_done: false,
@@ -193,6 +195,18 @@ impl BenchRecorder {
         }
     }
 
+    pub fn needs_t10_vo_dropped(&self) -> bool {
+        self.started_at.is_some_and(|t| {
+            self.vo_dropped_at_t10.is_none() && t.elapsed() >= Duration::from_secs(10)
+        })
+    }
+
+    pub fn record_t10_vo_dropped(&mut self, vo_dropped_total: i64) {
+        if self.vo_dropped_at_t10.is_none() {
+            self.vo_dropped_at_t10 = Some(vo_dropped_total);
+        }
+    }
+
     pub fn should_finish(&self) -> bool {
         self.started_at
             .is_some_and(|t| t.elapsed() >= Duration::from_secs(self.config.seconds))
@@ -212,6 +226,14 @@ impl BenchRecorder {
             .saturating_sub(self.start_overwritten);
         let ui_uploaded_delta = ui_frames_uploaded.saturating_sub(self.start_ui_frames_uploaded);
         let vo_dropped = (stats.vo_dropped_frames - self.start_vo_dropped).max(0);
+        let vo_dropped_startup_0_to_10 = self
+            .vo_dropped_at_t10
+            .map(|v| (v - self.start_vo_dropped).max(0))
+            .unwrap_or(0);
+        let vo_dropped_t10_to_end = self
+            .vo_dropped_at_t10
+            .map(|v| (stats.vo_dropped_frames - v).max(0))
+            .unwrap_or(vo_dropped);
         let dec_dropped = (stats.decoder_dropped_frames - self.start_dec_dropped).max(0);
         let total_expected = (frames_rendered + vo_dropped as u64 + dec_dropped as u64).max(1);
         let mpv_drop_pct = ((vo_dropped + dec_dropped) as f64 / total_expected as f64) * 100.0;
@@ -231,7 +253,7 @@ impl BenchRecorder {
             .collect();
 
         let json = format!(
-            "{{\n  \"video\": \"{}\",\n  \"seconds\": {:.2},\n  \"hwdec_requested\": \"{}\",\n  \"hwdec_current\": \"{}\",\n  \"native_size\": {},\n  \"video_width\": {},\n  \"video_height\": {},\n  \"render_width\": {},\n  \"render_height\": {},\n  \"frames_rendered\": {},\n  \"ui_frames_uploaded\": {},\n  \"overwritten_frames\": {},\n  \"undelivered_percent\": {:.4},\n  \"vo_dropped_frames\": {},\n  \"decoder_dropped_frames\": {},\n  \"vo_delayed_frames\": {},\n  \"mpv_drop_percent\": {:.4},\n  \"mpv_render_avg_ms\": {:.3},\n  \"mpv_render_max_ms\": {:.3},\n  \"mpv_alpha_avg_ms\": {:.3},\n  \"mpv_alpha_max_ms\": {:.3},\n  \"estimated_vf_fps\": {:.2},\n  \"video_bitrate_bps\": {:.0},\n  \"av_offset_seconds\": {},\n  \"alpha_all_opaque\": {},\n  \"memory_t10_mb\": {:.2},\n  \"memory_end_mb\": {:.2},\n  \"memory_delta_mb\": {:.2},\n  \"memory_peak_mb\": {:.2},\n  \"frame_dt\": {},\n  \"frame_take\": {},\n  \"image_wrap\": {},\n  \"drop_image\": {},\n  \"render_fn\": {},\n  \"ui_probes\": [{}],\n  \"last_error\": {}\n}}\n",
+            "{{\n  \"video\": \"{}\",\n  \"seconds\": {:.2},\n  \"hwdec_requested\": \"{}\",\n  \"hwdec_current\": \"{}\",\n  \"native_size\": {},\n  \"video_width\": {},\n  \"video_height\": {},\n  \"render_width\": {},\n  \"render_height\": {},\n  \"frames_rendered\": {},\n  \"ui_frames_uploaded\": {},\n  \"overwritten_frames\": {},\n  \"undelivered_percent\": {:.4},\n  \"vo_dropped_frames\": {},\n  \"vo_dropped_startup_0_to_10\": {},\n  \"vo_dropped_t10_to_end\": {},\n  \"decoder_dropped_frames\": {},\n  \"vo_delayed_frames\": {},\n  \"mpv_drop_percent\": {:.4},\n  \"mpv_render_avg_ms\": {:.3},\n  \"mpv_render_max_ms\": {:.3},\n  \"mpv_alpha_avg_ms\": {:.3},\n  \"mpv_alpha_max_ms\": {:.3},\n  \"estimated_vf_fps\": {:.2},\n  \"video_bitrate_bps\": {:.0},\n  \"av_offset_seconds\": {},\n  \"alpha_all_opaque\": {},\n  \"memory_t10_mb\": {:.2},\n  \"memory_end_mb\": {:.2},\n  \"memory_delta_mb\": {:.2},\n  \"memory_peak_mb\": {:.2},\n  \"frame_dt\": {},\n  \"frame_take\": {},\n  \"image_wrap\": {},\n  \"drop_image\": {},\n  \"render_fn\": {},\n  \"ui_probes\": [{}],\n  \"last_error\": {}\n}}\n",
             escape_json(&self.config.video_path.display().to_string()),
             elapsed,
             self.config.hwdec.as_mpv_value(),
@@ -246,6 +268,8 @@ impl BenchRecorder {
             overwritten_frames,
             undelivered_pct,
             vo_dropped,
+            vo_dropped_startup_0_to_10,
+            vo_dropped_t10_to_end,
             dec_dropped,
             stats.vo_delayed_frames,
             mpv_drop_pct,

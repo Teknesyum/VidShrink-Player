@@ -41,6 +41,7 @@ Kaynak: `WHG_World_Record_v6.mp4` (`60. saniye`den `70 saniye`, `48 kHz` stereo 
 | **Yeni C** | `4K60 45.3 Mb/s` (`3840x2160`) | `no` | `3589` | `3589` | `0` | **`%0.0000`** (`< %1.0`) | `1 / 0` (`%0.0279`) | `705.11→715.29` (`+10.18` / `719.37 MB`) | `0.0286 s` | `true` | **GEÇTİ** |
 | **Yeni D** | `4K60 HDR10` (`2488x1400`) | `no` | `3501` | `3498` | `3` | `%0.0857` (`< %1.0`) | **`88 / 0`** (`%2.4519`) | `1334.43→1315.03` (`-19.40` / `1360.77 MB`) | `0.0303 s` | `true` | Ulaşım GEÇTİ / `mpv vo` %2.45 |
 | **Yeni E** | `4K60 HDR10` (`2488x1400`) | `auto-copy` (`d3d11va-copy`) | `3431` | `3429` | `2` | `%0.0583` (`< %1.0`) | **`170 / 0`** (`%4.7209`) | `809.71→811.76` (`+2.05` / `843.12 MB`) | `0.0183 s` | `true` | Ulaşım GEÇTİ / `mpv vo` %4.72 |
+| **Yeni F** | `4K60 HDR10` `vf pre` (`2488x1400`, önbellekli UI) | `no` | `3554` | `3553` | `2` | **`%0.0281`** (`< %1.0`) | **`43` (`0..10s`: `43`, `10..60s`: `0`)** / `0` | `1340.58→1320.36` (`-20.22` / `1349.54 MB`) | `0.0230 s` | `true` | **GEÇTİ** (kararlı durum `0` düşme) |
 
 Tüm koşularda `ui_probes` (`["15s:sekme-ayarlar-oynatici", "30s:ust-cubuk-ac", "45s:ust-cubuk-gizle"]`) hatasız tamamlandı ve `last_error: null` döndü.
 
@@ -53,6 +54,7 @@ Tüm koşularda `ui_probes` (`["15s:sekme-ayarlar-oynatici", "30s:ust-cubuk-ac",
 | Yeni C (`4K60 native`) | `5.587 / 6.053 / 6.172 / 10.004` | `16.568 / 18.829` | `0.000 / 0.009` | `0.000 / 0.088` | `0.000 / 0.226` | `2.202 / 2.632 / 5.739` | `0.032 / 2.480 / 5.811` |
 | Yeni D (`HDR10 sw`) | `5.555 / 6.069 / 6.365 / 13.780` | `16.510 / 39.783` | `0.000 / 0.005` | `0.000 / 0.015` | `0.000 / 0.100` | `1.339 / 1.646 / 2.624` | `0.042 / 1.593 / 2.688` |
 | Yeni E (`HDR10 auto-copy`) | `5.546 / 6.013 / 6.266 / 23.373` | `16.416 / 36.476` | `0.000 / 0.017` | `0.000 / 0.007` | `0.000 / 0.186` | `1.223 / 1.708 / 2.668` | `0.037 / 1.567 / 2.741` |
+| Yeni F (`HDR10 vf pre`, önbellekli UI) | `5.553 / 5.960 / 6.188 / 44.581` | `16.525 / 38.973` | `0.000 / 0.001` | `0.000 / 0.002` | `0.000 / 0.267` | `1.298 / 1.599 / 2.215` | `0.048 / 1.550 / 19.868` |
 
 `mpv_render_avg_ms ≈ 16.5 ms`, `BLOCK_FOR_TARGET_TIME = 1` nedeniyle `60 fps` kare zamanlama beklemesini içerir. Arayüz tarafındaki en büyük tek maliyet **`drop_image`**'dır (`1080p`: `0.005 ms`, `2488x1400`: `0.937 ms`, `3840x2160`: `2.202 ms`). `frame_take` ve `image_wrap` sıfıra yakındır (`p50 = 0.000 ms`).
 
@@ -68,4 +70,4 @@ Tüm koşularda `ui_probes` (`["15s:sekme-ayarlar-oynatici", "30s:ust-cubuk-ac",
 ## Karar
 
 - **SDR `1080p60` ve yüksek bit hızlı `45.3 Mb/s` `4K60`: GEÇTİ** (`gpui` yaması gerekmedi). Ulaşmayan kare oranları `%0.0279` (`1080p60`), `%0.0836` (`4K60 viewport`) ve `%0.0000` (`4K60 native`).
-- **`10-bit HDR10` `4K60` + Vulkan `vf @vstone:gpu` ton eşleme: Kısmi / Ayrı İyileştirme.** GPUI kare ulaşımı geçti (`%0.0583–%0.0857`), ancak `libmpv` `vo_dropped_frames` yazılım çözmede `88` (`%2.45`), `d3d11va-copy` çözmede `170` (`%4.72`) oldu (`auto-copy` belleği `~518 MB` düşürdü). HDR10 için ayrı donanım/Vulkan ton eşleme optimizasyonu izlenmelidir.
+- **`10-bit HDR10` `4K60` + C# birebir `target-prim=bt.709`, `target-trc=bt.1886`, `vf pre @vstone:gpu`: GEÇTİ (kararlı durum).** İlk önbelleksiz UI koşusunda `render_player_tab` içinde her karede `mpv_get_property_string` çağrıldığı için `render_fn p95` `23.376 ms`'ye çıkmıştı. `speed`, `repeat_file`, `rotation` ve `tone_mapping` durumları önbelleğe alınınca (Yeni F): `3553/3554` yüklendi (`%0.0281` ulaşmayan), `render_fn p50 = 0.048 ms` / `p95 = 1.550 ms`, `vo_dropped_startup_0_to_10 = 43` (yalnız ilk Vulkan bağlam açılışı), **`vo_dropped_t10_to_end = 0`**, bellek `Δ = -20.22 MB`.
