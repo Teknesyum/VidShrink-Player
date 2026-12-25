@@ -19,6 +19,18 @@ pub enum HostPlatform {
     MacOs,
 }
 
+impl HostPlatform {
+    pub const fn current() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else if cfg!(target_os = "windows") {
+            Self::Windows
+        } else {
+            Self::Linux
+        }
+    }
+}
+
 pub const PRIOR_QUALITY_AT_REFERENCE: f64 = 93.0;
 pub const PRIOR_QUALITY_PER_HALVING: f64 = 6.0;
 pub const DETAIL_CONCENTRATION_EXPONENT: f64 = 0.25;

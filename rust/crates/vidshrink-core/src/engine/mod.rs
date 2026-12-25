@@ -3,6 +3,9 @@ pub mod codec;
 pub mod complexity;
 pub mod filters;
 pub mod hdr;
+pub mod layout;
+pub mod options;
+pub mod picking;
 pub mod plan;
 pub mod strategy;
 pub mod streams;
@@ -14,6 +17,8 @@ pub enum PlanError {
     NoQualityScale(String),
     #[error("süresi bilinmeyen kaynakta kesimin bitişi verilmeli")]
     OpenTrimWithoutDuration,
+    #[error("bilinmeyen kilitli kodlayıcı: {0}")]
+    UnknownLockedCodec(String),
     #[error("kalite kipinde CRF yok")]
     MissingCrf,
     #[error("argüman dizisinde girdi bayrağı yok")]
