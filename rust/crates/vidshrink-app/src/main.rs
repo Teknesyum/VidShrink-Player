@@ -1,5 +1,6 @@
 mod app;
 mod bench;
+mod playlist;
 mod shrink;
 
 use app::VidShrinkApp;

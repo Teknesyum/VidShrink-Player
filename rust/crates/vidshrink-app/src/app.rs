@@ -1,6 +1,8 @@
 use crate::bench::{BenchConfig, BenchRecorder};
+use crate::playlist::find_folder_neighbor;
 use crate::shrink::{
-    ShrinkCodec, ShrinkHandle, ShrinkOutcome, ShrinkProgressSnapshot, parse_size_mb,
+    ProbeCache, ShrinkBatchHandle, ShrinkCodec, ShrinkOutcome, ShrinkPreview,
+    ShrinkProgressSnapshot, ShrinkQueueItem, ShrinkStatus, ShrinkUiOptions, parse_size_mb,
 };
 use gpui::{
     AnyElement, ClickEvent, ExternalPaths, FocusHandle, FontWeight, ImageSource, KeyDownEvent,
@@ -12,13 +14,21 @@ use smallvec::smallvec;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use vidshrink_core::engine::options::FillPolicy;
+use vidshrink_core::engine::plan::{AudioChannelOverride, EncoderPathOverride, HdrPolicy, Intent};
+use vidshrink_core::engine::strategy::SpeedMode;
+use vidshrink_core::engine::streams::OutputContainer;
 use vidshrink_core::{EditTime, EditTimeline, PlaybackFocus, SurfaceId};
-use vidshrink_mpv::{HardwareDecoding, MpvEngine, PlaybackTrackKind, SeekPrecision};
+use vidshrink_ffmpeg::tools::Tools;
+use vidshrink_mpv::{
+    AudioOutputConfig, HardwareDecoding, MpvEngine, PictureAdjust, PlaybackTrackKind,
+    SeekPrecision, SilenceSkipConfig, SoundAdjust, has_vulkan_device,
+};
 use vidshrink_ui::{
     drawer::InspectorDrawer,
     palette,
     shell::{AppTab, ChromeAutoHide, ChromeAutoHideInput, TitleBarProps, render_title_bar},
-    tema,
+    system_reduced_motion, tema,
 };
 
 const TOP_REVEAL_ZONE_PX: f32 = 48.0;
@@ -85,6 +95,25 @@ struct ComparisonState {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlayerDrawerTab {
+    Picture,
+    Sound,
+    SubtitlesChapters,
+}
+
+impl PlayerDrawerTab {
+    const ALL: [Self; 3] = [Self::Picture, Self::Sound, Self::SubtitlesChapters];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Picture => "Görüntü",
+            Self::Sound => "Ses",
+            Self::SubtitlesChapters => "Altyazı/Bölüm",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InspectorTab {
     Clip,
     Color,
@@ -142,12 +171,15 @@ pub struct VidShrinkApp {
     pending_open: Option<PathBuf>,
     status_line: String,
     bench: Option<BenchRecorder>,
-    shrink_input: Option<PathBuf>,
-    shrink_target_mb: f64,
-    shrink_codec: ShrinkCodec,
-    shrink_handle: Option<ShrinkHandle>,
+    shrink_queue: Vec<PathBuf>,
+    shrink_options: ShrinkUiOptions,
+    shrink_handle: Option<ShrinkBatchHandle>,
+    shrink_last_items: Vec<ShrinkQueueItem>,
     shrink_last_progress: Option<ShrinkProgressSnapshot>,
     shrink_last_outcome: Option<ShrinkOutcome>,
+    shrink_probe_cache: Option<Arc<ProbeCache>>,
+    shrink_preview: Option<ShrinkPreview>,
+    shrink_preview_error: Option<String>,
     shrink_size_editing: bool,
     shrink_size_text: String,
     show_media_info: bool,
@@ -157,6 +189,19 @@ pub struct VidShrinkApp {
     cached_repeat: bool,
     cached_rotation: i32,
     cached_tone_mapping: bool,
+    player_drawer: InspectorDrawer,
+    player_drawer_tab: PlayerDrawerTab,
+    picture_adjust: PictureAdjust,
+    sound_adjust: SoundAdjust,
+    silence_skip: bool,
+    stereo_downmix: bool,
+    sub_delay_sec: f64,
+    audio_delay_sec: f64,
+    sub_scale: f64,
+    reduced_motion: bool,
+    ffmpeg_status: String,
+    ffprobe_status: String,
+    vulkan_available: bool,
     compare: Option<ComparisonState>,
 }
 
@@ -213,12 +258,15 @@ impl VidShrinkApp {
             pending_open,
             status_line: "Oynatma motoru hazırlanıyor...".to_string(),
             bench,
-            shrink_input: None,
-            shrink_target_mb: 25.0,
-            shrink_codec: ShrinkCodec::Auto,
+            shrink_queue: Vec::new(),
+            shrink_options: ShrinkUiOptions::default(),
             shrink_handle: None,
+            shrink_last_items: Vec::new(),
             shrink_last_progress: None,
             shrink_last_outcome: None,
+            shrink_probe_cache: None,
+            shrink_preview: None,
+            shrink_preview_error: None,
             shrink_size_editing: false,
             shrink_size_text: "25".to_string(),
             show_media_info: false,
@@ -228,6 +276,19 @@ impl VidShrinkApp {
             cached_repeat: false,
             cached_rotation: 0,
             cached_tone_mapping: true,
+            player_drawer: InspectorDrawer::with_bounds(340.0, 0.0, 420.0, false),
+            player_drawer_tab: PlayerDrawerTab::Picture,
+            picture_adjust: PictureAdjust::default(),
+            sound_adjust: SoundAdjust::default(),
+            silence_skip: false,
+            stereo_downmix: false,
+            sub_delay_sec: 0.0,
+            audio_delay_sec: 0.0,
+            sub_scale: 1.0,
+            reduced_motion: system_reduced_motion(),
+            ffmpeg_status: "Kontrol ediliyor...".to_string(),
+            ffprobe_status: "Kontrol ediliyor...".to_string(),
+            vulkan_available: false,
             compare: None,
         };
 
@@ -237,13 +298,27 @@ impl VidShrinkApp {
 
     fn init_engine_async(&mut self, cx: &mut Context<Self>) {
         let hwdec = self.hwdec;
-        let task = cx
-            .background_executor()
-            .spawn(async move { MpvEngine::new_with_options(hwdec) });
+        let task = cx.background_executor().spawn(async move {
+            let engine_res = MpvEngine::new_with_options(hwdec);
+            let tools_res = Tools::locate(None).map_err(|e| e.to_string());
+            let vk = has_vulkan_device();
+            (engine_res, tools_res, vk)
+        });
         cx.spawn(async move |this, cx| {
-            let result = task.await;
+            let (result, tools_res, vk) = task.await;
             let _ = this.update(cx, |app, cx| {
                 app.mpv_initializing = false;
+                app.vulkan_available = vk;
+                match tools_res {
+                    Ok(t) => {
+                        app.ffmpeg_status = t.ffmpeg.display().to_string();
+                        app.ffprobe_status = t.ffprobe.display().to_string();
+                    }
+                    Err(err) => {
+                        app.ffmpeg_status = format!("Bulunamadı ({err})");
+                        app.ffprobe_status = format!("Bulunamadı ({err})");
+                    }
+                }
                 match result {
                     Ok(engine) => {
                         let lib_name = engine
@@ -463,12 +538,96 @@ impl VidShrinkApp {
     }
 
     fn adjust_volume(&mut self, delta: f64, cx: &mut Context<Self>) {
-        self.volume = (self.volume + delta).clamp(0.0, 100.0);
+        let ceiling = if self.sound_adjust.boost_200 {
+            200.0
+        } else {
+            100.0
+        };
+        self.volume = (self.volume + delta).clamp(0.0, ceiling);
         if let Some(engine) = &self.mpv_engine
             && let Err(err) = engine.set_volume(self.volume)
         {
             self.status_line = format!("Ses ayarı başarısız: {err}");
         }
+        cx.notify();
+    }
+
+    fn open_folder_neighbor(&mut self, backward: bool, cx: &mut Context<Self>) {
+        let Some(ref current) = self.current_media_path else {
+            return;
+        };
+        if let Some(next) = find_folder_neighbor(current, backward) {
+            self.open_media_path(next, true, cx);
+        } else {
+            self.status_line = if backward {
+                "Klasördeki ilk medya dosyasındasınız.".to_string()
+            } else {
+                "Klasördeki son medya dosyasındasınız.".to_string()
+            };
+            cx.notify();
+        }
+    }
+
+    fn apply_picture_adjust(&mut self, adj: PictureAdjust, cx: &mut Context<Self>) {
+        self.picture_adjust = adj.clamped();
+        if let Some(engine) = &self.mpv_engine
+            && let Err(err) = engine.set_picture(self.picture_adjust)
+        {
+            self.status_line = format!("Görüntü ayarı uygulanamadı: {err}");
+        }
+        cx.notify();
+    }
+
+    fn apply_sound_adjust(&mut self, adj: SoundAdjust, cx: &mut Context<Self>) {
+        self.sound_adjust = adj;
+        if !adj.boost_200 && self.volume > 100.0 {
+            self.volume = 100.0;
+        }
+        if let Some(engine) = &self.mpv_engine
+            && let Err(err) = engine.set_sound(adj)
+        {
+            self.status_line = format!("Ses ayarı uygulanamadı: {err}");
+        }
+        cx.notify();
+    }
+
+    fn adjust_sub_delay(&mut self, delta: f64, reset: bool, cx: &mut Context<Self>) {
+        self.sub_delay_sec = if reset {
+            0.0
+        } else {
+            (self.sub_delay_sec + delta).clamp(-60.0, 60.0)
+        };
+        if let Some(engine) = &self.mpv_engine
+            && let Err(err) = engine.set_subtitle_delay(self.sub_delay_sec)
+        {
+            self.status_line = format!("Altyazı gecikmesi ayarlanamadı: {err}");
+        } else {
+            self.status_line = format!("Altyazı gecikmesi: {:+.1} s", self.sub_delay_sec);
+        }
+        cx.notify();
+    }
+
+    fn adjust_audio_delay(&mut self, delta: f64, reset: bool, cx: &mut Context<Self>) {
+        self.audio_delay_sec = if reset {
+            0.0
+        } else {
+            (self.audio_delay_sec + delta).clamp(-60.0, 60.0)
+        };
+        if let Some(engine) = &self.mpv_engine
+            && let Err(err) = engine.set_audio_delay(self.audio_delay_sec)
+        {
+            self.status_line = format!("Ses gecikmesi ayarlanamadı: {err}");
+        } else {
+            self.status_line = format!("Ses gecikmesi: {:+.1} s", self.audio_delay_sec);
+        }
+        cx.notify();
+    }
+
+    fn toggle_reduced_motion(&mut self, cx: &mut Context<Self>) {
+        self.reduced_motion = !self.reduced_motion;
+        self.inspector.set_reduced_motion(self.reduced_motion);
+        self.player_drawer.set_reduced_motion(self.reduced_motion);
+        self.chrome.set_reduced_motion(self.reduced_motion);
         cx.notify();
     }
 
@@ -675,7 +834,8 @@ impl VidShrinkApp {
             match key {
                 "enter" => {
                     if let Some(mb) = parse_size_mb(&self.shrink_size_text) {
-                        self.shrink_target_mb = mb;
+                        self.shrink_options.target_mb = mb;
+                        self.refresh_shrink_preview();
                         self.status_line = format!("Hedef boyut: {mb:.1} MB");
                     } else {
                         self.status_line = "Geçersiz boyut (örn: 25, 25MB, 1.5GB).".to_string();
@@ -763,6 +923,31 @@ impl VidShrinkApp {
                     cx.notify();
                 }
                 "l" => self.cycle_ab_loop(cx),
+                "g" => {
+                    self.player_drawer.toggle();
+                    self.last_frame = Instant::now();
+                    cx.notify();
+                }
+                "z" => self.adjust_sub_delay(-0.1, false, cx),
+                "x" => self.adjust_sub_delay(0.1, false, cx),
+                "pageup" => {
+                    if shift {
+                        if let Some(e) = &self.mpv_engine {
+                            let _ = e.step_chapter(true);
+                        }
+                    } else {
+                        self.open_folder_neighbor(true, cx);
+                    }
+                }
+                "pagedown" => {
+                    if shift {
+                        if let Some(e) = &self.mpv_engine {
+                            let _ = e.step_chapter(false);
+                        }
+                    } else {
+                        self.open_folder_neighbor(false, cx);
+                    }
+                }
                 "f11" => window.toggle_fullscreen(),
                 "escape" if window.is_fullscreen() => window.toggle_fullscreen(),
                 _ => {}
@@ -1109,6 +1294,22 @@ impl VidShrinkApp {
                                     }),
                                 ))
                                 .child(action_button(
+                                    "btn-player-prev-file",
+                                    "Önceki",
+                                    false,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.open_folder_neighbor(true, cx);
+                                    }),
+                                ))
+                                .child(action_button(
+                                    "btn-player-next-file",
+                                    "Sonraki",
+                                    false,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.open_folder_neighbor(false, cx);
+                                    }),
+                                ))
+                                .child(action_button(
                                     "btn-player-open",
                                     "Aç",
                                     false,
@@ -1222,6 +1423,20 @@ impl VidShrinkApp {
                                     "Kare",
                                     false,
                                     cx.listener(|this, _, _, cx| this.take_screenshot(cx)),
+                                ))
+                                .child(action_button(
+                                    "btn-player-drawer",
+                                    if self.player_drawer.is_open() {
+                                        "Gelişmiş ✓"
+                                    } else {
+                                        "Gelişmiş"
+                                    },
+                                    false,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.player_drawer.toggle();
+                                        this.last_frame = Instant::now();
+                                        cx.notify();
+                                    }),
                                 ))
                                 .child(action_button(
                                     "btn-player-info",
@@ -1371,6 +1586,433 @@ impl VidShrinkApp {
 
         if let Some(bar) = controls_overlay {
             root = root.child(bar);
+        }
+
+        let drawer_w = self.player_drawer.width();
+        if drawer_w > 1.0 {
+            let mut tab_row = div().flex().flex_row().gap(px(tema::SPACE_1));
+            for tab in PlayerDrawerTab::ALL {
+                let active = tab == self.player_drawer_tab;
+                tab_row = tab_row.child(
+                    div()
+                        .id(SharedString::from(format!("pdrawer-{}", tab.label())))
+                        .cursor_pointer()
+                        .px(px(tema::SPACE_2))
+                        .py(px(tema::SPACE_1))
+                        .rounded(px(tema::RADIUS))
+                        .text_size(px(tema::FONT_SIZE_1 - 2.0))
+                        .bg(if active {
+                            pal.renk_1.to_hsla()
+                        } else {
+                            pal.hover_overlay.to_hsla()
+                        })
+                        .text_color(if active {
+                            pal.on_renk_1.to_hsla()
+                        } else {
+                            pal.text_body.to_hsla()
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.player_drawer_tab = tab;
+                            cx.notify();
+                        }))
+                        .child(tab.label()),
+                );
+            }
+
+            let content: AnyElement = match self.player_drawer_tab {
+                PlayerDrawerTab::Picture => {
+                    let p = self.picture_adjust;
+                    let mirrored = self.mpv_engine.as_ref().is_some_and(MpvEngine::mirrored);
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(tema::SPACE_2))
+                        .child(slider_step_row(
+                            "pic-br",
+                            format!("Parlaklık: {:+}", p.brightness),
+                            cx.listener(move |this, _, _, cx| {
+                                let mut n = this.picture_adjust;
+                                n.brightness -= 5;
+                                this.apply_picture_adjust(n, cx);
+                            }),
+                            cx.listener(move |this, _, _, cx| {
+                                let mut n = this.picture_adjust;
+                                n.brightness += 5;
+                                this.apply_picture_adjust(n, cx);
+                            }),
+                        ))
+                        .child(slider_step_row(
+                            "pic-ct",
+                            format!("Kontrast: {:+}", p.contrast),
+                            cx.listener(move |this, _, _, cx| {
+                                let mut n = this.picture_adjust;
+                                n.contrast -= 5;
+                                this.apply_picture_adjust(n, cx);
+                            }),
+                            cx.listener(move |this, _, _, cx| {
+                                let mut n = this.picture_adjust;
+                                n.contrast += 5;
+                                this.apply_picture_adjust(n, cx);
+                            }),
+                        ))
+                        .child(slider_step_row(
+                            "pic-sat",
+                            format!("Doygunluk: {:+}", p.saturation),
+                            cx.listener(move |this, _, _, cx| {
+                                let mut n = this.picture_adjust;
+                                n.saturation -= 5;
+                                this.apply_picture_adjust(n, cx);
+                            }),
+                            cx.listener(move |this, _, _, cx| {
+                                let mut n = this.picture_adjust;
+                                n.saturation += 5;
+                                this.apply_picture_adjust(n, cx);
+                            }),
+                        ))
+                        .child(slider_step_row(
+                            "pic-sh",
+                            format!("Keskinlik: {:+}", p.sharpness),
+                            cx.listener(move |this, _, _, cx| {
+                                let mut n = this.picture_adjust;
+                                n.sharpness -= 10;
+                                this.apply_picture_adjust(n, cx);
+                            }),
+                            cx.listener(move |this, _, _, cx| {
+                                let mut n = this.picture_adjust;
+                                n.sharpness += 10;
+                                this.apply_picture_adjust(n, cx);
+                            }),
+                        ))
+                        .child(slider_step_row(
+                            "pic-crop",
+                            format!("Kenar Kırpma: %{}", p.crop_percent),
+                            cx.listener(move |this, _, _, cx| {
+                                let mut n = this.picture_adjust;
+                                n.crop_percent = (n.crop_percent - 1).max(0);
+                                this.apply_picture_adjust(n, cx);
+                            }),
+                            cx.listener(move |this, _, _, cx| {
+                                let mut n = this.picture_adjust;
+                                n.crop_percent = (n.crop_percent + 1).min(20);
+                                this.apply_picture_adjust(n, cx);
+                            }),
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .gap(px(tema::SPACE_1))
+                                .child(action_button(
+                                    "pic-deint",
+                                    if p.deinterlace {
+                                        "Tarama Çözücü ✓"
+                                    } else {
+                                        "Tarama Çözücü"
+                                    },
+                                    false,
+                                    cx.listener(|this, _, _, cx| {
+                                        let mut n = this.picture_adjust;
+                                        n.deinterlace = !n.deinterlace;
+                                        this.apply_picture_adjust(n, cx);
+                                    }),
+                                ))
+                                .child(action_button(
+                                    "pic-mirror",
+                                    if mirrored { "Aynalı ✓" } else { "Aynala" },
+                                    false,
+                                    cx.listener(|this, _, _, cx| {
+                                        if let Some(e) = &this.mpv_engine {
+                                            let _ = e.set_mirrored(!e.mirrored());
+                                        }
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(action_button(
+                                    "pic-reset",
+                                    "Sıfırla",
+                                    false,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.apply_picture_adjust(PictureAdjust::default(), cx);
+                                    }),
+                                )),
+                        )
+                        .into_any_element()
+                }
+                PlayerDrawerTab::Sound => {
+                    let s = self.sound_adjust;
+                    let silence_on = self.silence_skip;
+                    let stereo = self.stereo_downmix;
+                    let cur_dev = self
+                        .mpv_engine
+                        .as_ref()
+                        .map(MpvEngine::current_audio_device)
+                        .unwrap_or_else(|| "auto".to_string());
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(tema::SPACE_2))
+                        .child(action_button(
+                            "snd-boost",
+                            if s.boost_200 {
+                                "%200 Ses Güçlendirme ✓"
+                            } else {
+                                "%200 Ses Güçlendirme"
+                            },
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                let mut n = this.sound_adjust;
+                                n.boost_200 = !n.boost_200;
+                                this.apply_sound_adjust(n, cx);
+                            }),
+                        ))
+                        .child(action_button(
+                            "snd-norm",
+                            if s.normalize {
+                                "Ses Dengeleme ✓"
+                            } else {
+                                "Ses Dengeleme"
+                            },
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                let mut n = this.sound_adjust;
+                                n.normalize = !n.normalize;
+                                this.apply_sound_adjust(n, cx);
+                            }),
+                        ))
+                        .child(action_button(
+                            "snd-silence",
+                            if silence_on {
+                                "Sessizliği Hızlandır (2.5×) ✓"
+                            } else {
+                                "Sessizliği Hızlandır (2.5×)"
+                            },
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                this.silence_skip = !this.silence_skip;
+                                if let Some(e) = &this.mpv_engine {
+                                    let _ = e.set_silence_skip(SilenceSkipConfig {
+                                        enabled: this.silence_skip,
+                                        ..SilenceSkipConfig::default()
+                                    });
+                                }
+                                cx.notify();
+                            }),
+                        ))
+                        .child(action_button(
+                            "snd-stereo",
+                            if stereo {
+                                "Stereo İndirgeme ✓"
+                            } else {
+                                "Stereo İndirgeme"
+                            },
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                this.stereo_downmix = !this.stereo_downmix;
+                                if let Some(e) = &this.mpv_engine {
+                                    let _ = e.set_audio_output(AudioOutputConfig {
+                                        stereo_downmix: this.stereo_downmix,
+                                        ..AudioOutputConfig::default()
+                                    });
+                                }
+                                cx.notify();
+                            }),
+                        ))
+                        .child(slider_step_row(
+                            "snd-delay",
+                            format!("Ses Gecikmesi: {:+.1} s", self.audio_delay_sec),
+                            cx.listener(|this, _, _, cx| this.adjust_audio_delay(-0.1, false, cx)),
+                            cx.listener(|this, _, _, cx| this.adjust_audio_delay(0.1, false, cx)),
+                        ))
+                        .child(action_button(
+                            "snd-delay-zero",
+                            "Ses Gecikmesini Sıfırla",
+                            false,
+                            cx.listener(|this, _, _, cx| this.adjust_audio_delay(0.0, true, cx)),
+                        ))
+                        .child(
+                            div()
+                                .text_size(px(tema::FONT_SIZE_1 - 2.0))
+                                .text_color(pal.text_muted.to_hsla())
+                                .child(SharedString::from(format!("Çıkış: {cur_dev}"))),
+                        )
+                        .child(action_button(
+                            "snd-dev-cycle",
+                            "Ses Aygıtını Değiştir",
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(e) = &this.mpv_engine {
+                                    let devs = e.audio_devices();
+                                    if !devs.is_empty() {
+                                        let cur = e.current_audio_device();
+                                        let idx = devs
+                                            .iter()
+                                            .position(|d| d.name == cur)
+                                            .map_or(0, |i| (i + 1) % devs.len());
+                                        let chosen = devs[idx].clone();
+                                        let _ = e.set_audio_device(&chosen.name);
+                                        this.status_line =
+                                            format!("Ses aygıtı: {}", chosen.description);
+                                    }
+                                }
+                                cx.notify();
+                            }),
+                        ))
+                        .into_any_element()
+                }
+                PlayerDrawerTab::SubtitlesChapters => {
+                    let chapters = self
+                        .mpv_engine
+                        .as_ref()
+                        .map(MpvEngine::chapters)
+                        .unwrap_or_default();
+                    let mut chap_list = div().flex().flex_col().gap(px(tema::SPACE_1));
+                    if chapters.is_empty() {
+                        chap_list = chap_list.child(
+                            div()
+                                .text_size(px(tema::FONT_SIZE_1 - 2.0))
+                                .text_color(pal.text_muted.to_hsla())
+                                .child("Bu dosyada bölüm bulunmuyor."),
+                        );
+                    } else {
+                        for ch in chapters {
+                            let t = ch.time_seconds;
+                            let label = if ch.title.is_empty() {
+                                format!("Bölüm {} — {}", ch.index + 1, format_seconds(t))
+                            } else {
+                                format!("{} — {}", ch.title, format_seconds(t))
+                            };
+                            chap_list = chap_list.child(
+                                div()
+                                    .id(SharedString::from(format!("chap-{}", ch.index)))
+                                    .cursor_pointer()
+                                    .px(px(tema::SPACE_2))
+                                    .py(px(tema::SPACE_1))
+                                    .rounded(px(tema::RADIUS))
+                                    .bg(pal.surface.to_hsla())
+                                    .text_size(px(tema::FONT_SIZE_1 - 2.0))
+                                    .text_color(pal.text_body.to_hsla())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(e) = &this.mpv_engine {
+                                            let _ = e.seek(t, SeekPrecision::Exact);
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(SharedString::from(label)),
+                            );
+                        }
+                    }
+
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(tema::SPACE_2))
+                        .child(slider_step_row(
+                            "sub-delay",
+                            format!("Altyazı Gecikmesi: {:+.1} s", self.sub_delay_sec),
+                            cx.listener(|this, _, _, cx| this.adjust_sub_delay(-0.1, false, cx)),
+                            cx.listener(|this, _, _, cx| this.adjust_sub_delay(0.1, false, cx)),
+                        ))
+                        .child(slider_step_row(
+                            "sub-scale",
+                            format!("Altyazı Boyutu: {:.2}×", self.sub_scale),
+                            cx.listener(|this, _, _, cx| {
+                                this.sub_scale = (this.sub_scale - 0.1).clamp(0.4, 3.0);
+                                if let Some(e) = &this.mpv_engine {
+                                    let _ = e.set_subtitle_scale(this.sub_scale);
+                                }
+                                cx.notify();
+                            }),
+                            cx.listener(|this, _, _, cx| {
+                                this.sub_scale = (this.sub_scale + 0.1).clamp(0.4, 3.0);
+                                if let Some(e) = &this.mpv_engine {
+                                    let _ = e.set_subtitle_scale(this.sub_scale);
+                                }
+                                cx.notify();
+                            }),
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .gap(px(tema::SPACE_1))
+                                .child(action_button(
+                                    "sub-prev-line",
+                                    "Önceki Satır",
+                                    false,
+                                    cx.listener(|this, _, _, _cx| {
+                                        if let Some(e) = &this.mpv_engine {
+                                            let _ = e.seek_subtitle(true);
+                                        }
+                                    }),
+                                ))
+                                .child(action_button(
+                                    "sub-next-line",
+                                    "Sonraki Satır",
+                                    false,
+                                    cx.listener(|this, _, _, _cx| {
+                                        if let Some(e) = &this.mpv_engine {
+                                            let _ = e.seek_subtitle(false);
+                                        }
+                                    }),
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(tema::FONT_SIZE_1 - 2.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(pal.text_label.to_hsla())
+                                .child("Bölümler"),
+                        )
+                        .child(chap_list)
+                        .into_any_element()
+                }
+            };
+
+            let drawer_panel = div()
+                .absolute()
+                .top(px(tema::TITLEBAR_H_MAX + tema::SPACE_2))
+                .right(px(tema::SPACE_2))
+                .bottom(px(tema::SPACE_5 * 3.0))
+                .w(px(drawer_w))
+                .overflow_hidden()
+                .p(px(tema::SPACE_3))
+                .rounded(px(tema::RADIUS))
+                .bg(pal.panel.to_hsla())
+                .border_1()
+                .border_color(pal.border_default.to_hsla())
+                .flex()
+                .flex_col()
+                .gap(px(tema::SPACE_2))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .justify_between()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_size(px(tema::FONT_SIZE_2))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(pal.text_label.to_hsla())
+                                .child("Gelişmiş Ayarlar"),
+                        )
+                        .child(action_button(
+                            "btn-pdrawer-close",
+                            "Kapat",
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                this.player_drawer.set_open(false);
+                                this.last_frame = Instant::now();
+                                cx.notify();
+                            }),
+                        )),
+                )
+                .child(tab_row)
+                .child(content);
+
+            root = root.child(drawer_panel);
         }
 
         root.into_any_element()
@@ -1691,7 +2333,7 @@ impl VidShrinkApp {
             .into_any_element()
     }
 
-    fn render_settings_tab(&self) -> AnyElement {
+    fn render_settings_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let pal = palette();
         let hw_mode = if self.hwdec == HardwareDecoding::No {
             "Yazılım"
@@ -1700,7 +2342,12 @@ impl VidShrinkApp {
         };
         let rows = [
             ("libmpv Durumu", self.mpv_status.as_str()),
-            ("Donanım Çözme", hw_mode),
+            (
+                "Vulkan Ton Eşleme Aygıtı",
+                if self.vulkan_available { "Var" } else { "Yok" },
+            ),
+            ("ffmpeg", self.ffmpeg_status.as_str()),
+            ("ffprobe", self.ffprobe_status.as_str()),
             (
                 "Aktif Oynatma Odağı",
                 self.focus.owner().map(SurfaceId::label).unwrap_or("Boş"),
@@ -1719,19 +2366,61 @@ impl VidShrinkApp {
                     .flex()
                     .flex_row()
                     .justify_between()
+                    .gap(px(tema::SPACE_3))
                     .child(
                         div()
+                            .flex_shrink_0()
                             .text_color(pal.text_label.to_hsla())
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(k),
                     )
                     .child(
                         div()
+                            .min_w(px(0.0))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
                             .text_color(pal.text_body.to_hsla())
                             .child(SharedString::from(v.to_string())),
                     ),
             );
         }
+
+        let controls = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap(px(tema::SPACE_2))
+            .child(action_button(
+                "set-hwdec",
+                if self.hwdec == HardwareDecoding::No {
+                    "Donanım Çözme: Yazılım"
+                } else {
+                    "Donanım Çözme: Otomatik Kopya"
+                },
+                false,
+                cx.listener(|this, _, _, cx| this.toggle_hwdec(cx)),
+            ))
+            .child(action_button(
+                "set-hdr",
+                if self.cached_tone_mapping {
+                    "HDR Ton Eşleme: Açık"
+                } else {
+                    "HDR Ton Eşleme: Kapalı"
+                },
+                false,
+                cx.listener(|this, _, _, cx| this.toggle_tone_mapping(cx)),
+            ))
+            .child(action_button(
+                "set-motion",
+                if self.reduced_motion {
+                    "İndirgenmiş Hareket: Açık"
+                } else {
+                    "İndirgenmiş Hareket: Kapalı"
+                },
+                false,
+                cx.listener(|this, _, _, cx| this.toggle_reduced_motion(cx)),
+            ));
 
         div()
             .flex_1()
@@ -1746,6 +2435,13 @@ impl VidShrinkApp {
                     .text_color(pal.renk_1.to_hsla())
                     .child("Ayarlar ve Sistem Durumu"),
             )
+            .child(
+                div()
+                    .text_size(px(tema::FONT_SIZE_1 - 1.0))
+                    .text_color(pal.text_muted.to_hsla())
+                    .child(SharedString::from(format!("Etkin çözücü: {hw_mode}"))),
+            )
+            .child(controls)
             .child(list)
             .into_any_element()
     }
@@ -1754,41 +2450,105 @@ impl VidShrinkApp {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
-            multiple: false,
-            prompt: Some("Küçültülecek video dosyasını seçin".into()),
+            multiple: true,
+            prompt: Some("Küçültülecek video dosyalarını seçin".into()),
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await
-                && let Some(path) = paths.into_iter().next()
+                && !paths.is_empty()
             {
                 let _ = this.update(cx, |app, cx| {
-                    app.shrink_input = Some(path);
-                    app.shrink_last_outcome = None;
-                    app.status_line = "Küçültülecek dosya seçildi.".to_string();
-                    cx.notify();
+                    app.add_shrink_files(paths, cx);
                 });
             }
         })
         .detach();
     }
 
+    fn add_shrink_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let mut added = 0usize;
+        for p in paths {
+            if !self.shrink_queue.contains(&p) {
+                self.shrink_queue.push(p);
+                added += 1;
+            }
+        }
+        if added > 0 {
+            self.shrink_last_outcome = None;
+            self.status_line = format!(
+                "{added} dosya kuyruğa eklendi (toplam: {}).",
+                self.shrink_queue.len()
+            );
+            if let Some(first) = self.shrink_queue.first().cloned() {
+                self.probe_shrink_preview(first, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn probe_shrink_preview(&mut self, input: PathBuf, cx: &mut Context<Self>) {
+        let opts = self.shrink_options.clone();
+        let task = cx.background_executor().spawn(async move {
+            let cache = ProbeCache::load(&input)?;
+            let preview = cache.preview(&opts)?;
+            Ok::<_, String>((Arc::new(cache), preview))
+        });
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+            let _ = this.update(cx, |app, cx| {
+                match res {
+                    Ok((cache, preview)) => {
+                        app.shrink_probe_cache = Some(cache);
+                        app.shrink_preview = Some(preview);
+                        app.shrink_preview_error = None;
+                    }
+                    Err(err) => {
+                        app.shrink_probe_cache = None;
+                        app.shrink_preview = None;
+                        app.shrink_preview_error = Some(err);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn refresh_shrink_preview(&mut self) {
+        if let Some(ref cache) = self.shrink_probe_cache {
+            match cache.preview(&self.shrink_options) {
+                Ok(preview) => {
+                    self.shrink_preview = Some(preview);
+                    self.shrink_preview_error = None;
+                }
+                Err(err) => {
+                    self.shrink_preview = None;
+                    self.shrink_preview_error = Some(err);
+                }
+            }
+        }
+    }
+
     fn start_shrink(&mut self, cx: &mut Context<Self>) {
         if self.shrink_handle.as_ref().is_some_and(|h| h.snapshot().0) {
             return;
         }
-        let Some(input) = self.shrink_input.clone() else {
-            self.status_line = "Önce bir video dosyası seçin.".to_string();
+        if self.shrink_queue.is_empty() {
+            self.status_line = "Önce en az bir video dosyası ekleyin.".to_string();
             cx.notify();
             return;
-        };
+        }
         self.shrink_last_outcome = None;
         self.shrink_last_progress = None;
-        self.shrink_handle = Some(ShrinkHandle::start(
-            input,
-            self.shrink_target_mb,
-            self.shrink_codec,
+        self.shrink_last_items.clear();
+        self.shrink_handle = Some(ShrinkBatchHandle::start(
+            self.shrink_queue.clone(),
+            self.shrink_options.clone(),
         ));
-        self.status_line = "Küçültme işlemi başlatıldı...".to_string();
+        self.status_line = format!(
+            "Toplu küçültme başlatıldı ({} dosya)...",
+            self.shrink_queue.len()
+        );
         cx.notify();
     }
 
@@ -1802,14 +2562,12 @@ impl VidShrinkApp {
 
     fn open_compare_panel(
         &mut self,
+        source_path: PathBuf,
         output_path: PathBuf,
         input_mb: f64,
         output_mb: f64,
         cx: &mut Context<Self>,
     ) {
-        let Some(source_path) = self.shrink_input.clone() else {
-            return;
-        };
         let engine = match MpvEngine::new_with_options(HardwareDecoding::No) {
             Ok(e) => e,
             Err(err) => {
@@ -1907,30 +2665,24 @@ impl VidShrinkApp {
 
     fn render_shrink_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let pal = palette();
-        let (running, progress, outcome) = if let Some(handle) = &self.shrink_handle {
-            let snap = handle.snapshot();
-            self.shrink_last_progress = snap.1.clone();
-            if snap.2.is_some() {
-                self.shrink_last_outcome = snap.2.clone();
-            }
-            snap
-        } else {
-            (
-                false,
-                self.shrink_last_progress.clone(),
-                self.shrink_last_outcome.clone(),
-            )
-        };
-
-        let file_info = match &self.shrink_input {
-            Some(path) => {
-                let mb = std::fs::metadata(path)
-                    .map(|m| m.len() as f64 / (1024.0 * 1024.0))
-                    .unwrap_or(0.0);
-                format!("{} ({mb:.2} MB)", path.display())
-            }
-            None => "Henüz dosya seçilmedi. Seçin veya buraya sürükleyin.".to_string(),
-        };
+        let (running, _active_idx, items, progress, outcome) =
+            if let Some(handle) = &self.shrink_handle {
+                let snap = handle.snapshot();
+                self.shrink_last_items = snap.2.clone();
+                self.shrink_last_progress = snap.3.clone();
+                if snap.4.is_some() {
+                    self.shrink_last_outcome = snap.4.clone();
+                }
+                snap
+            } else {
+                (
+                    false,
+                    None,
+                    self.shrink_last_items.clone(),
+                    self.shrink_last_progress.clone(),
+                    self.shrink_last_outcome.clone(),
+                )
+            };
 
         let mut target_row = div()
             .flex()
@@ -1939,7 +2691,7 @@ impl VidShrinkApp {
             .items_center()
             .gap(px(tema::SPACE_2));
         for preset in [8.0_f64, 25.0, 50.0, 100.0] {
-            let active = (self.shrink_target_mb - preset).abs() < 0.01;
+            let active = (self.shrink_options.target_mb - preset).abs() < 0.01;
             let id = SharedString::from(format!("shrink-preset-{preset:.0}"));
             target_row = target_row.child(
                 div()
@@ -1961,7 +2713,8 @@ impl VidShrinkApp {
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !running {
-                            this.shrink_target_mb = preset;
+                            this.shrink_options.target_mb = preset;
+                            this.refresh_shrink_preview();
                             cx.notify();
                         }
                     }))
@@ -1980,7 +2733,9 @@ impl VidShrinkApp {
                 false,
                 cx.listener(move |this, _, _, cx| {
                     if !running {
-                        this.shrink_target_mb = (this.shrink_target_mb + delta).clamp(1.0, 4096.0);
+                        this.shrink_options.target_mb =
+                            (this.shrink_options.target_mb + delta).clamp(1.0, 4096.0);
+                        this.refresh_shrink_preview();
                         cx.notify();
                     }
                 }),
@@ -1994,7 +2749,7 @@ impl VidShrinkApp {
             .items_center()
             .gap(px(tema::SPACE_2));
         for codec in ShrinkCodec::ALL {
-            let active = self.shrink_codec == codec;
+            let active = self.shrink_options.codec == codec;
             let id = SharedString::from(format!("shrink-codec-{}", codec.label()));
             codec_row = codec_row.child(
                 div()
@@ -2016,12 +2771,361 @@ impl VidShrinkApp {
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !running {
-                            this.shrink_codec = codec;
+                            this.shrink_options.codec = codec;
+                            this.refresh_shrink_preview();
                             cx.notify();
                         }
                     }))
                     .child(codec.label()),
             );
+        }
+
+        let o = &self.shrink_options;
+        let opts_row = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap(px(tema::SPACE_1))
+            .child(action_button(
+                "opt-intent",
+                match o.intent {
+                    Intent::Sharing => "Amaç: Paylaşım",
+                    Intent::Archive => "Amaç: Arşiv",
+                    Intent::SocialMedia => "Amaç: Sosyal",
+                },
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.shrink_options.intent = match this.shrink_options.intent {
+                        Intent::Sharing => Intent::Archive,
+                        Intent::Archive => Intent::SocialMedia,
+                        Intent::SocialMedia => Intent::Sharing,
+                    };
+                    this.refresh_shrink_preview();
+                    cx.notify();
+                }),
+            ))
+            .child(action_button(
+                "opt-speed",
+                match o.speed_mode {
+                    SpeedMode::Quality => "Hız: Kalite",
+                    SpeedMode::Fast => "Hız: Hızlı",
+                },
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.shrink_options.speed_mode = match this.shrink_options.speed_mode {
+                        SpeedMode::Quality => SpeedMode::Fast,
+                        SpeedMode::Fast => SpeedMode::Quality,
+                    };
+                    this.refresh_shrink_preview();
+                    cx.notify();
+                }),
+            ))
+            .child(action_button(
+                "opt-encpath",
+                match o.encoder_path {
+                    EncoderPathOverride::Auto => "Yol: Oto",
+                    EncoderPathOverride::Software => "Yol: Yazılım",
+                    EncoderPathOverride::Hardware => "Yol: Donanım",
+                },
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.shrink_options.encoder_path = match this.shrink_options.encoder_path {
+                        EncoderPathOverride::Auto => EncoderPathOverride::Software,
+                        EncoderPathOverride::Software => EncoderPathOverride::Hardware,
+                        EncoderPathOverride::Hardware => EncoderPathOverride::Auto,
+                    };
+                    this.refresh_shrink_preview();
+                    cx.notify();
+                }),
+            ))
+            .child(action_button(
+                "opt-container",
+                match o.container {
+                    None => "Kap: Oto",
+                    Some(OutputContainer::Mp4) => "Kap: MP4",
+                    Some(OutputContainer::Mkv) => "Kap: MKV",
+                    Some(OutputContainer::WebM) => "Kap: WebM",
+                    Some(OutputContainer::Mov) => "Kap: MOV",
+                },
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.shrink_options.container = match this.shrink_options.container {
+                        None => Some(OutputContainer::Mp4),
+                        Some(OutputContainer::Mp4) => Some(OutputContainer::Mkv),
+                        Some(OutputContainer::Mkv) => Some(OutputContainer::WebM),
+                        Some(OutputContainer::WebM) => Some(OutputContainer::Mov),
+                        Some(OutputContainer::Mov) => None,
+                    };
+                    this.refresh_shrink_preview();
+                    cx.notify();
+                }),
+            ))
+            .child(action_button(
+                "opt-hdr",
+                match o.hdr_policy {
+                    HdrPolicy::Preserve => "HDR: Koru",
+                    HdrPolicy::TonemapToSdr => "HDR: SDR",
+                },
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.shrink_options.hdr_policy = match this.shrink_options.hdr_policy {
+                        HdrPolicy::Preserve => HdrPolicy::TonemapToSdr,
+                        HdrPolicy::TonemapToSdr => HdrPolicy::Preserve,
+                    };
+                    this.refresh_shrink_preview();
+                    cx.notify();
+                }),
+            ))
+            .child(action_button(
+                "opt-fill",
+                match o.fill_policy {
+                    FillPolicy::FillTarget => "Hedef: Doldur",
+                    FillPolicy::QualityCeiling => "Hedef: Tavan",
+                },
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.shrink_options.fill_policy = match this.shrink_options.fill_policy {
+                        FillPolicy::FillTarget => FillPolicy::QualityCeiling,
+                        FillPolicy::QualityCeiling => FillPolicy::FillTarget,
+                    };
+                    this.refresh_shrink_preview();
+                    cx.notify();
+                }),
+            ))
+            .child(action_button(
+                "opt-audio-ch",
+                match o.audio_channels {
+                    AudioChannelOverride::Auto => "Ses: Oto",
+                    AudioChannelOverride::Stereo => "Ses: Stereo",
+                    AudioChannelOverride::Mono => "Ses: Mono",
+                    AudioChannelOverride::None => "Ses: Yok",
+                    AudioChannelOverride::Source => "Ses: Kaynak",
+                },
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.shrink_options.audio_channels = match this.shrink_options.audio_channels {
+                        AudioChannelOverride::Auto => AudioChannelOverride::Stereo,
+                        AudioChannelOverride::Stereo => AudioChannelOverride::Mono,
+                        AudioChannelOverride::Mono => AudioChannelOverride::None,
+                        _ => AudioChannelOverride::Auto,
+                    };
+                    this.refresh_shrink_preview();
+                    cx.notify();
+                }),
+            ))
+            .child(action_button(
+                "opt-res-drop",
+                if o.allow_resolution_drop {
+                    "Çözünürlük Düşür ✓"
+                } else {
+                    "Çözünürlük Sabit"
+                },
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.shrink_options.allow_resolution_drop =
+                        !this.shrink_options.allow_resolution_drop;
+                    this.refresh_shrink_preview();
+                    cx.notify();
+                }),
+            ))
+            .child(action_button(
+                "opt-fps-drop",
+                if o.allow_fps_drop {
+                    "FPS Düşür ✓"
+                } else {
+                    "FPS Sabit"
+                },
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.shrink_options.allow_fps_drop = !this.shrink_options.allow_fps_drop;
+                    this.refresh_shrink_preview();
+                    cx.notify();
+                }),
+            ))
+            .child(action_button(
+                "opt-loudnorm",
+                if o.audio_loudnorm {
+                    "Ses Denge ✓"
+                } else {
+                    "Ses Denge"
+                },
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.shrink_options.audio_loudnorm = !this.shrink_options.audio_loudnorm;
+                    this.refresh_shrink_preview();
+                    cx.notify();
+                }),
+            ))
+            .child(action_button(
+                "opt-denoise",
+                if o.audio_denoise {
+                    "Gürültü Azalt ✓"
+                } else {
+                    "Gürültü Azalt"
+                },
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.shrink_options.audio_denoise = !this.shrink_options.audio_denoise;
+                    this.refresh_shrink_preview();
+                    cx.notify();
+                }),
+            ))
+            .child(action_button(
+                "opt-meta",
+                if o.drop_metadata {
+                    "Üstveri Sil ✓"
+                } else {
+                    "Üstveri Koru"
+                },
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.shrink_options.drop_metadata = !this.shrink_options.drop_metadata;
+                    this.refresh_shrink_preview();
+                    cx.notify();
+                }),
+            ));
+
+        let preview_block = if let Some(ref pv) = self.shrink_preview {
+            Some(
+                div()
+                    .p(px(tema::SPACE_2))
+                    .rounded(px(tema::RADIUS))
+                    .bg(pal.surface.to_hsla())
+                    .border_1()
+                    .border_color(pal.border_decorative.to_hsla())
+                    .text_size(px(tema::FONT_SIZE_1 - 2.0))
+                    .text_color(pal.text_body.to_hsla())
+                    .child(SharedString::from(format!(
+                        "Canlı Plan ({})  ·  {} {}×{} {:.1} fps / {} ({:.2} MB) → {} [{}] {}×{} {:.1} fps · {} kb/s video · {} kb/s ses · tahmini kalite {:.0}",
+                        pv.regime_label,
+                        pv.source_codec,
+                        pv.source_width,
+                        pv.source_height,
+                        pv.source_fps,
+                        format_seconds(pv.source_duration),
+                        pv.source_mb,
+                        pv.plan_codec,
+                        pv.plan_mode,
+                        pv.plan_width,
+                        pv.plan_height,
+                        pv.plan_fps,
+                        pv.video_bitrate_k,
+                        pv.audio_bitrate_k,
+                        pv.predicted_quality,
+                    ))),
+            )
+        } else {
+            self.shrink_preview_error.as_ref().map(|err| {
+                div()
+                    .p(px(tema::SPACE_2))
+                    .rounded(px(tema::RADIUS))
+                    .bg(pal.surface.to_hsla())
+                    .text_size(px(tema::FONT_SIZE_1 - 2.0))
+                    .text_color(pal.danger_text.to_hsla())
+                    .child(SharedString::from(format!("Plan hatası: {err}")))
+            })
+        };
+
+        let mut queue_block = div().flex().flex_col().gap(px(tema::SPACE_1));
+        if self.shrink_queue.is_empty() {
+            queue_block = queue_block.child(
+                div()
+                    .text_size(px(tema::FONT_SIZE_1 - 2.0))
+                    .text_color(pal.text_muted.to_hsla())
+                    .child("Henüz dosya eklenmedi. Seçin veya buraya sürükleyin (çoklu seçim desteklenir)."),
+            );
+        } else if !items.is_empty() {
+            for (idx, it) in items.iter().enumerate() {
+                let fname = it
+                    .input_path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("dosya");
+                let text = if let Some(ref _out) = it.output_path {
+                    format!(
+                        "{} — {} ({:.2} MB → {:.2} MB)",
+                        fname,
+                        it.status.label(),
+                        it.input_mb,
+                        it.output_mb
+                    )
+                } else {
+                    format!("{} — {} ({:.2} MB)", fname, it.status.label(), it.input_mb)
+                };
+                let mut row = div()
+                    .p(px(tema::SPACE_2))
+                    .rounded(px(tema::RADIUS))
+                    .bg(pal.surface.to_hsla())
+                    .flex()
+                    .flex_row()
+                    .justify_between()
+                    .items_center()
+                    .gap(px(tema::SPACE_2))
+                    .text_size(px(tema::FONT_SIZE_1 - 2.0))
+                    .text_color(pal.text_body.to_hsla())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(SharedString::from(text)),
+                    );
+                if let Some(out_path) = it.output_path.clone() {
+                    let src_path = it.input_path.clone();
+                    let p_open = out_path.clone();
+                    let in_mb = it.input_mb;
+                    let out_mb = it.output_mb;
+                    row = row
+                        .child(action_button(
+                            if idx == 0 { "q-open-0" } else { "q-open-n" },
+                            "Oynat",
+                            false,
+                            cx.listener(move |this, _, _, cx| {
+                                this.pause_compare_internal();
+                                this.open_media_path(p_open.clone(), true, cx);
+                            }),
+                        ))
+                        .child(action_button(
+                            if idx == 0 { "q-cmp-0" } else { "q-cmp-n" },
+                            "A/B",
+                            false,
+                            cx.listener(move |this, _, _, cx| {
+                                this.open_compare_panel(
+                                    src_path.clone(),
+                                    out_path.clone(),
+                                    in_mb,
+                                    out_mb,
+                                    cx,
+                                );
+                            }),
+                        ));
+                }
+                queue_block = queue_block.child(row);
+            }
+        } else {
+            for p in &self.shrink_queue {
+                let name = p
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("dosya")
+                    .to_string();
+                let mb = std::fs::metadata(p)
+                    .map(|m| m.len() as f64 / (1024.0 * 1024.0))
+                    .unwrap_or(0.0);
+                queue_block = queue_block.child(
+                    div()
+                        .p(px(tema::SPACE_2))
+                        .rounded(px(tema::RADIUS))
+                        .bg(pal.surface.to_hsla())
+                        .text_size(px(tema::FONT_SIZE_1 - 2.0))
+                        .text_color(pal.text_body.to_hsla())
+                        .child(SharedString::from(format!(
+                            "{name} ({mb:.2} MB) — Bekliyor"
+                        ))),
+                );
+            }
         }
 
         let progress_block = progress.map(|p| {
@@ -2078,119 +3182,138 @@ impl VidShrinkApp {
                 )
         });
 
-        let outcome_block = outcome.map(|res| {
-            let summary = if let Some(path) = &res.output_path {
-                format!(
-                    "{}: {:.2} MB → {:.2} MB (hedef {:.1} MB)\nÇıktı: {}",
-                    res.status.label(),
-                    res.input_mb,
-                    res.output_mb,
-                    res.target_mb,
-                    path.display()
-                )
-            } else {
-                format!(
-                    "{}: {}",
-                    res.status.label(),
-                    res.message.as_deref().unwrap_or("")
-                )
-            };
-            let mut box_el = div()
-                .p(px(tema::SPACE_3))
-                .rounded(px(tema::RADIUS))
-                .bg(pal.surface.to_hsla())
-                .border_1()
-                .border_color(pal.border_default.to_hsla())
-                .flex()
-                .flex_col()
-                .gap(px(tema::SPACE_2))
-                .text_size(px(tema::FONT_SIZE_1 - 1.0))
-                .text_color(pal.text_body.to_hsla())
-                .child(SharedString::from(summary));
+        let outcome_block = outcome
+            .filter(|res| !matches!(res.status, ShrinkStatus::Pending | ShrinkStatus::Running))
+            .map(|res| {
+                let summary = if let Some(path) = &res.output_path {
+                    format!(
+                        "{}: {:.2} MB → {:.2} MB (hedef {:.1} MB)\nÇıktı: {}",
+                        res.status.label(),
+                        res.input_mb,
+                        res.output_mb,
+                        res.target_mb,
+                        path.display()
+                    )
+                } else {
+                    format!(
+                        "{}: {}",
+                        res.status.label(),
+                        res.message.as_deref().unwrap_or("")
+                    )
+                };
+                let mut box_el = div()
+                    .p(px(tema::SPACE_3))
+                    .rounded(px(tema::RADIUS))
+                    .bg(pal.surface.to_hsla())
+                    .border_1()
+                    .border_color(pal.border_default.to_hsla())
+                    .flex()
+                    .flex_col()
+                    .gap(px(tema::SPACE_2))
+                    .text_size(px(tema::FONT_SIZE_1 - 1.0))
+                    .text_color(pal.text_body.to_hsla())
+                    .child(SharedString::from(summary));
 
-            if let Some(out_path) = res.output_path.clone() {
-                let p_open = out_path.clone();
-                let p_cmp = out_path;
-                let in_mb = res.input_mb;
-                let out_mb = res.output_mb;
-                box_el = box_el.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .gap(px(tema::SPACE_2))
-                        .child(action_button(
-                            "btn-shrink-open-player",
-                            "Çıktıyı Oynatıcıda Aç",
-                            false,
-                            cx.listener(move |this, _, _, cx| {
-                                this.pause_compare_internal();
-                                this.open_media_path(p_open.clone(), true, cx);
-                            }),
-                        ))
-                        .child(action_button(
-                            "btn-shrink-compare",
-                            "Kaynak ↔ Çıktı Karşılaştır (A/B)",
-                            true,
-                            cx.listener(move |this, _, _, cx| {
-                                this.open_compare_panel(p_cmp.clone(), in_mb, out_mb, cx);
-                            }),
-                        )),
-                );
-            }
-            box_el
-        });
+                if let Some(out_path) = res.output_path.clone() {
+                    let src_path = res.input_path.clone();
+                    let p_open = out_path.clone();
+                    let p_cmp = out_path;
+                    let in_mb = res.input_mb;
+                    let out_mb = res.output_mb;
+                    box_el = box_el.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap(px(tema::SPACE_2))
+                            .child(action_button(
+                                "btn-shrink-open-player",
+                                "Çıktıyı Oynatıcıda Aç",
+                                false,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.pause_compare_internal();
+                                    this.open_media_path(p_open.clone(), true, cx);
+                                }),
+                            ))
+                            .child(action_button(
+                                "btn-shrink-compare",
+                                "Kaynak ↔ Çıktı Karşılaştır (A/B)",
+                                true,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.open_compare_panel(
+                                        src_path.clone(),
+                                        p_cmp.clone(),
+                                        in_mb,
+                                        out_mb,
+                                        cx,
+                                    );
+                                }),
+                            )),
+                    );
+                }
+                box_el
+            });
 
         let mut card = div()
             .w_full()
-            .max_w(px(720.0))
-            .p(px(tema::SPACE_5))
+            .max_w(px(860.0))
+            .p(px(tema::SPACE_4))
             .rounded(px(tema::RADIUS))
             .bg(pal.panel.to_hsla())
             .border_1()
             .border_color(pal.border_default.to_hsla())
             .flex()
             .flex_col()
-            .gap(px(tema::SPACE_3))
-            .child(
-                div()
-                    .text_size(px(tema::FONT_SIZE_3))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(pal.renk_1.to_hsla())
-                    .child("Videoyu Hedef Boyuta Küçült"),
-            )
+            .gap(px(tema::SPACE_2))
             .child(
                 div()
                     .flex()
                     .flex_row()
-                    .items_center()
                     .justify_between()
-                    .gap(px(tema::SPACE_3))
-                    .p(px(tema::SPACE_3))
-                    .rounded(px(tema::RADIUS))
-                    .bg(pal.surface.to_hsla())
+                    .items_center()
                     .child(
                         div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_size(px(tema::FONT_SIZE_1 - 1.0))
-                            .text_color(pal.text_body.to_hsla())
-                            .child(SharedString::from(file_info)),
+                            .text_size(px(tema::FONT_SIZE_3))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(pal.renk_1.to_hsla())
+                            .child("Videoyu Hedef Boyuta Küçült"),
                     )
-                    .child(action_button(
-                        "btn-shrink-pick",
-                        "Dosya Seç",
-                        false,
-                        cx.listener(|this, _, _, cx| {
-                            if !this.shrink_handle.as_ref().is_some_and(|h| h.snapshot().0) {
-                                this.open_shrink_dialog(cx);
-                            }
-                        }),
-                    )),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(tema::SPACE_2))
+                            .child(action_button(
+                                "btn-shrink-pick",
+                                "Dosya Ekle",
+                                false,
+                                cx.listener(|this, _, _, cx| {
+                                    if !this.shrink_handle.as_ref().is_some_and(|h| h.snapshot().0)
+                                    {
+                                        this.open_shrink_dialog(cx);
+                                    }
+                                }),
+                            ))
+                            .child(action_button(
+                                "btn-shrink-clear",
+                                "Kuyruğu Temizle",
+                                false,
+                                cx.listener(|this, _, _, cx| {
+                                    if !this.shrink_handle.as_ref().is_some_and(|h| h.snapshot().0)
+                                    {
+                                        this.shrink_queue.clear();
+                                        this.shrink_last_items.clear();
+                                        this.shrink_probe_cache = None;
+                                        this.shrink_preview = None;
+                                        this.shrink_preview_error = None;
+                                        this.shrink_last_outcome = None;
+                                        cx.notify();
+                                    }
+                                }),
+                            )),
+                    ),
             )
+            .child(queue_block)
             .child(
                 div()
                     .flex()
@@ -2209,7 +3332,7 @@ impl VidShrinkApp {
                                     .text_color(pal.text_label.to_hsla())
                                     .child(SharedString::from(format!(
                                         "Hedef Boyut: {:.1} MB",
-                                        self.shrink_target_mb
+                                        self.shrink_options.target_mb
                                     ))),
                             )
                             .child(
@@ -2231,7 +3354,7 @@ impl VidShrinkApp {
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.shrink_size_editing = true;
                                         this.shrink_size_text =
-                                            format!("{:.0}", this.shrink_target_mb);
+                                            format!("{:.0}", this.shrink_options.target_mb);
                                         cx.notify();
                                     }))
                                     .child(SharedString::from(if self.shrink_size_editing {
@@ -2243,43 +3366,36 @@ impl VidShrinkApp {
                     )
                     .child(target_row),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(tema::SPACE_1))
-                    .child(
-                        div()
-                            .text_size(px(tema::FONT_SIZE_1 - 1.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(pal.text_label.to_hsla())
-                            .child("Kodek"),
-                    )
-                    .child(codec_row),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(tema::SPACE_2))
-                    .child(action_button(
-                        "btn-shrink-start",
-                        if running {
-                            "Çalışıyor..."
-                        } else {
-                            "Küçültmeyi Başlat"
-                        },
-                        true,
-                        cx.listener(|this, _, _, cx| this.start_shrink(cx)),
-                    ))
-                    .child(action_button(
-                        "btn-shrink-cancel",
-                        "İptal Et",
-                        false,
-                        cx.listener(|this, _, _, cx| this.cancel_shrink(cx)),
-                    )),
-            );
+            .child(codec_row)
+            .child(opts_row);
+
+        if let Some(block) = preview_block {
+            card = card.child(block);
+        }
+
+        card = card.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(tema::SPACE_2))
+                .child(action_button(
+                    "btn-shrink-start",
+                    if running {
+                        "Çalışıyor..."
+                    } else {
+                        "Küçültmeyi Başlat"
+                    },
+                    true,
+                    cx.listener(|this, _, _, cx| this.start_shrink(cx)),
+                ))
+                .child(action_button(
+                    "btn-shrink-cancel",
+                    "İptal Et",
+                    false,
+                    cx.listener(|this, _, _, cx| this.cancel_shrink(cx)),
+                )),
+        );
 
         if let Some(block) = progress_block {
             card = card.child(block);
@@ -2318,7 +3434,7 @@ impl VidShrinkApp {
             };
             let compare_panel = div()
                 .w_full()
-                .max_w(px(720.0))
+                .max_w(px(860.0))
                 .p(px(tema::SPACE_3))
                 .rounded(px(tema::RADIUS))
                 .bg(pal.panel.to_hsla())
@@ -2359,7 +3475,7 @@ impl VidShrinkApp {
                 .child(
                     div()
                         .w_full()
-                        .h(px(280.0))
+                        .h(px(260.0))
                         .rounded(px(tema::RADIUS))
                         .bg(pal.app_bg.to_hsla())
                         .overflow_hidden()
@@ -2442,13 +3558,8 @@ impl VidShrinkApp {
             .items_center()
             .justify_center()
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _window, cx| {
-                if !this.shrink_handle.as_ref().is_some_and(|h| h.snapshot().0)
-                    && let Some(first) = paths.paths().first()
-                {
-                    this.shrink_input = Some(first.clone());
-                    this.shrink_last_outcome = None;
-                    this.status_line = "Küçültülecek dosya bırakıldı.".to_string();
-                    cx.notify();
+                if !this.shrink_handle.as_ref().is_some_and(|h| h.snapshot().0) {
+                    this.add_shrink_files(paths.paths().to_vec(), cx);
                 }
             }))
             .child(card)
@@ -2502,6 +3613,9 @@ impl Render for VidShrinkApp {
         self.update_chrome_target();
         if self.inspector.is_animating() {
             self.inspector.tick(dt);
+        }
+        if self.player_drawer.is_animating() {
+            self.player_drawer.tick(dt);
         }
         if self.chrome.is_animating() {
             self.chrome.tick(dt);
@@ -2570,6 +3684,7 @@ impl Render for VidShrinkApp {
         let needs_next_frame = self.player_playing
             || self.seeking
             || self.inspector.is_animating()
+            || self.player_drawer.is_animating()
             || self.chrome.is_animating()
             || self.mpv_initializing
             || shrink_running
@@ -2626,7 +3741,7 @@ impl Render for VidShrinkApp {
                 "Kaydedici",
                 "Ekran, pencere ve bölge kaydı sekme içi kompakt düzenle bağlanacak.",
             ),
-            AppTab::Settings => self.render_settings_tab(),
+            AppTab::Settings => self.render_settings_tab(cx),
         };
 
         let mut root = div()
@@ -2690,6 +3805,51 @@ impl Render for VidShrinkApp {
 
         root
     }
+}
+
+fn slider_step_row(
+    id_prefix: &'static str,
+    label: String,
+    on_dec: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    on_inc: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let pal = palette();
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(tema::SPACE_1))
+        .child(
+            div()
+                .text_size(px(tema::FONT_SIZE_1 - 2.0))
+                .text_color(pal.text_body.to_hsla())
+                .child(SharedString::from(label)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(tema::SPACE_1))
+                .child(action_button(id_prefix, "−", false, on_dec))
+                .child(action_button(
+                    match id_prefix {
+                        "pic-br" => "pic-br-inc",
+                        "pic-ct" => "pic-ct-inc",
+                        "pic-sat" => "pic-sat-inc",
+                        "pic-sh" => "pic-sh-inc",
+                        "pic-crop" => "pic-crop-inc",
+                        "snd-delay" => "snd-delay-inc",
+                        "sub-delay" => "sub-delay-inc",
+                        "sub-scale" => "sub-scale-inc",
+                        _ => "step-inc",
+                    },
+                    "+",
+                    false,
+                    on_inc,
+                )),
+        )
+        .into_any_element()
 }
 
 fn action_button(

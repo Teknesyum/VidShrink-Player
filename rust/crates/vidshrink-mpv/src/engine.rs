@@ -29,9 +29,114 @@ const LINUX_AUDIO_OUTPUTS: &str = "pulse,pipewire,alsa,jack";
 const TONE_MAP_LABEL: &str = "vstone";
 const ROTATE_LABEL: &str = "vsrotate";
 const MIRROR_LABEL: &str = "vsmirror";
+const COLOR_LABEL: &str = "vscolor";
+const HUE_LABEL: &str = "vshue";
+const SHARP_LABEL: &str = "vssharp";
+const CROP_LABEL: &str = "vscrop";
+const NORMALIZE_LABEL: &str = "vsnorm";
+const SILENCE_LABEL: &str = "vssilence";
+const SPDIF_CODECS: &str = "ac3,eac3,dts,dts-hd,truehd";
+const HUE_SPAN: f64 = 1.8;
+const SHARP_SPAN: f64 = 0.015;
 const REMOTE_SCHEMES: [&str; 6] = [
     "http://", "https://", "rtsp://", "rtmp://", "srt://", "udp://",
 ];
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Chapter {
+    pub index: usize,
+    pub time_seconds: f64,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PictureAdjust {
+    pub brightness: i32,
+    pub contrast: i32,
+    pub saturation: i32,
+    pub gamma: i32,
+    pub hue: i32,
+    pub sharpness: i32,
+    pub deinterlace: bool,
+    pub crop_percent: i32,
+}
+
+impl PictureAdjust {
+    pub fn clamped(self) -> Self {
+        Self {
+            brightness: self.brightness.clamp(-100, 100),
+            contrast: self.contrast.clamp(-100, 100),
+            saturation: self.saturation.clamp(-100, 100),
+            gamma: self.gamma.clamp(-100, 100),
+            hue: self.hue.clamp(-100, 100),
+            sharpness: self.sharpness.clamp(-100, 100),
+            deinterlace: self.deinterlace,
+            crop_percent: self.crop_percent.clamp(0, 20),
+        }
+    }
+
+    pub fn is_neutral(self) -> bool {
+        self == Self::default()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SoundAdjust {
+    pub normalize: bool,
+    pub boost_200: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioDevice {
+    pub name: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AudioOutputConfig {
+    pub passthrough: bool,
+    pub exclusive: bool,
+    pub stereo_downmix: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SilenceSkipConfig {
+    pub enabled: bool,
+    pub threshold_db: f64,
+    pub min_seconds: f64,
+    pub rush_speed: f64,
+}
+
+impl Default for SilenceSkipConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            threshold_db: -35.0,
+            min_seconds: 0.6,
+            rush_speed: 2.5,
+        }
+    }
+}
+
+impl SilenceSkipConfig {
+    pub fn clamped(self) -> Self {
+        Self {
+            enabled: self.enabled,
+            threshold_db: self.threshold_db.clamp(-80.0, -10.0),
+            min_seconds: self.min_seconds.clamp(0.1, 10.0),
+            rush_speed: self.rush_speed.clamp(1.25, 4.0),
+        }
+    }
+}
+
+#[derive(Default)]
+struct SilenceRuntime {
+    cfg: SilenceSkipConfig,
+    seen_start: Option<String>,
+    seen_end: Option<String>,
+    rushing: bool,
+    rest_speed: f64,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlaybackTrackKind {
@@ -380,6 +485,8 @@ struct MpvShared {
     tone_map_refused: AtomicBool,
     rotation_deg: Mutex<i32>,
     mirrored: AtomicBool,
+    silence_on: AtomicBool,
+    silence: Mutex<SilenceRuntime>,
     recent_log: Mutex<VecDeque<String>>,
     last_error: Mutex<Option<String>>,
 }
@@ -596,6 +703,76 @@ impl MpvShared {
         Ok(())
     }
 
+    fn swap_filter(&self, property: &str, label: &str, filter: Option<&str>) {
+        let _ = self.command_sync(&[property, "remove", &format!("@{label}")]);
+        if let Some(f) = filter {
+            let _ = self.command_sync(&[property, "add", &format!("@{label}:{f}")]);
+        }
+    }
+
+    fn end_silence_rush(&self) {
+        let restore = {
+            let mut s = self.silence.lock();
+            if !s.rushing {
+                return;
+            }
+            s.rushing = false;
+            s.rest_speed
+        };
+        let _ = self.set_property_string("speed", &format!("{:.4}", restore.clamp(0.25, 4.0)));
+    }
+
+    fn watch_silence(&self) {
+        if !self.silence_on.load(Ordering::Acquire) {
+            return;
+        }
+        let start =
+            self.get_property_string(&format!("af-metadata/{SILENCE_LABEL}/lavfi.silence_start"));
+        let end =
+            self.get_property_string(&format!("af-metadata/{SILENCE_LABEL}/lavfi.silence_end"));
+        let mut action: Option<f64> = None;
+        {
+            let mut s = self.silence.lock();
+            if !s.cfg.enabled {
+                return;
+            }
+            let started = start.is_some() && start != s.seen_start;
+            let ended = end.is_some() && end != s.seen_end;
+            if started {
+                s.seen_start = start.clone();
+            }
+            if ended {
+                s.seen_end = end.clone();
+            }
+            if !started && !ended {
+                return;
+            }
+            let start_t = start
+                .as_deref()
+                .and_then(|v| v.parse::<f64>().ok())
+                .unwrap_or(f64::NAN);
+            let end_t = end
+                .as_deref()
+                .and_then(|v| v.parse::<f64>().ok())
+                .unwrap_or(f64::NAN);
+            let silent = started && (!end_t.is_finite() || start_t > end_t);
+            if silent {
+                if !s.rushing {
+                    s.rest_speed = self.get_property_double("speed").unwrap_or(1.0);
+                    s.rushing = true;
+                    let rush = s.cfg.rush_speed.max(s.rest_speed).clamp(0.25, 4.0);
+                    action = Some(rush);
+                }
+            } else if s.rushing {
+                s.rushing = false;
+                action = Some(s.rest_speed.clamp(0.25, 4.0));
+            }
+        }
+        if let Some(speed) = action {
+            let _ = self.set_property_string("speed", &format!("{speed:.4}"));
+        }
+    }
+
     fn apply_tone_mapping(&self) {
         let _gate = self.tone_gate.lock();
         let wanted = self.tone_map_wanted.load(Ordering::Acquire)
@@ -748,6 +925,11 @@ impl MpvEngine {
             tone_map_refused: AtomicBool::new(false),
             rotation_deg: Mutex::new(0),
             mirrored: AtomicBool::new(false),
+            silence_on: AtomicBool::new(false),
+            silence: Mutex::new(SilenceRuntime {
+                rest_speed: 1.0,
+                ..SilenceRuntime::default()
+            }),
             recent_log: Mutex::new(VecDeque::with_capacity(LOG_CAPACITY)),
             last_error: Mutex::new(None),
         });
@@ -906,6 +1088,7 @@ impl MpvEngine {
     }
 
     pub fn seek(&self, seconds: f64, precision: SeekPrecision) -> Result<(), MpvError> {
+        self.runtime.shared.end_silence_rush();
         let target = format!("{:.6}", seconds.max(0.0));
         let mode = match precision {
             SeekPrecision::Keyframe => "absolute+keyframes",
@@ -916,8 +1099,8 @@ impl MpvEngine {
             .command_async(2, &["seek", &target, mode])
     }
 
-    pub fn set_volume(&self, volume_0_100: f64) -> Result<(), MpvError> {
-        self.set_double("volume", volume_0_100.clamp(0.0, 100.0))
+    pub fn set_volume(&self, volume_0_200: f64) -> Result<(), MpvError> {
+        self.set_double("volume", volume_0_200.clamp(0.0, 200.0))
     }
 
     pub fn set_muted(&self, muted: bool) -> Result<(), MpvError> {
@@ -1140,6 +1323,215 @@ impl MpvEngine {
         self.runtime
             .shared
             .command_sync(&["screenshot-to-file", &target, "video"])
+    }
+
+    pub fn chapters(&self) -> Vec<Chapter> {
+        let s = &self.runtime.shared;
+        let count = s.get_property_i64("chapter-list/count").unwrap_or(0).max(0) as usize;
+        let mut out = Vec::with_capacity(count);
+        for i in 0..count {
+            let time_seconds = s
+                .get_property_double(&format!("chapter-list/{i}/time"))
+                .unwrap_or(0.0);
+            let title = s
+                .get_property_string(&format!("chapter-list/{i}/title"))
+                .unwrap_or_default();
+            out.push(Chapter {
+                index: i,
+                time_seconds,
+                title,
+            });
+        }
+        out
+    }
+
+    pub fn step_chapter(&self, backward: bool) -> Result<bool, MpvError> {
+        let list = self.chapters();
+        if list.is_empty() {
+            return Ok(false);
+        }
+        let pos = self.position();
+        let target = if backward {
+            list.iter()
+                .rev()
+                .find(|c| c.time_seconds < pos - 1.0)
+                .map(|c| c.time_seconds)
+                .unwrap_or(0.0)
+        } else {
+            let Some(next) = list.iter().find(|c| c.time_seconds > pos + 0.1) else {
+                return Ok(false);
+            };
+            next.time_seconds
+        };
+        self.seek(target, SeekPrecision::Exact)?;
+        Ok(true)
+    }
+
+    pub fn set_subtitle_delay(&self, seconds: f64) -> Result<(), MpvError> {
+        self.set_double("sub-delay", seconds.clamp(-60.0, 60.0))
+    }
+
+    pub fn subtitle_delay(&self) -> f64 {
+        self.runtime
+            .shared
+            .get_property_double("sub-delay")
+            .unwrap_or(0.0)
+    }
+
+    pub fn set_audio_delay(&self, seconds: f64) -> Result<(), MpvError> {
+        self.set_double("audio-delay", seconds.clamp(-60.0, 60.0))
+    }
+
+    pub fn audio_delay(&self) -> f64 {
+        self.runtime
+            .shared
+            .get_property_double("audio-delay")
+            .unwrap_or(0.0)
+    }
+
+    pub fn set_subtitle_scale(&self, scale: f64) -> Result<(), MpvError> {
+        self.set_double("sub-scale", scale.clamp(0.25, 3.0))
+    }
+
+    pub fn subtitle_scale(&self) -> f64 {
+        self.runtime
+            .shared
+            .get_property_double("sub-scale")
+            .unwrap_or(1.0)
+    }
+
+    pub fn seek_subtitle(&self, backward: bool) -> Result<(), MpvError> {
+        let dir = if backward { "-1" } else { "1" };
+        self.runtime.shared.command_async(4, &["sub-seek", dir])
+    }
+
+    pub fn set_picture(&self, adj: PictureAdjust) -> Result<(), MpvError> {
+        let a = adj.clamped();
+        let color_filter =
+            if a.brightness == 0 && a.contrast == 0 && a.saturation == 0 && a.gamma == 0 {
+                None
+            } else {
+                Some(format!(
+                    "eq=brightness={:.4}:contrast={:.4}:saturation={:.4}:gamma={:.4}",
+                    f64::from(a.brightness) / 100.0,
+                    1.0 + f64::from(a.contrast) / 100.0,
+                    1.0 + f64::from(a.saturation) / 100.0,
+                    1.0 + f64::from(a.gamma) / 100.0,
+                ))
+            };
+        let hue_filter = (a.hue != 0).then(|| format!("hue=h={:.4}", f64::from(a.hue) * HUE_SPAN));
+        let sharp_filter = (a.sharpness != 0).then(|| {
+            format!(
+                "unsharp=luma_msize_x=5:luma_msize_y=5:luma_amount={:.4}",
+                f64::from(a.sharpness) * SHARP_SPAN
+            )
+        });
+        let crop_filter = (a.crop_percent > 0).then(|| {
+            let edge = f64::from(a.crop_percent) / 100.0;
+            let keep = 1.0 - 2.0 * edge;
+            format!("crop=w=iw*{keep:.4}:h=ih*{keep:.4}:x=iw*{edge:.4}:y=ih*{edge:.4}")
+        });
+        let s = &self.runtime.shared;
+        s.swap_filter("vf", COLOR_LABEL, color_filter.as_deref());
+        s.swap_filter("vf", HUE_LABEL, hue_filter.as_deref());
+        s.swap_filter("vf", SHARP_LABEL, sharp_filter.as_deref());
+        s.swap_filter("vf", CROP_LABEL, crop_filter.as_deref());
+        s.set_property_string("deinterlace", if a.deinterlace { "yes" } else { "auto" })?;
+        s.update_signal.notify();
+        Ok(())
+    }
+
+    pub fn set_sound(&self, adj: SoundAdjust) -> Result<(), MpvError> {
+        let s = &self.runtime.shared;
+        let norm_filter = adj
+            .normalize
+            .then_some("lavfi=[dynaudnorm=f=150:g=15:p=0.9]");
+        s.swap_filter("af", NORMALIZE_LABEL, norm_filter);
+        let ceiling = if adj.boost_200 { "200" } else { "100" };
+        s.set_property_string("volume-max", ceiling)?;
+        if !adj.boost_200 && s.get_property_double("volume").unwrap_or(0.0) > 100.0 {
+            self.set_volume(100.0)?;
+        }
+        Ok(())
+    }
+
+    pub fn audio_devices(&self) -> Vec<AudioDevice> {
+        let s = &self.runtime.shared;
+        let count = s
+            .get_property_i64("audio-device-list/count")
+            .unwrap_or(0)
+            .max(0) as usize;
+        let mut out = Vec::with_capacity(count);
+        for i in 0..count {
+            let Some(name) = s
+                .get_property_string(&format!("audio-device-list/{i}/name"))
+                .filter(|v| !v.is_empty())
+            else {
+                continue;
+            };
+            let description = s
+                .get_property_string(&format!("audio-device-list/{i}/description"))
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| name.clone());
+            out.push(AudioDevice { name, description });
+        }
+        out
+    }
+
+    pub fn current_audio_device(&self) -> String {
+        self.runtime
+            .shared
+            .get_property_string("audio-device")
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "auto".to_string())
+    }
+
+    pub fn set_audio_device(&self, name: &str) -> Result<(), MpvError> {
+        let target = if name.is_empty() { "auto" } else { name };
+        self.runtime
+            .shared
+            .set_property_string("audio-device", target)
+    }
+
+    pub fn set_audio_output(&self, cfg: AudioOutputConfig) -> Result<(), MpvError> {
+        let s = &self.runtime.shared;
+        s.set_property_string(
+            "audio-spdif",
+            if cfg.passthrough { SPDIF_CODECS } else { "" },
+        )?;
+        s.set_property_string("audio-exclusive", if cfg.exclusive { "yes" } else { "no" })?;
+        s.set_property_string(
+            "audio-channels",
+            if cfg.stereo_downmix {
+                "stereo"
+            } else {
+                "auto-safe"
+            },
+        )
+    }
+
+    pub fn set_silence_skip(&self, cfg: SilenceSkipConfig) -> Result<(), MpvError> {
+        let clamped = cfg.clamped();
+        let s = &self.runtime.shared;
+        {
+            let mut st = s.silence.lock();
+            st.cfg = clamped;
+            st.seen_start = None;
+            st.seen_end = None;
+        }
+        let _ = s.command_sync(&["af", "remove", &format!("@{SILENCE_LABEL}")]);
+        if clamped.enabled {
+            let filter = format!(
+                "@{SILENCE_LABEL}:lavfi=[silencedetect=n={:.1}dB:d={:.2}]",
+                clamped.threshold_db, clamped.min_seconds
+            );
+            s.command_sync(&["af", "pre", &filter])?;
+            s.silence_on.store(true, Ordering::Release);
+        } else {
+            s.silence_on.store(false, Ordering::Release);
+            s.end_silence_rush();
+        }
+        Ok(())
     }
 
     pub fn media_details(&self) -> MediaDetails {
@@ -1475,6 +1867,7 @@ fn event_loop(shared: Arc<MpvShared>, handle_slot: HandleSlot) {
                         PROP_TIME_ID if prop.format == MPV_FORMAT_DOUBLE => {
                             let v = unsafe { *(prop.data as *const f64) };
                             shared.set_position(v);
+                            shared.watch_silence();
                         }
                         _ => {}
                     }
@@ -1651,6 +2044,22 @@ mod tests {
     }
 
     #[test]
+    fn picture_adjust_clamps_ranges() {
+        let adj = PictureAdjust {
+            brightness: 250,
+            contrast: -200,
+            crop_percent: 45,
+            ..PictureAdjust::default()
+        }
+        .clamped();
+        assert_eq!(adj.brightness, 100);
+        assert_eq!(adj.contrast, -100);
+        assert_eq!(adj.crop_percent, 20);
+        assert!(PictureAdjust::default().is_neutral());
+        assert!(!adj.is_neutral());
+    }
+
+    #[test]
     fn hdr_transfer_and_bit_depth_match_csharp() {
         assert!(is_hdr_transfer("pq"));
         assert!(is_hdr_transfer("HLG"));
@@ -1725,6 +2134,28 @@ mod tests {
             .expect("save_screenshot should succeed");
         assert!(shot.is_file());
         let _ = std::fs::remove_file(&shot);
+        engine
+            .set_picture(PictureAdjust {
+                brightness: 10,
+                contrast: 5,
+                crop_percent: 4,
+                ..PictureAdjust::default()
+            })
+            .expect("set_picture should succeed");
+        engine
+            .set_picture(PictureAdjust::default())
+            .expect("reset picture should succeed");
+        engine
+            .set_sound(SoundAdjust {
+                normalize: true,
+                boost_200: true,
+            })
+            .expect("set_sound should succeed");
+        engine
+            .set_subtitle_delay(0.5)
+            .expect("set_subtitle_delay should succeed");
+        let _ = engine.audio_devices();
+        let _ = engine.chapters();
         drop(engine);
     }
 }
