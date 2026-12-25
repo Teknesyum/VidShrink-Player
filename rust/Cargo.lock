@@ -4828,6 +4828,8 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "image",
+ "serde",
+ "serde_json",
  "smallvec",
  "vidshrink-core",
  "vidshrink-ffmpeg",
