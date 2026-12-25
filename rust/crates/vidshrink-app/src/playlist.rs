@@ -13,6 +13,30 @@ pub fn is_media_file(path: &Path) -> bool {
             .is_some_and(|ext| MEDIA_EXTENSIONS.iter().any(|m| ext.eq_ignore_ascii_case(m)))
 }
 
+pub fn collect_media_paths(inputs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for path in inputs {
+        if path.is_dir() {
+            let mut entries: Vec<PathBuf> = std::fs::read_dir(path)
+                .ok()
+                .into_iter()
+                .flat_map(|rd| rd.flatten())
+                .map(|e| e.path())
+                .filter(|p| is_media_file(p))
+                .collect();
+            entries.sort_by_key(|p| {
+                p.file_name()
+                    .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                    .unwrap_or_default()
+            });
+            out.extend(entries);
+        } else if is_media_file(path) {
+            out.push(path.clone());
+        }
+    }
+    out
+}
+
 pub fn find_folder_neighbor(current: &Path, backward: bool) -> Option<PathBuf> {
     let dir = current.parent()?;
     let mut siblings: Vec<PathBuf> = std::fs::read_dir(dir)

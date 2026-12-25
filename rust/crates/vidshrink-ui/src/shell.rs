@@ -27,10 +27,10 @@ impl AppTab {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Player => "Oynatıcı",
-            Self::Editor => "Düzenleyici",
-            Self::Shrink => "Küçült",
-            Self::Convert => "Dönüştür",
+            Self::Player => "OynatÄ±cÄ±",
+            Self::Editor => "DÃ¼zenleyici",
+            Self::Shrink => "KÃ¼Ã§Ã¼lt",
+            Self::Convert => "DÃ¶nÃ¼ÅŸtÃ¼r",
             Self::Recorder => "Kaydedici",
             Self::Settings => "Ayarlar",
         }
@@ -130,6 +130,10 @@ impl ChromeAutoHide {
     }
 }
 
+fn sp(v: f32) -> gpui::Rems {
+    gpui::Rems(v / 16.0)
+}
+
 pub struct TitleBarProps<'a> {
     pub active_tab: AppTab,
     pub version: &'a str,
@@ -163,7 +167,7 @@ pub fn render_title_bar<V: 'static>(
             .px(px(tema::SPACE_2 + tema::SPACE_1 * 0.5))
             .py(px(tema::SPACE_1))
             .rounded(px(tema::RADIUS))
-            .text_size(px(tema::FONT_SIZE_1 - 1.0))
+            .text_size(sp(tema::FONT_SIZE_1 - 1.0))
             .font_weight(if is_active {
                 FontWeight::SEMIBOLD
             } else {
@@ -227,14 +231,14 @@ pub fn render_title_bar<V: 'static>(
                 .flex()
                 .flex_row()
                 .items_center()
-                .text_size(px(tema::FONT_SIZE_1 + 1.0))
+                .text_size(sp(tema::FONT_SIZE_1 + 1.0))
                 .font_weight(FontWeight::BOLD)
                 .child(div().text_color(pal.text_body.to_hsla()).child("Vid"))
                 .child(div().text_color(pal.renk_2_text.to_hsla()).child("Shrink")),
         )
         .child(
             div()
-                .text_size(px(tema::FONT_SIZE_1 - 3.0))
+                .text_size(sp(tema::FONT_SIZE_1 - 3.0))
                 .text_color(pal.text_muted.to_hsla())
                 .child(SharedString::from(props.version.to_string())),
         );
@@ -246,7 +250,7 @@ pub fn render_title_bar<V: 'static>(
             .overflow_hidden()
             .whitespace_nowrap()
             .text_ellipsis()
-            .text_size(px(tema::FONT_SIZE_1 - 2.0))
+            .text_size(sp(tema::FONT_SIZE_1 - 2.0))
             .text_color(pal.text_muted.to_hsla())
             .child(SharedString::from(name.to_string()))
     });
@@ -319,9 +323,9 @@ pub fn render_title_bar<V: 'static>(
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(tema::FONT_SIZE_2))
+        .text_size(sp(tema::FONT_SIZE_2))
         .text_color(pal.text_body.to_hsla())
-        .child("×");
+        .child("Ã—");
 
     if props.interactive {
         min_btn = min_btn

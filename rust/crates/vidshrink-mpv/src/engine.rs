@@ -42,6 +42,76 @@ const REMOTE_SCHEMES: [&str; 6] = [
     "http://", "https://", "rtsp://", "rtmp://", "srt://", "udp://",
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AspectRatioOverride {
+    #[default]
+    Auto,
+    Ratio16x9,
+    Ratio4x3,
+    Ratio21x9,
+    Ratio1x1,
+    Ratio9x16,
+}
+
+impl AspectRatioOverride {
+    pub const ALL: [Self; 6] = [
+        Self::Auto,
+        Self::Ratio16x9,
+        Self::Ratio4x3,
+        Self::Ratio21x9,
+        Self::Ratio1x1,
+        Self::Ratio9x16,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Oto",
+            Self::Ratio16x9 => "16:9",
+            Self::Ratio4x3 => "4:3",
+            Self::Ratio21x9 => "21:9",
+            Self::Ratio1x1 => "1:1",
+            Self::Ratio9x16 => "9:16",
+        }
+    }
+
+    pub fn mpv_value(self) -> &'static str {
+        match self {
+            Self::Auto => "-1",
+            Self::Ratio16x9 => "16:9",
+            Self::Ratio4x3 => "4:3",
+            Self::Ratio21x9 => "21:9",
+            Self::Ratio1x1 => "1:1",
+            Self::Ratio9x16 => "9:16",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Auto => Self::Ratio16x9,
+            Self::Ratio16x9 => Self::Ratio4x3,
+            Self::Ratio4x3 => Self::Ratio21x9,
+            Self::Ratio21x9 => Self::Ratio1x1,
+            Self::Ratio1x1 => Self::Ratio9x16,
+            Self::Ratio9x16 => Self::Auto,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MpvOptions {
+    pub hwdec: HardwareDecoding,
+    pub media_controls: bool,
+}
+
+impl Default for MpvOptions {
+    fn default() -> Self {
+        Self {
+            hwdec: HardwareDecoding::No,
+            media_controls: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Chapter {
     pub index: usize,
@@ -808,6 +878,8 @@ struct EngineRuntime {
     events_thread: Option<JoinHandle<()>>,
     render_thread: Option<JoinHandle<()>>,
     lib_path: PathBuf,
+    created_at: Instant,
+    media_controls_enabled: bool,
 }
 
 unsafe impl Send for EngineRuntime {}
@@ -815,6 +887,13 @@ unsafe impl Sync for EngineRuntime {}
 
 impl Drop for EngineRuntime {
     fn drop(&mut self) {
+        if self.media_controls_enabled {
+            let _ = self.shared.command_sync(&["stop"]);
+            let elapsed = self.created_at.elapsed();
+            if elapsed < Duration::from_millis(110) {
+                thread::sleep(Duration::from_millis(110) - elapsed);
+            }
+        }
         self.shared.stopping.store(true, Ordering::Release);
         {
             let guard = self.shared.handle_gate.lock();
@@ -864,15 +943,33 @@ pub struct MpvEngine {
 
 impl MpvEngine {
     pub fn new() -> Result<Self, MpvError> {
-        Self::new_with_options(HardwareDecoding::No)
+        Self::new_with_config(MpvOptions::default())
     }
 
     pub fn new_with_options(hwdec: HardwareDecoding) -> Result<Self, MpvError> {
+        Self::new_with_config(MpvOptions {
+            hwdec,
+            media_controls: false,
+        })
+    }
+
+    pub fn new_with_config(opts: MpvOptions) -> Result<Self, MpvError> {
         let path = locate_libmpv()?;
-        Self::from_path(&path, hwdec)
+        Self::from_path_with_config(&path, opts)
     }
 
     pub fn from_path(path: &Path, hwdec: HardwareDecoding) -> Result<Self, MpvError> {
+        Self::from_path_with_config(
+            path,
+            MpvOptions {
+                hwdec,
+                media_controls: false,
+            },
+        )
+    }
+
+    pub fn from_path_with_config(path: &Path, opts: MpvOptions) -> Result<Self, MpvError> {
+        let created_at = Instant::now();
         let api = Arc::new(
             unsafe { LibMpv::load(path) }.map_err(|source| MpvError::Load {
                 path: path.to_path_buf(),
@@ -935,7 +1032,7 @@ impl MpvEngine {
         });
 
         let init_result = (|| -> Result<*mut mpv_render_context, MpvError> {
-            for (k, v) in base_options(hwdec) {
+            for (k, v) in base_options_with_config(opts) {
                 let ck = CString::new(k).map_err(|_| MpvError::NullByte)?;
                 let cv = CString::new(v).map_err(|_| MpvError::NullByte)?;
                 let rc = unsafe { (api.mpv_set_option_string)(handle, ck.as_ptr(), cv.as_ptr()) };
@@ -1040,6 +1137,8 @@ impl MpvEngine {
                 events_thread,
                 render_thread,
                 lib_path: path.to_path_buf(),
+                created_at,
+                media_controls_enabled: opts.media_controls,
             }),
         })
     }
@@ -1594,6 +1693,69 @@ impl MpvEngine {
         }
     }
 
+    pub fn set_video_zoom(&self, log2_zoom: f64) -> Result<(), MpvError> {
+        self.set_double("video-zoom", log2_zoom.clamp(-1.0, 3.0))
+    }
+
+    pub fn video_zoom(&self) -> f64 {
+        self.runtime
+            .shared
+            .get_property_double("video-zoom")
+            .unwrap_or(0.0)
+    }
+
+    pub fn set_video_pan(&self, pan_x: f64, pan_y: f64) -> Result<(), MpvError> {
+        self.set_double("video-pan-x", pan_x.clamp(-1.0, 1.0))?;
+        self.set_double("video-pan-y", pan_y.clamp(-1.0, 1.0))
+    }
+
+    pub fn video_pan(&self) -> (f64, f64) {
+        let x = self
+            .runtime
+            .shared
+            .get_property_double("video-pan-x")
+            .unwrap_or(0.0);
+        let y = self
+            .runtime
+            .shared
+            .get_property_double("video-pan-y")
+            .unwrap_or(0.0);
+        (x, y)
+    }
+
+    pub fn reset_video_view(&self) -> Result<(), MpvError> {
+        self.set_video_zoom(0.0)?;
+        self.set_video_pan(0.0, 0.0)
+    }
+
+    pub fn set_aspect_override(&self, aspect: AspectRatioOverride) -> Result<(), MpvError> {
+        self.runtime
+            .shared
+            .set_property_string("video-aspect-override", aspect.mpv_value())
+    }
+
+    pub fn secondary_subtitle_track(&self) -> Option<i64> {
+        self.runtime
+            .shared
+            .get_property_i64("secondary-sid")
+            .filter(|id| *id > 0)
+    }
+
+    pub fn set_secondary_subtitle_track(&self, id: Option<i64>) -> Result<(), MpvError> {
+        let value = id
+            .filter(|v| *v > 0)
+            .map_or_else(|| "no".to_string(), |v| v.to_string());
+        match self
+            .runtime
+            .shared
+            .set_property_string("secondary-sid", &value)
+        {
+            Ok(()) => Ok(()),
+            Err(MpvError::Api { code, .. }) if code == MPV_ERROR_OPTION_NOT_FOUND => Ok(()),
+            Err(err) => Err(err),
+        }
+    }
+
     pub fn set_force_native_size(&self, force: bool) {
         self.runtime
             .shared
@@ -1725,16 +1887,18 @@ impl MpvEngine {
     }
 }
 
-fn base_options(hwdec: HardwareDecoding) -> Vec<(&'static str, &'static str)> {
+fn base_options_with_config(config: MpvOptions) -> Vec<(&'static str, &'static str)> {
+    let media_flag = if config.media_controls { "yes" } else { "no" };
     let mut opts = vec![
         ("vo", "libmpv"),
-        ("hwdec", hwdec.as_mpv_value()),
+        ("hwdec", config.hwdec.as_mpv_value()),
         ("keep-open", "always"),
         ("idle", "yes"),
         ("pause", "yes"),
         ("terminal", "no"),
         ("input-default-bindings", "no"),
         ("input-vo-keyboard", "no"),
+        ("input-media-keys", media_flag),
         ("load-scripts", "no"),
         ("ytdl", "no"),
         ("osd-level", "0"),
@@ -1744,6 +1908,9 @@ fn base_options(hwdec: HardwareDecoding) -> Vec<(&'static str, &'static str)> {
         ("audio-display", "embedded-first"),
         ("audio-fallback-to-null", "yes"),
     ];
+    if cfg!(target_os = "windows") {
+        opts.push(("media-controls", media_flag));
+    }
     if cfg!(target_os = "linux") {
         opts.push(("ao", LINUX_AUDIO_OUTPUTS));
     }
@@ -1751,7 +1918,8 @@ fn base_options(hwdec: HardwareDecoding) -> Vec<(&'static str, &'static str)> {
 }
 
 fn is_absent_optional_option(name: &str, rc: c_int) -> bool {
-    rc == MPV_ERROR_OPTION_NOT_FOUND && matches!(name, "ytdl" | "media-controls")
+    rc == MPV_ERROR_OPTION_NOT_FOUND
+        && matches!(name, "ytdl" | "media-controls" | "input-media-keys")
 }
 
 fn compute_render_size(
@@ -2075,6 +2243,21 @@ mod tests {
             "https://example.com/a.mp4"
         );
         assert_eq!(normalize_target("edl://%3%foo"), "edl://%3%foo");
+    }
+
+    #[test]
+    fn aspect_override_and_mpv_options_behave_as_expected() {
+        let mut cur = AspectRatioOverride::Auto;
+        let mut seen = Vec::new();
+        for _ in 0..AspectRatioOverride::ALL.len() {
+            seen.push(cur.mpv_value());
+            cur = cur.next();
+        }
+        assert_eq!(seen, vec!["-1", "16:9", "4:3", "21:9", "1:1", "9:16"]);
+        assert_eq!(cur, AspectRatioOverride::Auto);
+        let opts = MpvOptions::default();
+        assert_eq!(opts.hwdec, HardwareDecoding::No);
+        assert!(opts.media_controls);
     }
 
     #[test]

@@ -5,7 +5,10 @@ use std::time::Duration;
 
 use vidshrink_core::MediaInfo;
 use vidshrink_core::engine::calculator;
-use vidshrink_core::engine::options::{FillPolicy, PlanOptions};
+use vidshrink_core::engine::filters::{
+    DeinterlaceMode, DenoiseFilter, SharpenMode, TransposeMode, VideoFilterOptions,
+};
+use vidshrink_core::engine::options::{AdviceCode, FillPolicy, PlanOptions};
 use vidshrink_core::engine::plan::{
     AudioChannelOverride, CodecPreference, EncodeMode, EncoderPathOverride, HdrPolicy, Intent,
 };
@@ -67,6 +70,11 @@ pub struct ShrinkUiOptions {
     pub drop_metadata: bool,
     pub trim_start_sec: Option<f64>,
     pub trim_end_sec: Option<f64>,
+    pub transpose: TransposeMode,
+    pub denoise: DenoiseFilter,
+    pub sharpen: SharpenMode,
+    pub deinterlace: DeinterlaceMode,
+    pub grayscale: bool,
 }
 
 impl Default for ShrinkUiOptions {
@@ -89,6 +97,11 @@ impl Default for ShrinkUiOptions {
             drop_metadata: false,
             trim_start_sec: None,
             trim_end_sec: None,
+            transpose: TransposeMode::None,
+            denoise: DenoiseFilter::Off,
+            sharpen: SharpenMode::Off,
+            deinterlace: DeinterlaceMode::Auto,
+            grayscale: false,
         }
     }
 }
@@ -124,6 +137,14 @@ impl ShrinkUiOptions {
             keep_all_tracks: self.keep_all_tracks,
             drop_metadata: self.drop_metadata,
             trim,
+            filters: VideoFilterOptions {
+                transpose: self.transpose,
+                denoise: self.denoise,
+                sharpen: self.sharpen,
+                deinterlace: self.deinterlace,
+                grayscale: self.grayscale,
+                ..VideoFilterOptions::default()
+            },
             ..PlanOptions::default()
         }
     }
@@ -146,6 +167,34 @@ pub struct ShrinkPreview {
     pub audio_bitrate_k: i32,
     pub regime_label: &'static str,
     pub predicted_quality: f64,
+    pub advice_notes: Vec<String>,
+}
+
+fn advice_text(code: AdviceCode) -> &'static str {
+    match code {
+        AdviceCode::BudgetIsGenerous => "Bütçe geniş; yüksek kalite korunabilir.",
+        AdviceCode::QualityCeilingReached => "Kaynak kalite tavanına ulaşıldı.",
+        AdviceCode::CodecUpgradeRecommended => "Daha iyi kalite için modern kodek önerilir.",
+        AdviceCode::HardwareCodecCostsQuality => "Donanım kodlayıcı kaliteyi bir miktar düşürür.",
+        AdviceCode::ResolutionReduced => "Hedef boyut için çözünürlük düşürüldü.",
+        AdviceCode::FrameRateReduced => "Hedef boyut için kare hızı düşürüldü.",
+        AdviceCode::AudioReduced => "Hedef bütçe için ses bit hızı düşürüldü.",
+        AdviceCode::AudioMono => "Ses yer açmak için mono yapıldı.",
+        AdviceCode::TargetEnforcedTwoPass => "Hedef boyut için 2-geçişli kodlama seçildi.",
+        AdviceCode::ExtremeRatioWarning => {
+            "Aşırı sıkıştırma oranı: kalite kaybı belirgin olabilir."
+        }
+        AdviceCode::ContentIsSimple => "İçerik sade; kolay sıkışıyor.",
+        AdviceCode::ContentIsComplex => "İçerik hareketli/karmaşık; bit bütçesi zorlanıyor.",
+        AdviceCode::ScaleSavesLittle => "Çözünürlük düşürmek çok az alan kazandırıyor.",
+        AdviceCode::ScaleSavesMuch => "Çözünürlük düşürmek belirgin alan kazandırıyor.",
+        AdviceCode::TargetBelowCodecFloor => "Hedef boyut kodeğin güvenli alt sınırının altında.",
+        AdviceCode::FrameRateCutForFloor => "Alt sınıra sığmak için FPS azaltıldı.",
+        AdviceCode::MotionCutIsCheap => "FPS azaltmak bu klipte düşük maliyetli.",
+        AdviceCode::MotionCutIsExpensive => "FPS azaltmak akıcılığı belirgin azaltır.",
+        AdviceCode::EncoderFallback => "Seçili kodlayıcı bulunamadı; yedeğe geçildi.",
+        AdviceCode::HdrTonemapped => "HDR görüntü SDR renk alanına dönüştürülecek.",
+    }
 }
 
 pub struct ProbeCache {
@@ -204,6 +253,12 @@ impl ProbeCache {
             audio_bitrate_k: p.audio_bitrate_k,
             regime_label,
             predicted_quality: decided.predicted_quality,
+            advice_notes: decided
+                .advice
+                .notes
+                .iter()
+                .map(|c| advice_text(*c).to_string())
+                .collect(),
         })
     }
 }

@@ -2,8 +2,10 @@
 
 mod app;
 mod bench;
+mod gestures;
 mod playlist;
 mod shrink;
+mod storage;
 
 use app::VidShrinkApp;
 use bench::BenchConfig;
