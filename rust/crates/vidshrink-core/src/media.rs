@@ -83,8 +83,11 @@ pub struct ImageSequence {
 }
 
 impl ImageSequence {
+    pub fn escape(text: &str) -> String {
+        text.replace('%', "%%")
+    }
+
     pub fn pattern(&self) -> String {
-        let kacis = |s: &str| s.replace('%', "%%");
         let sayi = if self.padded {
             format!("%0{}d", self.digits)
         } else {
@@ -93,8 +96,8 @@ impl ImageSequence {
         std::path::Path::new(&self.folder)
             .join(format!(
                 "{}{sayi}{}",
-                kacis(&self.prefix),
-                kacis(&self.suffix)
+                Self::escape(&self.prefix),
+                Self::escape(&self.suffix)
             ))
             .to_string_lossy()
             .into_owned()

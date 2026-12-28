@@ -1,12 +1,18 @@
 pub mod arguments;
 pub mod calculator;
 pub mod calibration;
+pub mod chapters;
 pub mod codec;
 pub mod complexity;
+pub mod conversion;
+pub mod conversion_support;
 pub mod crop;
+pub mod custom_arguments;
 pub mod filters;
+pub mod gif;
 pub mod hdr;
 pub mod hdr10plus;
+pub mod intermediate;
 pub mod layout;
 pub mod options;
 pub mod picking;
@@ -16,6 +22,7 @@ pub mod sampling;
 pub mod scenes;
 pub mod strategy;
 pub mod streams;
+pub mod ticks;
 pub mod trim;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
