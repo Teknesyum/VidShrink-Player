@@ -10,9 +10,10 @@ use crate::shrink::{
 };
 use crate::storage::{AppSettings, PlaybackHistory, PlayerQueueStore, app_data_dir, now_unix_ms};
 use gpui::{
-    AnyElement, ClickEvent, ExternalPaths, FocusHandle, FontWeight, ImageSource, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PathPromptOptions,
-    Render, RenderImage, ScrollDelta, ScrollEvent, SharedString, Window, WindowAppearance, div,
+    AnyElement, Bounds, ClickEvent, ClipboardItem, ElementInputHandler, EntityInputHandler,
+    ExternalPaths, FocusHandle, FontWeight, ImageSource, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ObjectFit, PathPromptOptions, Pixels, Render, RenderImage,
+    ScrollDelta, ScrollEvent, SharedString, UTF16Selection, Window, WindowAppearance, canvas, div,
     img, prelude::*, px,
 };
 use image::{Frame, RgbaImage};
@@ -257,6 +258,7 @@ pub struct VidShrinkApp {
     last_history_save: Instant,
     history_filter: String,
     history_filter_editing: bool,
+    marked_ime_text: Option<String>,
     app_started_at: Instant,
 }
 
@@ -415,6 +417,7 @@ impl VidShrinkApp {
             last_history_save: now,
             history_filter: String::new(),
             history_filter_editing: false,
+            marked_ime_text: None,
             app_started_at: now,
         };
 
@@ -1408,8 +1411,66 @@ impl VidShrinkApp {
         });
     }
 
+    fn is_editing_text(&self) -> bool {
+        (self.active_tab == AppTab::Shrink && self.shrink_size_editing)
+            || self.player_prompt.is_some()
+            || self.history_filter_editing
+    }
+
+    fn active_text_mut(&mut self) -> Option<(&mut String, usize)> {
+        if self.active_tab == AppTab::Shrink && self.shrink_size_editing {
+            return Some((&mut self.shrink_size_text, 12));
+        }
+        if let Some(PlayerPrompt::GoToTime(s) | PlayerPrompt::OpenUrl(s)) = &mut self.player_prompt
+        {
+            return Some((s, 512));
+        }
+        if self.history_filter_editing {
+            return Some((&mut self.history_filter, 128));
+        }
+        None
+    }
+
+    fn active_text_ref(&self) -> Option<&str> {
+        if self.active_tab == AppTab::Shrink && self.shrink_size_editing {
+            return Some(&self.shrink_size_text);
+        }
+        if let Some(PlayerPrompt::GoToTime(s) | PlayerPrompt::OpenUrl(s)) = &self.player_prompt {
+            return Some(s);
+        }
+        if self.history_filter_editing {
+            return Some(&self.history_filter);
+        }
+        None
+    }
+
+    fn insert_text_into_active(&mut self, text: &str) -> bool {
+        let is_size = self.active_tab == AppTab::Shrink && self.shrink_size_editing;
+        let Some((target, max_chars)) = self.active_text_mut() else {
+            return false;
+        };
+        let mut changed = false;
+        for ch in text.chars() {
+            if ch.is_control() {
+                continue;
+            }
+            if is_size && !(ch.is_ascii_alphanumeric() || ch == '.' || ch == ',') {
+                continue;
+            }
+            if target.chars().count() >= max_chars {
+                break;
+            }
+            target.push(ch);
+            changed = true;
+        }
+        changed
+    }
+
     fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = ev.keystroke.key.as_str();
+        let ctrl = ev.keystroke.modifiers.control;
+        let alt = ev.keystroke.modifiers.alt;
+
         if self.active_tab == AppTab::Shrink && self.shrink_size_editing {
             match key {
                 "enter" => {
@@ -1421,37 +1482,30 @@ impl VidShrinkApp {
                         self.status_line = "Geçersiz boyut (örn: 25, 25MB, 1.5GB).".to_string();
                     }
                     self.shrink_size_editing = false;
+                    self.marked_ime_text = None;
                 }
                 "escape" => {
                     self.shrink_size_editing = false;
+                    self.marked_ime_text = None;
                 }
                 "backspace" => {
                     self.shrink_size_text.pop();
                 }
-                _ => {
-                    if let Some(ch) = ev.keystroke.key_char.as_deref()
-                        && ch.len() == 1
-                        && ch
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b',')
-                        && self.shrink_size_text.len() < 12
-                    {
-                        self.shrink_size_text.push_str(ch);
-                    }
-                }
+                _ => {}
             }
             cx.notify();
             return;
         }
 
-        let ctrl = ev.keystroke.modifiers.control;
-        let alt = ev.keystroke.modifiers.alt;
-
         if self.player_prompt.is_some() {
             match key {
-                "enter" => self.submit_player_prompt(cx),
+                "enter" => {
+                    self.marked_ime_text = None;
+                    self.submit_player_prompt(cx);
+                }
                 "escape" => {
                     self.player_prompt = None;
+                    self.marked_ime_text = None;
                     cx.notify();
                 }
                 "backspace" => {
@@ -1465,24 +1519,12 @@ impl VidShrinkApp {
                 "v" if ctrl => {
                     if let Some(clip) = cx.read_from_clipboard()
                         && let Some(text) = clip.text()
-                        && let Some(PlayerPrompt::GoToTime(s) | PlayerPrompt::OpenUrl(s)) =
-                            &mut self.player_prompt
                     {
-                        s.push_str(text.trim());
+                        self.insert_text_into_active(text.trim());
                     }
                     cx.notify();
                 }
-                _ => {
-                    if let Some(ch) = ev.keystroke.key_char.as_deref()
-                        && !ch.chars().any(char::is_control)
-                        && let Some(PlayerPrompt::GoToTime(s) | PlayerPrompt::OpenUrl(s)) =
-                            &mut self.player_prompt
-                        && s.len() < 512
-                    {
-                        s.push_str(ch);
-                        cx.notify();
-                    }
-                }
+                _ => {}
             }
             return;
         }
@@ -1491,18 +1533,19 @@ impl VidShrinkApp {
             match key {
                 "enter" | "escape" => {
                     self.history_filter_editing = false;
+                    self.marked_ime_text = None;
                 }
                 "backspace" => {
                     self.history_filter.pop();
                 }
-                _ => {
-                    if let Some(ch) = ev.keystroke.key_char.as_deref()
-                        && !ch.chars().any(char::is_control)
-                        && self.history_filter.len() < 128
+                "v" if ctrl => {
+                    if let Some(clip) = cx.read_from_clipboard()
+                        && let Some(text) = clip.text()
                     {
-                        self.history_filter.push_str(ch);
+                        self.insert_text_into_active(text.trim());
                     }
                 }
+                _ => {}
             }
             cx.notify();
             return;
@@ -5959,7 +6002,134 @@ impl Render for VidShrinkApp {
             );
         }
 
+        if self.is_editing_text() {
+            let view = cx.entity();
+            let focus_handle = self.focus_handle.clone();
+            root = root.child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, cx| {
+                        window.handle_input(
+                            &focus_handle,
+                            ElementInputHandler::new(bounds, view),
+                            cx,
+                        );
+                    },
+                )
+                .absolute()
+                .size_full(),
+            );
+        }
+
         root
+    }
+}
+
+impl EntityInputHandler for VidShrinkApp {
+    fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
+        self.is_editing_text()
+    }
+
+    fn text_for_range(
+        &mut self,
+        range_utf16: std::ops::Range<usize>,
+        _adjusted_range: &mut Option<std::ops::Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let text = self.active_text_ref()?;
+        let utf16: Vec<u16> = text.encode_utf16().collect();
+        let start = range_utf16.start.min(utf16.len());
+        let end = range_utf16.end.min(utf16.len());
+        if start <= end {
+            String::from_utf16(&utf16[start..end]).ok()
+        } else {
+            None
+        }
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let len = self.active_text_ref()?.encode_utf16().count();
+        Some(UTF16Selection {
+            range: len..len,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<std::ops::Range<usize>> {
+        let marked = self.marked_ime_text.as_ref()?;
+        let base_len = self
+            .active_text_ref()
+            .map_or(0, |t| t.encode_utf16().count());
+        let mlen = marked.encode_utf16().count();
+        Some(base_len..(base_len + mlen))
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
+        self.marked_ime_text = None;
+    }
+
+    fn paste(&mut self, item: ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = item.text() {
+            self.replace_text_in_range(None, &text, window, cx);
+        }
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        _range: Option<std::ops::Range<usize>>,
+        text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.marked_ime_text = None;
+        if self.insert_text_into_active(text) {
+            cx.notify();
+        }
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _range: Option<std::ops::Range<usize>>,
+        new_text: &str,
+        _new_selected_range: Option<std::ops::Range<usize>>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.marked_ime_text = if new_text.is_empty() {
+            None
+        } else {
+            Some(new_text.to_string())
+        };
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: std::ops::Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        Some(element_bounds)
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: gpui::Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        self.active_text_ref().map(|t| t.encode_utf16().count())
     }
 }
 
