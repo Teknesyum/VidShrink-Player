@@ -39,6 +39,26 @@ else
     seeds = PaletteSeed.Load(seedFile);
 }
 
+var rustFile = Path.Combine("rust", "crates", "vidshrink-ui", "src", "paletler.rs");
+if (rest.Count > 0 && rest[0] == "rust")
+{
+    var wanted = RustEmit.Build(seeds);
+    if (rest.Contains("--denetle"))
+    {
+        var current = File.Exists(rustFile) ? File.ReadAllText(rustFile).ReplaceLineEndings("\n") : "";
+        if (current == wanted)
+        {
+            Console.WriteLine($"{seeds.Count} palet güncel: {rustFile}");
+            return 0;
+        }
+        Console.Error.WriteLine($"{rustFile} tohumlarla uyuşmuyor. Komut: dotnet run --project tools/VidShrink.PaletteGen -- rust");
+        return 1;
+    }
+    File.WriteAllText(rustFile, wanted, new UTF8Encoding(false));
+    Console.WriteLine($"{seeds.Count} palet yazıldı: {rustFile}");
+    return 0;
+}
+
 PaletteBuilder.WriteAll(folder, seeds);
 foreach (var seed in seeds) Console.WriteLine($"{seed.Name,-16} {seed.Renk1} {seed.Renk2} {seed.Renk3}");
 Console.WriteLine($"{seeds.Count} palet yazıldı: {folder}");

@@ -3,33 +3,6 @@
 
 #![allow(dead_code)]
 
-pub const RENK_1: u32 = 0x5AA8FF;
-pub const RENK_2: u32 = 0xC82EE0;
-pub const RENK_3: u32 = 0x9455EA;
-pub const RENK_2_TEXT: u32 = 0xF0ABFC;
-pub const RENK_3_TEXT: u32 = 0xD4B3FF;
-pub const ON_RENK_1: u32 = 0x000000;
-
-pub const SUCCESS: u32 = 0x4ADE80;
-pub const DANGER: u32 = RENK_2;
-pub const DANGER_TEXT: u32 = RENK_2_TEXT;
-pub const WARNING: u32 = 0xFBBF24;
-pub const WARNING_BORDER: u32 = 0xFBBF2480;
-
-pub const SURFACE: u32 = 0x101115;
-pub const PANEL: u32 = 0x101115F5;
-pub const GLASS: u32 = 0x14151AE6;
-pub const APP_BG: u32 = 0x0A0B0E;
-
-pub const BORDER_DEFAULT: u32 = 0x5AA8FF8C;
-pub const BORDER_STRONG: u32 = 0x5AA8FFB3;
-pub const BORDER_DECORATIVE: u32 = 0x5AA8FF33;
-
-pub const TEXT_BODY: u32 = 0xF2F3F6;
-pub const TEXT_LABEL: u32 = 0x5AA8FF;
-pub const TEXT_MUTED: u32 = 0xA3A4A7;
-pub const DISABLED: u32 = 0x7C7F88;
-
 pub const SPACE_1: f32 = 4.0;
 pub const SPACE_2: f32 = 8.0;
 pub const SPACE_3: f32 = 12.0;

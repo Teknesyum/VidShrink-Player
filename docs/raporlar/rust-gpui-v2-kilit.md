@@ -113,3 +113,57 @@ Kare yolu düzelmezse sıra değişmedi: `hwdec=auto-copy`, ardından gpui yamas
 - Kaynak dosyanın üstüne yazılmaz; boş disk denetimi yapılır. İkisi de `shrink` içinde var, kopyalamak yerine ortak yere alınması gerekirse Claude'dan istenir.
 - `core` ya da `ffmpeg`'de eksik bir şey olursa orası düzenlenmez, istenir.
 - Bitti ölçüsü: gerçek bir dosya arayüzden hedef banda iniyor, yarıda iptal artık dosya bırakmıyor.
+
+## Üçüncü tur (2026-12-28)
+
+### Hız kapısı kapandı
+
+Sayılar `ag/kucult` raporundan (`docs/olcumler/rust-gpui-video-kapisi.md`), ölçüt `1 - yüklenen / üretilen`. Claude sayaç kodunu ve kare devrini okudu, ölçümü kendisi yeniden koşmadı.
+
+| Koşu | Ulaşan / üretilen | Kayıp | Eşik |
+|---|---:|---:|---:|
+| 1080p60 | 3579 / 3580 | %0,028 | %0,1 |
+| 2160p60, 2488x1400 çizim | 3586 / 3589 | %0,084 | %1 |
+| 2160p60, tam boy çizim | 3589 / 3589 | %0 | %1 |
+| 2160p60 HDR10 | 3553 / 3554 | %0,028 | %1 |
+
+- Düzenleyici ve kaydedici yasağı kalktı.
+- Açık kalan: HDR kaynağı yaklaşık 1 Mb/s, klipler tek kaydın dönüştürülmüşü. Gerçek, yüksek bit hızlı HDR ölçülmedi.
+- Aynı karenin yeniden çizimi de yüklenen sayılıyor ve kayıp sıfırın altına inince sıfıra çekiliyor; kayıp olduğundan küçük görünebilir. Sayaç yalnız yeni kareyi saymalı.
+
+### Biten
+
+- Karmaşıklık, sahne, siyah kenar ve kalibrasyon yoklamaları Rust'ta: 3360 satır C# ile aynı, üç gerçek dosyada iki sürümün çıktısı aynı. Taşınmayan: C#'ın pencere başına VMAF-NEG ölçümü (`QualityAnchor`).
+- 37 palet `vidshrink-ui/src/paletler.rs` içinde. Karar 3'ten sapma: üreteç Teknesyum-UI'da değil `tools/VidShrink.PaletteGen` içinde, çünkü 37 paletin tohumu (`seeds.json`) VidShrink'te; Teknesyum-UI kendi temalarını taşıyor. `tema.rs` artık yalnız ölçü, süre ve yay taşır.
+- `paletler.rs` elle düzenlenmez: `dotnet run --project tools/VidShrink.PaletteGen -- rust`. CI `--denetle` ile kaymayı yakalar.
+
+### İş bölümü
+
+| | Antigravity | Claude |
+|---|---|---|
+| **Dal** | `ag/tema-olcum` | `claude/donustur` |
+| **Dosyalar** | `vidshrink-mpv`, `vidshrink-ui`, `vidshrink-app` | `vidshrink-core`, `vidshrink-ffmpeg`, `vidshrink-cli`, `tools/`, CI |
+| **1. iş** | Küçült sekmesine gerçek ölçüm | Dönüştürme çekirdeği ve cevap anahtarı |
+| **2. iş** | Tema seçici | `timeline.rs` yuvarlaması, düzenleyicinin önkoşulu |
+| **3. iş** | Sayaç düzeltmesi ve yüksek bit hızlı HDR ölçümü | Kuyruk ve ön ayar dosyaları |
+
+Dönüştür sekmesi, dönüştürme çekirdeği `rust/v2`'ye girince; düzenleyici arayüzü, `timeline.rs` düzelince başlar. O zamana dek `app.rs` içindeki zaman çizelgesine özellik eklenmez.
+
+### Küçült sekmesine ölçüm
+
+Örnek `vidshrink-cli/src/main.rs` içindeki `shrink`. `ProbeCache::preview` ve koşu yolu bugün profile `None` veriyor, plan bu yüzden komut satırınınkinden farklı çıkabiliyor.
+
+- `Meter { tools, capabilities, cancel }`: sırayla `scenes(&info)`, `profile(&info, &options, scenes, on_stage)`, sonra `calculator::build` profille.
+- `EncodeJob::scene_seconds`, `scene_seconds(&scenes)` sonucunu alır.
+- Ölçüm saniyeler sürer: arka iş parçacığında koşar, aşaması (`MeasureStage`) görünür, iptal `Cancel` ile gelir. Aynı dosya ve aynı seçenek için bir kez ölçülür.
+- Bitti ölçüsü: aynı dosya ve aynı hedefte arayüzün planı komut satırınınkiyle aynı.
+
+### Tema seçici
+
+- `palettes()` listeyi (`name`, `title`, `light`), `use_palette(name)` seçimi verir. Tanınmayan ad varsayılana düşer. Seçim Ayarlar'da durur, kalıcı kayda `name` yazılır.
+- Sistemi izle seçeneği C#'taki `PaletteCatalog.Pick` kuralıyla: açık sistemde `Buz`, koyuda `Teknesyum`, yüksek karşıtlıkta `HighContrast`.
+- Seçim yeniden başlatmadan bütün pencereyi boyar. Kodda sabit renk yazılmaz.
+
+### Dosya kodlaması
+
+`f694efcbf` ile `app.rs` ve `shell.rs` içindeki Türkçe metinler çift kodlanmıştı (861 yer), Claude onardı. Dosyalar UTF-8 kaydedilir; `cargo test -p vidshrink-cli --test kaynak` itmeden önce koşar.

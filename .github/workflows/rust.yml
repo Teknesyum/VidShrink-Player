@@ -5,10 +5,16 @@ on:
     branches: ["**"]
     paths:
       - "rust/**"
+      - "src/VidShrink.App/Themes/Palette/**"
+      - "tools/VidShrink.PaletteGen/**"
+      - "teknesyum-ui/theme.tokens.json"
       - ".github/workflows/rust.yml"
   pull_request:
     paths:
       - "rust/**"
+      - "src/VidShrink.App/Themes/Palette/**"
+      - "tools/VidShrink.PaletteGen/**"
+      - "teknesyum-ui/theme.tokens.json"
       - ".github/workflows/rust.yml"
 
 concurrency:
@@ -52,3 +58,8 @@ jobs:
         working-directory: .
       - run: cargo test --locked -p vidshrink-core -p vidshrink-ffmpeg -p vidshrink-cli
       - run: cargo test --locked -p vidshrink-cli -- --ignored
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - run: dotnet run --project tools/VidShrink.PaletteGen -- rust --denetle
+        working-directory: .

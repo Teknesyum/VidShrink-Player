@@ -1,9 +1,14 @@
 pub mod drawer;
+pub mod paletler;
 pub mod shell;
 pub mod tema;
 pub mod yay;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use gpui::{Hsla, rgba};
+
+use paletler::PALETTES;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rgb(pub u32);
@@ -28,7 +33,10 @@ impl Rgba {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct Palette {
+pub struct ThemePalette {
+    pub name: &'static str,
+    pub title: &'static str,
+    pub light: bool,
     pub renk_1: Rgb,
     pub renk_2: Rgb,
     pub renk_3: Rgb,
@@ -55,33 +63,23 @@ pub struct Palette {
     pub hover_overlay: Rgba,
 }
 
-pub fn palette() -> Palette {
-    Palette {
-        renk_1: Rgb(tema::RENK_1),
-        renk_2: Rgb(tema::RENK_2),
-        renk_3: Rgb(tema::RENK_3),
-        renk_2_text: Rgb(tema::RENK_2_TEXT),
-        renk_3_text: Rgb(tema::RENK_3_TEXT),
-        on_renk_1: Rgb(tema::ON_RENK_1),
-        success: Rgb(tema::SUCCESS),
-        danger: Rgb(tema::DANGER),
-        danger_text: Rgb(tema::DANGER_TEXT),
-        warning: Rgb(tema::WARNING),
-        warning_border: Rgba(tema::WARNING_BORDER),
-        surface: Rgb(tema::SURFACE),
-        panel: Rgba(tema::PANEL),
-        glass: Rgba(tema::GLASS),
-        app_bg: Rgb(tema::APP_BG),
-        border_default: Rgba(tema::BORDER_DEFAULT),
-        border_strong: Rgba(tema::BORDER_STRONG),
-        border_decorative: Rgba(tema::BORDER_DECORATIVE),
-        text_body: Rgb(tema::TEXT_BODY),
-        text_label: Rgb(tema::TEXT_LABEL),
-        text_muted: Rgb(tema::TEXT_MUTED),
-        disabled: Rgb(tema::DISABLED),
-        transparent: Rgba(0x0000_0000),
-        hover_overlay: Rgb(tema::TEXT_BODY).with_alpha(0x18),
-    }
+static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+
+pub fn palettes() -> &'static [ThemePalette] {
+    &PALETTES
+}
+
+pub fn palette() -> ThemePalette {
+    PALETTES[ACTIVE.load(Ordering::Relaxed)]
+}
+
+pub fn use_palette(name: &str) -> &'static ThemePalette {
+    let index = PALETTES
+        .iter()
+        .position(|p| p.name.eq_ignore_ascii_case(name))
+        .unwrap_or(0);
+    ACTIVE.store(index, Ordering::Relaxed);
+    &PALETTES[index]
 }
 
 pub fn system_reduced_motion() -> bool {
