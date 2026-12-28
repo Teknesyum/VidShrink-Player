@@ -2,10 +2,12 @@ use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf, absolute};
 use std::process::ExitCode;
 
+use vidshrink_cli::convert::{self, ConvertRequest};
 use vidshrink_cli::{
     CropMode, Request, USAGE, carried_output, exit, exit_code, parse, unique_output,
 };
 use vidshrink_core::engine::calculator;
+use vidshrink_core::engine::conversion;
 use vidshrink_core::engine::crop;
 use vidshrink_core::engine::plan::EncodeMode;
 use vidshrink_core::engine::retry::megabytes;
@@ -14,13 +16,29 @@ use vidshrink_core::sayi::bicim;
 use vidshrink_ffmpeg::attempts::{EncodeError, EncodeJob};
 use vidshrink_ffmpeg::capabilities::Capabilities;
 use vidshrink_ffmpeg::command::EncodeProgress;
+use vidshrink_ffmpeg::convert::writes_folder;
 use vidshrink_ffmpeg::measure::{MeasureStage, Meter, scene_seconds};
 use vidshrink_ffmpeg::probe_media;
 use vidshrink_ffmpeg::runner::Runner;
 use vidshrink_ffmpeg::tools::{Cancel, Tools};
 
+const SAME_OUTPUT: &str = "çıktı, kaynak dosyanın kendisi olamaz";
 const SPACE_MULTIPLIER: f64 = 3.0;
 const SPACE_BUFFER_MB: f64 = 200.0;
+
+enum Job {
+    Shrink(Request),
+    Convert(Box<ConvertRequest>),
+}
+
+fn read(args: &[String]) -> Result<Job, String> {
+    match args.first().map(String::as_str) {
+        Some("donustur" | "convert") => {
+            convert::parse(&args[1..]).map(|r| Job::Convert(Box::new(r)))
+        }
+        _ => parse(args).map(Job::Shrink),
+    }
+}
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -31,7 +49,7 @@ fn main() -> ExitCode {
         print!("{USAGE}");
         return ExitCode::from(exit::IN_BAND);
     }
-    let request = match parse(&args) {
+    let request = match read(&args) {
         Ok(request) => request,
         Err(message) => {
             eprintln!("{message}\n\n{USAGE}");
@@ -43,7 +61,11 @@ fn main() -> ExitCode {
     if let Err(error) = ctrlc::set_handler(move || on_signal.cancel()) {
         eprintln!("Ctrl+C dinlenemiyor: {error}");
     }
-    let code = shrink(&request, &cancel).unwrap_or_else(|message| {
+    let outcome = match &request {
+        Job::Shrink(request) => shrink(request, &cancel),
+        Job::Convert(request) => convert_file(request, &cancel),
+    };
+    let code = outcome.unwrap_or_else(|message| {
         if cancel.is_canceled() {
             eprintln!("iptal edildi");
             exit::CANCELED
@@ -78,8 +100,83 @@ fn output_path(
 ) -> std::io::Result<PathBuf> {
     match &request.output {
         Some(path) => Ok(carried_output(&absolute(path)?, container)),
-        None => Ok(unique_output(input, extension_of(container), Path::exists)),
+        None => Ok(unique_output(
+            input,
+            "_shrunk",
+            extension_of(container),
+            Path::exists,
+        )),
     }
+}
+
+fn same_file(input: &Path, output: &Path) -> bool {
+    let same = matches!(
+        (input.canonicalize(), output.canonicalize()),
+        (Ok(a), Ok(b)) if a == b
+    );
+    same || input == output
+}
+
+fn convert_file(request: &ConvertRequest, cancel: &Cancel) -> Result<u8, String> {
+    let tools = Tools::locate(None).map_err(|e| e.to_string())?;
+    let input = absolute(&request.input).map_err(|e| e.to_string())?;
+    let info = probe_media(&tools, &input, false, cancel).map_err(|e| e.to_string())?;
+    let mut plan = match request.plan_for(&info) {
+        Ok(plan) => plan,
+        Err(message) => {
+            eprintln!("{message}");
+            return Ok(exit::USAGE);
+        }
+    };
+    if let Some(cover) = &plan.cover_path {
+        let path = absolute(cover).map_err(|e| e.to_string())?;
+        if !path.is_file() {
+            return Err(format!("kapak resmi bulunamadı: {}", path.display()));
+        }
+        plan.cover_path = Some(path.to_string_lossy().into_owned());
+    }
+    let capabilities = Capabilities::load(&tools, cancel).map_err(|e| e.to_string())?;
+    if !conversion::container_available(&plan.container, Some(&capabilities)) {
+        return Err(format!("bu ffmpeg {} yazamıyor", plan.container));
+    }
+    let errors = conversion::validate(&info, &plan);
+    if !errors.is_empty() {
+        for error in errors {
+            eprintln!("bu seçimle dönüştürülemez: {error}");
+        }
+        return Ok(exit::USAGE);
+    }
+    let output = match &request.output {
+        Some(path) => absolute(path).map_err(|e| e.to_string())?,
+        None if writes_folder(&plan) => convert::sequence_folder(&input, Path::exists),
+        None => unique_output(&input, "_converted", &plan.container, Path::exists),
+    };
+    if same_file(&input, &output) {
+        eprintln!("{SAME_OUTPUT}");
+        return Ok(exit::USAGE);
+    }
+    let terminal = std::io::stderr().is_terminal();
+    let mut report = |progress: &EncodeProgress| {
+        if terminal {
+            show(progress);
+        }
+    };
+    let runner = Runner {
+        tools: &tools,
+        capabilities: &capabilities,
+        cancel,
+    };
+    let outcome = runner.convert(&info, &plan, &output, Some(&mut report));
+    if terminal {
+        eprint!("\r\x1b[K");
+    }
+    let bytes = outcome.map_err(|e| e.to_string())?;
+    println!(
+        "{} ({} MB)",
+        output.display(),
+        bicim(megabytes(bytes), "0.##")
+    );
+    Ok(exit::IN_BAND)
 }
 
 fn shrink(request: &Request, cancel: &Cancel) -> Result<u8, String> {
@@ -131,12 +228,8 @@ fn shrink(request: &Request, cancel: &Cancel) -> Result<u8, String> {
         .as_ref()
         .map_or(OutputContainer::Mp4, |s| s.container);
     let output = output_path(request, &input, container).map_err(|e| e.to_string())?;
-    let same = matches!(
-        (input.canonicalize(), output.canonicalize()),
-        (Ok(a), Ok(b)) if a == b
-    );
-    if same || input == output {
-        eprintln!("çıktı, kaynak dosyanın kendisi olamaz");
+    if same_file(&input, &output) {
+        eprintln!("{SAME_OUTPUT}");
         return Ok(exit::USAGE);
     }
     let needed = request.target_mb * SPACE_MULTIPLIER + SPACE_BUFFER_MB;

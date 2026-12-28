@@ -290,6 +290,19 @@ pub struct ConversionContext<'a> {
     pub null_sink: &'a str,
 }
 
+pub fn default_audio_codec(container: &str) -> Option<&'static str> {
+    Some(match container {
+        "mp3" => "libmp3lame",
+        "wav" => "pcm_s16le",
+        "flac" => "flac",
+        "opus" | "ogg" => "libopus",
+        "aiff" => "pcm_s16be",
+        "ac3" => "ac3",
+        "m4a" => "aac",
+        _ => return None,
+    })
+}
+
 fn audio_only_container(container: &str) -> bool {
     matches!(
         container,

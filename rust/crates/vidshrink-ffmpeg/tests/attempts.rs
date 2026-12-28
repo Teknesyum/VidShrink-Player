@@ -1,3 +1,5 @@
+#[path = "../../vidshrink-core/tests/ortak/notlar.rs"]
+mod notlar;
 #[path = "../../vidshrink-core/tests/ortak/mod.rs"]
 mod ortak;
 
@@ -6,7 +8,8 @@ use std::fs::{self, File};
 use std::path::Path;
 use std::time::Instant;
 
-use ortak::{Yetenek, farklari_yaz, notlar};
+use notlar::notlar;
+use ortak::{Yetenek, farklari_yaz};
 use serde_json::{Value, json};
 use vidshrink_core::MediaInfo;
 use vidshrink_core::engine::calculator;

@@ -68,7 +68,7 @@ fn eksik_ya_da_yanlis_istek_reddedilir() {
 #[test]
 fn cikti_adi_kimseyi_ezmez() {
     let name = |input: &str, taken: &[&str]| {
-        unique_output(Path::new(input), "mp4", |p| {
+        unique_output(Path::new(input), "_shrunk", "mp4", |p| {
             taken.iter().any(|t| p == Path::new(t))
         })
     };

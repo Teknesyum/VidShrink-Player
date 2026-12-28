@@ -6,8 +6,14 @@ use vidshrink_core::engine::strategy::SpeedMode;
 use vidshrink_core::engine::streams::{OutputContainer, container_of, extension_of};
 use vidshrink_ffmpeg::attempts::EncodeResult;
 
+pub mod convert;
+
 pub const USAGE: &str = "\
-Kullanım: vidshrink kucult <dosya> --hedef <MB> [seçenekler]
+Kullanım:
+  vidshrink kucult <dosya> --hedef <MB> [seçenekler]
+  vidshrink donustur <dosya> [seçenekler]
+
+kucult:
 
   --hedef, --target       hedef boyut: 25, 25MB, 1.5GB
   --kodek, --codec        auto, h264, hevc, av1, vp9 (varsayılan auto)
@@ -16,6 +22,24 @@ Kullanım: vidshrink kucult <dosya> --hedef <MB> [seçenekler]
   --olcumsuz, --no-measure  kaynağı örneklemeden karar ver
   --kirp, --crop          siyah kenarları bulup kırp
   --kirpma-kipi, --crop-mode  otomatik ya da temkinli
+
+donustur:
+  --kap, --container      mp4 mkv webm mov avi mxf gif webp avif apng png jpg
+                          mp3 m4a wav flac opus ogg aiff ac3
+  --kodek, --codec        h264 h265 vp9 av1 copy prores dnxhr ya da ffmpeg adı
+  --crf | --bit-hizi, --bitrate   kalite ya da kb/s (50-200000)
+  --cozunurluk, --resolution      kaynak, 720 ya da 1280x720
+  --kare-hizi, --fps      kaynak ya da 1-240
+  --ses-kodek, --audio-codec      aac opus mp3 pcm flac ac3 eac3 copy yok
+  --ses-bit-hizi, --audio-bitrate kb/s (8-1536)
+  --kes, --cut            10-25, 1:05-2:10, 100f-250f, 10-
+  --kapak, --cover        kapak resmi (png, jpg)
+  --etiket-baslik, --etiket-sanatci, --etiket-yil, --etiket-yorum
+  --meta-yok, --no-metadata   etiketleri taşıma
+  --bolum-ekle 1:30=Ad    bölüm ekle; --bolumsuz bölümleri atar
+  --onar, --repair        bozuk dosyayı yeniden paketle
+  --ek-arguman, --extra-args  ffmpeg'e eklenecek seçenekler
+  --cikti, --output, -o   çıktı dosyası (png ve jpg'de klasör)
 
 Çıkış kodları: 0 hedefte, 1 hata, 2 hedefin altında kaldı, 3 hedefi aştı,
 64 yanlış kullanım, 130 iptal
@@ -167,20 +191,25 @@ impl Request {
     }
 }
 
-pub fn unique_output(input: &Path, extension: &str, taken: impl Fn(&Path) -> bool) -> PathBuf {
+pub fn unique_output(
+    input: &Path,
+    suffix: &str,
+    extension: &str,
+    taken: impl Fn(&Path) -> bool,
+) -> PathBuf {
     let name = input
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let cut = name.len().saturating_sub("_shrunk".len());
+    let cut = name.len().saturating_sub(suffix.len());
     let stem = match name.get(cut..) {
-        Some(tail) if tail.eq_ignore_ascii_case("_shrunk") => &name[..cut],
+        Some(tail) if tail.eq_ignore_ascii_case(suffix) => &name[..cut],
         _ => &name,
     };
-    let mut candidate = input.with_file_name(format!("{stem}_shrunk.{extension}"));
+    let mut candidate = input.with_file_name(format!("{stem}{suffix}.{extension}"));
     let mut index = 2;
     while candidate == input || taken(&candidate) {
-        candidate = input.with_file_name(format!("{stem}_shrunk_{index}.{extension}"));
+        candidate = input.with_file_name(format!("{stem}{suffix}_{index}.{extension}"));
         index += 1;
     }
     candidate

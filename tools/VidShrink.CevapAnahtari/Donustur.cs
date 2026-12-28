@@ -172,11 +172,8 @@ internal static partial class Program
         foreach (var t in yetenekler) Yaz(new { tur = "yetenek", t.Ad, yetenek = t });
 
         var varsayilan = new ConversionPlan();
-        for (var i = 0; i < DonusturSayisi; i++)
+        void PlanYaz(string ad, MediaInfo bilgi, ConversionPlan p, Yetenek t)
         {
-            var (ad, bilgi) = Sec(r, kaynaklar);
-            var p = Uydur(r, bilgi);
-            var t = Sec(r, yetenekler);
             var cikti = ConversionChapters.Carries(p.Container) ? "C:/cikti/son." + p.Container : "son." + p.Container;
             var iki = ConversionArguments.UsesTwoPass(bilgi, p);
             var hatalar = ConversionArguments.Validate(bilgi, p);
@@ -191,6 +188,14 @@ internal static partial class Program
                 sesten = ConversionArguments.MakesVideoFromAudio(bilgi, p), sigar = ConversionArguments.ContainerFitsSource(p.Container, bilgi, p.AudioVisual),
                 sesSaniye = ConversionArguments.AudioVideoSeconds(bilgi, p), acilir = ConversionArguments.ContainerAvailable(p.Container, t)
             });
+        }
+
+        for (var i = 0; i < DonusturSayisi; i++)
+        {
+            var (ad, bilgi) = Sec(r, kaynaklar);
+            var p = Uydur(r, bilgi);
+            var t = Sec(r, yetenekler);
+            PlanYaz(ad, bilgi, p, t);
         }
 
         var parcalar = new[] { "-vf", "-b:v", "2M", "\"a b\"", "'c \"d'", "\"e\\\"f\"", "-3", "-.5", "-1e3", "-inf", "-nan", "-Infinity", "--y", "---i", "-", "-f", "-x264-params", "\"acik", "\t", "x'y z'w", "\"\"", "\\", "-0x5", "-1,5", "- 5" };
@@ -214,6 +219,21 @@ internal static partial class Program
             Yaz(new { tur = "secenek", kodek = k, hazir = ConversionArguments.PresetOptions(k), ayar = ConversionArguments.TuneOptions(k), profil = ConversionArguments.ProfileOptions(k), duzey = ConversionArguments.LevelOptions(k), iki = ConversionArguments.TwoPassAvailable(k) });
         foreach (var a in IntermediateCodecs.All)
             Yaz(new { tur = "ara", a.Encoder, a.Profile, a.PixelFormat, a.Id });
+        foreach (var ad in new[] { "tek-altyazi", "vp9-webm", "bolumlu" })
+            foreach (var kap in new[] { "mp4", "mkv", "mov", "webm" })
+                foreach (var kodek in new[] { kap == "webm" ? "libvpx-vp9" : "libx264", "copy" })
+                    PlanYaz(ad, kaynaklar.First(k => k.Ad == ad).Bilgi, varsayilan with { Container = kap, VideoCodec = kodek, AudioCodec = kap == "webm" ? "libopus" : "aac", CoverPath = "C:/kapak.png" }, yetenekler[0]);
+        foreach (var metin in new[] { "-i a", "-y", "-n", "-f mp4", "-progress x", "-an -", "-an --", "-I a", "-progres x" })
+        {
+            var c = CustomArguments.Parse(metin);
+            Yaz(new { tur = "metin", metin, c.Arguments, c.Problem, c.Offender });
+        }
+        foreach (var mb in new[] { -1.0, 0.0, 0.0004, 0.5, 1.0, 1.0000019 })
+        {
+            var gif = kaynaklar.First(k => k.Ad == "gif").Bilgi;
+            var basamaklar = GifPalette.Ladder(gif, varsayilan with { Container = "gif" });
+            Yaz(new { tur = "gif", kaynak = "gif", plan = Farki(varsayilan with { Container = "gif" }, varsayilan), basamaklar = basamaklar.Select(b => new[] { b.Fps, b.Width, b.Height, b.Colors }), su = 0, olculen = 9L, hedef = 5L, sonraki = GifPalette.NextStep(basamaklar, 0, 9, 5), mb, tavan = GifPalette.TargetFor(gif, "gif", mb) });
+        }
         return n;
     }
 }

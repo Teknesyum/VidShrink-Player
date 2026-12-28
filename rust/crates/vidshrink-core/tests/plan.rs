@@ -1,8 +1,11 @@
+#[path = "ortak/notlar.rs"]
+mod notlar;
 mod ortak;
 
 use std::collections::{BTreeMap, HashMap};
 
-use ortak::{Yetenek, farklari_yaz, notlar};
+use notlar::notlar;
+use ortak::{Yetenek, farklari_yaz};
 use serde_json::{Value, json};
 use vidshrink_core::engine::arguments::{self, BuildContext, Pass};
 use vidshrink_core::engine::calculator;

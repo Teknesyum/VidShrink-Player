@@ -10,6 +10,7 @@ use vidshrink_core::engine::arguments::{PlanError, needs_two_passes};
 use vidshrink_core::engine::calculator::{
     BUDGET_FILL_AIM, correct, measured_encoder_efficiency, raw_encoder_yield, retry_aim_mb,
 };
+use vidshrink_core::engine::conversion::ConversionError;
 use vidshrink_core::engine::options::{FillBand, FillPolicy};
 use vidshrink_core::engine::plan::{EncodeMode, EncodePlan};
 use vidshrink_core::engine::retry::{
@@ -32,6 +33,8 @@ pub enum EncodeError {
     Ffmpeg { code: i32, tail: String },
     #[error(transparent)]
     Plan(#[from] PlanError),
+    #[error(transparent)]
+    Conversion(#[from] ConversionError),
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error("{0}")]
@@ -171,6 +174,10 @@ pub type AskBeforeRetry<'a> = &'a mut dyn FnMut(&RetryPrompt) -> OvershootChoice
 pub struct TempFile(PathBuf);
 
 impl TempFile {
+    pub(crate) fn at(path: PathBuf) -> Self {
+        Self(path)
+    }
+
     pub fn beside(output: &Path) -> Self {
         let mut name = format!("vidshrink_partial_{}", unique_id());
         if let Some(extension) = output.extension() {

@@ -10,7 +10,7 @@ use vidshrink_core::engine::gif::{self, GifStep};
 use vidshrink_core::engine::{chapters, intermediate};
 use vidshrink_core::media::MediaInfo;
 
-const SATIR: usize = 7872;
+const SATIR: usize = 7911;
 
 fn plan_satiri(
     v: &Value,
@@ -172,5 +172,5 @@ fn donusturme_csharp_ile_ayni() {
         .collect();
     assert!(bozuk == 0, "{bozuk}/{toplam}\n{}", ozet.join("\n"));
     assert_eq!(toplam, SATIR);
-    assert_eq!(sayim["plan"], 7000);
+    assert_eq!(sayim["plan"], 7024);
 }
