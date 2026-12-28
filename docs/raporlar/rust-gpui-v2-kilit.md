@@ -167,3 +167,39 @@ Dönüştür sekmesi, dönüştürme çekirdeği `rust/v2`'ye girince; düzenley
 ### Dosya kodlaması
 
 `f694efcbf` ile `app.rs` ve `shell.rs` içindeki Türkçe metinler çift kodlanmıştı (861 yer), Claude onardı. Dosyalar UTF-8 kaydedilir; `cargo test -p vidshrink-cli --test kaynak` itmeden önce koşar.
+
+## Dördüncü tur: üç kişilik ekip (2026-12-28)
+
+Lider Claude: işi böler, dalları denetler, `rust/v2`'ye yalnız o birleştirir. Antigravity arayüzü ve oynatıcıyı, Codex kaydedici çekirdeğini taşır.
+
+### İş bölümü
+
+| | Claude | Antigravity | Codex |
+|---|---|---|---|
+| **Dal** | `claude/<iş>` | `ag/<iş>` | `codex/<iş>` |
+| **Dosyalar** | `vidshrink-core`, `vidshrink-ffmpeg`, `vidshrink-cli`, `tools/`, CI, bu belge | `vidshrink-mpv`, `vidshrink-ui`, `vidshrink-app`, `docs/olcumler/rust-gpui-*` | yeni `vidshrink-recorder`, `tools/VidShrink.CevapAnahtari/Kaydedici*.cs`, `docs/olcumler/rust-kaydedici-*` |
+| **1. iş** | `ag/tema-olcum` denetimi ve birleştirmesi | `app.rs`'i sekme dosyalarına böl, davranış değişmez | Kayıt komutları ve ses yakalama argümanları, C# cevap anahtarıyla |
+| **2. iş** | Kuyruk ve ön ayar dosyaları (Aşama 4) | Dönüştür sekmesi | Aygıt listesi ve kayıt oturumu: başlat, duraklat, bitir, iptal |
+| **3. iş** | Düzenleyici çekirdeği (Aşama 5) | Düzenleyici sekmesi, hazır olan zaman çizelgesiyle | Anında tekrar ve kayıt bölümleri |
+| **Sonra** | Aşama 7'nin bölünmesi | Kaydedici sekmesi, Codex'in sandığı girince | Kurulum ve güncelleme çekirdeği (Aşama 7) |
+
+### Ortak kurallar
+
+- Herkes kendi worktree'sinde ve kendi dalında çalışır, başkasının dosyasını düzenlemez. Eksik bir şey olursa istenir, isteği kullanıcı taşır.
+- Codex'in iki istisnası var: `rust/Cargo.toml`'a sandık satırı ve `CevapAnahtari/Program.cs`'e tür satırı. İkisi ayrı küçük commit olur. `Cargo.lock` çakışırsa Claude birleştirirken yeniden üretir.
+- `vidshrink-recorder`, `core` ve `ffmpeg`'e bağlanabilir; tersi yasak. Komut üreten kısım dosya, süreç ve saat okumaz.
+- Teslim: `rust/AGENTS.md`'deki üç denetim yeşil, dal itilmiş, Rust CI yeşil. Rapor ne yapıldığını, neyin denenmediğini ve son commit'i yazar.
+- Kimse kendi işini onaylamaz: Antigravity ve Codex'in dallarını Claude, Claude'un çekirdek dallarını sırası gelince Codex okur.
+- Bu makinede stres testi, sürücü sıfırlaması ve tam C# süiti koşulmaz.
+
+### `app.rs` neden önce bölünüyor
+
+`ag/tema-olcum`'da 6458 satır ve bütün sekmeler aynı dosyada. Üç sekme daha gelecek. Oynatıcı, Küçült, Düzenleyici ve Ayarlar ayrı dosyaya çıkar; `app.rs` pencere, sekme seçimi ve ortak durumla kalır. Bu commit yalnız taşımadır, davranış değişikliği içermez.
+
+### `ag/tema-olcum` ön denetimi
+
+Dal henüz birleşmedi. Kodda bakılanlar:
+
+- Komut satırı eşliği testi gerçek ölçüm yapıyor ve planın tamamını karşılaştırıyor. Eşlik 6 saniyelik üretilmiş tek klipte sınandı.
+- Sayaç yalnız yeni kareyi sayıyor, sıfıra çekme kalktı.
+- Raporun özetindeki "60 sn" yanlış: klip 35 saniye sürüyor, ölçülen 2101 kare. Kayıp %0,0952, eşik %0,1; bir kare daha kaybolsa kapı geçilmezdi. Hüküm için 60 saniyeyi dolduran bir klip gerekir.
