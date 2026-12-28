@@ -114,7 +114,7 @@ internal static partial class Program
         {
             ("plan", Planlar), ("sayi", Sayilar), ("genis", Genis), ("kosu", Kosular),
             ("yoklama", Yoklamalar), ("kirpma", Kirpmalar), ("hdr10arti", Hdr10Artilar),
-            ("pencere", Pencere), ("sahne", Sahne), ("siyahkenar", SiyahKenar), ("kalibrasyon", Kalibrasyon), ("donustur", Donustur)
+            ("pencere", Pencere), ("sahne", Sahne), ("siyahkenar", SiyahKenar), ("kalibrasyon", Kalibrasyon), ("donustur", Donustur), ("cizelge", Cizelge)
         };
         foreach (var (ad, uret) in kumeler)
             if (args.Length == 1 || args[1].Split(',').Contains(ad))

@@ -43,7 +43,7 @@ Bu belge ile `rust-gpui-v2-faz2-kararlari.md` çelişirse bu belge geçerlidir.
 
 ## Ek eksikler
 
-1. **Zaman çizelgesi C#'tan ayrılıyor.** `core/timeline.rs` hızı `f64` ile hesaplayıp yuvarlıyor. C# hızı yüzdelik tam sayıya çevirir, kaynağı aşağı, çizelge süresini yukarı yuvarlar (`EditClip.cs`: `TimelineLength`, `ToSource`). Kesimler bir tick kayabilir. Düzenleme aşamasında cevap anahtarıyla yeniden yazılır; o zamana kadar üstüne özellik eklenmez.
+1. **Zaman çizelgesi C# ile eşitlendi** (`claude/cizelge`). Saniye 240.000 tick'e bölünür, hız yüzdelik tam sayıdır (`ClipSpeed`), kaynak aşağı, çizelge süresi yukarı yuvarlanır. 2500 satırlık `cizelge.jsonl` bölme, kırpma, hız, taşıma, silme ve geri almayı karşılaştırır. Kırpma `trim_edge`, kaynak ekleme `add_source` ile yapılır; `clips_mut`, `push_clip`, `trim_head` ve `trim_tail` kalktı. Efektler, geçişler, gruplar, metin ve ses izleri henüz taşınmadı.
 2. **`serde_json` ondalığı varsayılan olarak tam okumuyor.** `float_roundtrip` açıldı, kapatılmaz. Kapalıyken 9416 sayı karşılaştırmasının 19'u yanlış düşüyordu.
 3. **gpui `=0.3.0`** olarak sabitlendi, `Cargo.lock` ve `rust-toolchain.toml` (1.101.0) git'te.
 4. **Ham `.round()` yasak:** `core`'da clippy hata verir, `core::sayi` kullanılır.

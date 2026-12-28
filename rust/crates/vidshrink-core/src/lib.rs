@@ -6,4 +6,6 @@ pub mod timeline;
 
 pub use media::MediaInfo;
 pub use playback_focus::{FocusClaim, PlaybackFocus, SurfaceId};
-pub use timeline::{ClipEffects, EditClip, EditMarker, EditTime, EditTimeline, TimelineError};
+pub use timeline::{
+    ClipEffects, ClipSpeed, EditClip, EditMarker, EditTime, EditTimeline, TimelineError,
+};
