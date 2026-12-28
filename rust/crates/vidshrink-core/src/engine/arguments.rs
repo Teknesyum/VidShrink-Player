@@ -247,7 +247,7 @@ fn seconds(value: f64) -> String {
     bicim(value, "0.###")
 }
 
-fn flag(name: &str, value: impl Into<String>) -> [String; 2] {
+pub(crate) fn flag(name: &str, value: impl Into<String>) -> [String; 2] {
     [name.to_owned(), value.into()]
 }
 

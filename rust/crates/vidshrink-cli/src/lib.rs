@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use vidshrink_core::engine::options::PlanOptions;
 use vidshrink_core::engine::plan::CodecPreference;
+use vidshrink_core::engine::strategy::SpeedMode;
 use vidshrink_core::engine::streams::{OutputContainer, container_of, extension_of};
 use vidshrink_ffmpeg::attempts::EncodeResult;
 
@@ -11,6 +12,10 @@ Kullanım: vidshrink kucult <dosya> --hedef <MB> [seçenekler]
   --hedef, --target       hedef boyut: 25, 25MB, 1.5GB
   --kodek, --codec        auto, h264, hevc, av1, vp9 (varsayılan auto)
   --cikti, --output, -o   çıktı dosyası: .mp4 .mkv .webm .mov
+  --hizli, --fast         ölçümü ve kodlamayı hızlı ayarla yap
+  --olcumsuz, --no-measure  kaynağı örneklemeden karar ver
+  --kirp, --crop          siyah kenarları bulup kırp
+  --kirpma-kipi, --crop-mode  otomatik ya da temkinli
 
 Çıkış kodları: 0 hedefte, 1 hata, 2 hedefin altında kaldı, 3 hedefi aştı,
 64 yanlış kullanım, 130 iptal
@@ -37,12 +42,21 @@ pub enum Codec {
     Vp9,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CropMode {
+    Auto,
+    Conservative,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Request {
     pub input: PathBuf,
     pub target_mb: f64,
     pub codec: Codec,
     pub output: Option<PathBuf>,
+    pub speed: SpeedMode,
+    pub measure: bool,
+    pub crop: Option<CropMode>,
 }
 
 pub fn parse_size(text: &str) -> Option<f64> {
@@ -77,6 +91,7 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
     }
     let (mut input, mut target, mut output) = (None, None, None);
     let mut codec = Codec::Auto;
+    let (mut speed, mut measure, mut crop) = (SpeedMode::default(), true, None);
     while let Some(arg) = args.next() {
         let mut value = || {
             args.next()
@@ -90,6 +105,17 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
             "--kodek" | "--codec" => {
                 let v = value()?;
                 codec = parse_codec(v).ok_or_else(|| format!("bilinmeyen kodek: {v}"))?;
+            }
+            "--hizli" | "--fast" => speed = SpeedMode::Fast,
+            "--olcumsuz" | "--no-measure" => measure = false,
+            "--kirp" | "--crop" => crop = crop.or(Some(CropMode::Auto)),
+            "--kirpma-kipi" | "--crop-mode" => {
+                let v = value()?;
+                crop = Some(match v.to_ascii_lowercase().as_str() {
+                    "otomatik" | "auto" => CropMode::Auto,
+                    "temkinli" | "conservative" => CropMode::Conservative,
+                    _ => return Err(format!("bilinmeyen kırpma kipi: {v}")),
+                });
             }
             "--cikti" | "--output" | "-o" => {
                 let path = PathBuf::from(value()?);
@@ -111,6 +137,9 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
         target_mb: target.ok_or("--hedef verilmedi")?,
         codec,
         output,
+        speed,
+        measure,
+        crop,
     })
 }
 
@@ -118,6 +147,7 @@ impl Request {
     pub fn plan_options(&self) -> PlanOptions {
         PlanOptions {
             target_mb: self.target_mb,
+            speed_mode: self.speed,
             codec: match self.codec {
                 Codec::H264 => CodecPreference::Compatible,
                 Codec::Av1 => CodecPreference::MaxCompression,

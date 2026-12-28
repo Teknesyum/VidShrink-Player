@@ -557,6 +557,7 @@ pub fn run_shrink(
         cancel,
     };
     let job = EncodeJob {
+        scene_seconds: None,
         info: &info,
         output: &output,
         target_mb,

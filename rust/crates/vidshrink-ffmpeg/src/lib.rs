@@ -2,6 +2,7 @@ pub mod attempts;
 pub mod capabilities;
 pub mod command;
 pub mod ffprobe;
+pub mod measure;
 pub mod probes;
 pub mod runner;
 pub mod tools;

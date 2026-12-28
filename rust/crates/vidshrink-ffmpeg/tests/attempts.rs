@@ -80,6 +80,7 @@ fn kos(v: &Value, info: &MediaInfo, plan: EncodePlan, klasor: &Path) -> Value {
         gelen: Vec::new(),
     };
     let job = EncodeJob {
+        scene_seconds: None,
         info,
         output: &cikti,
         target_mb: v["hedef"].as_f64().unwrap(),

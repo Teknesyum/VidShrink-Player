@@ -213,6 +213,7 @@ struct Encoded {
 }
 
 pub struct EncodeJob<'a> {
+    pub scene_seconds: Option<&'a [f64]>,
     pub info: &'a MediaInfo,
     pub output: &'a Path,
     pub target_mb: f64,

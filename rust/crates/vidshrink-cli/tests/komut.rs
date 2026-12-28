@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use vidshrink_cli::{Codec, carried_output, parse, parse_size, unique_output};
+use vidshrink_cli::{Codec, CropMode, carried_output, parse, parse_size, unique_output};
+use vidshrink_core::engine::strategy::SpeedMode;
 use vidshrink_core::engine::streams::OutputContainer;
 
 fn words(line: &str) -> Vec<String> {
@@ -30,6 +31,21 @@ fn istek_iki_dilde_okunur() {
     let options = request.plan_options();
     assert_eq!(options.locked_codec.as_deref(), Some("libx265"));
     assert_eq!(options.delivered_container, Some(OutputContainer::Mkv));
+}
+
+#[test]
+fn olcum_ve_kirpma_secenekleri() {
+    let yalin = parse(&words("kucult a.mp4 --hedef 10")).unwrap();
+    assert!(yalin.measure);
+    assert_eq!((yalin.speed, yalin.crop), (SpeedMode::Quality, None));
+    let request = parse(&words(
+        "kucult a.mp4 --hedef 10 --hizli --olcumsuz --kirpma-kipi temkinli --kirp",
+    ))
+    .unwrap();
+    assert!(!request.measure);
+    assert_eq!(request.crop, Some(CropMode::Conservative));
+    assert_eq!(request.plan_options().speed_mode, SpeedMode::Fast);
+    assert!(parse(&words("kucult a.mp4 --hedef 10 --kirpma-kipi elle")).is_err());
 }
 
 #[test]

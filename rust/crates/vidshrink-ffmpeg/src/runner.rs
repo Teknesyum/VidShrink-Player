@@ -115,7 +115,7 @@ impl EncodeBackend for Ffmpeg<'_, '_> {
             pass,
             BuildContext {
                 availability: Some(self.runner.capabilities),
-                scene_seconds: None,
+                scene_seconds: self.job.scene_seconds,
                 null_sink: NULL_SINK,
             },
         )?;

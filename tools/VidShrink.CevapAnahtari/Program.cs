@@ -107,12 +107,14 @@ internal static partial class Program
     {
         CultureInfo.DefaultThreadCurrentCulture = CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
         if (SahteYoklayici(args, out var kod)) return kod;
+        if (args.Length == 3 && args[0] == "olc") return OlcAsync(args[1], double.Parse(args[2])).GetAwaiter().GetResult();
         if (args.Length is not (1 or 2)) { Console.Error.WriteLine("kullanim: CevapAnahtari <klasor> [kume]"); return 64; }
         Directory.CreateDirectory(args[0]);
         var kumeler = new (string Ad, Func<string, int> Uret)[]
         {
             ("plan", Planlar), ("sayi", Sayilar), ("genis", Genis), ("kosu", Kosular),
-            ("yoklama", Yoklamalar), ("kirpma", Kirpmalar), ("hdr10arti", Hdr10Artilar)
+            ("yoklama", Yoklamalar), ("kirpma", Kirpmalar), ("hdr10arti", Hdr10Artilar),
+            ("pencere", Pencere), ("sahne", Sahne), ("siyahkenar", SiyahKenar), ("kalibrasyon", Kalibrasyon)
         };
         foreach (var (ad, uret) in kumeler)
             if (args.Length == 1 || args[1].Split(',').Contains(ad))

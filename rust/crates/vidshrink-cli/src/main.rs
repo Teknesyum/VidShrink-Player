@@ -2,8 +2,11 @@ use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf, absolute};
 use std::process::ExitCode;
 
-use vidshrink_cli::{Request, USAGE, carried_output, exit, exit_code, parse, unique_output};
+use vidshrink_cli::{
+    CropMode, Request, USAGE, carried_output, exit, exit_code, parse, unique_output,
+};
 use vidshrink_core::engine::calculator;
+use vidshrink_core::engine::crop;
 use vidshrink_core::engine::plan::EncodeMode;
 use vidshrink_core::engine::retry::megabytes;
 use vidshrink_core::engine::streams::{OutputContainer, extension_of};
@@ -11,6 +14,7 @@ use vidshrink_core::sayi::bicim;
 use vidshrink_ffmpeg::attempts::{EncodeError, EncodeJob};
 use vidshrink_ffmpeg::capabilities::Capabilities;
 use vidshrink_ffmpeg::command::EncodeProgress;
+use vidshrink_ffmpeg::measure::{MeasureStage, Meter, scene_seconds};
 use vidshrink_ffmpeg::probe_media;
 use vidshrink_ffmpeg::runner::Runner;
 use vidshrink_ffmpeg::tools::{Cancel, Tools};
@@ -83,9 +87,44 @@ fn shrink(request: &Request, cancel: &Cancel) -> Result<u8, String> {
     let input = absolute(&request.input).map_err(|e| e.to_string())?;
     let info = probe_media(&tools, &input, false, cancel).map_err(|e| e.to_string())?;
     let capabilities = Capabilities::load(&tools, cancel).map_err(|e| e.to_string())?;
-    let options = request.plan_options();
-    let decided =
-        calculator::build(&info, &options, None, Some(&capabilities)).map_err(|e| e.to_string())?;
+    let mut options = request.plan_options();
+    let meter = Meter {
+        tools: &tools,
+        capabilities: &capabilities,
+        cancel,
+    };
+    if let Some(mode) = request.crop {
+        let samples = meter.crop_samples(&info).map_err(|e| e.to_string())?;
+        let decide = match mode {
+            CropMode::Auto => crop::decide,
+            CropMode::Conservative => crop::decide_conservative,
+        };
+        options.filters.crop = decide(&samples, info.width, info.height);
+        match options.filters.crop {
+            Some(rect) => println!("siyah kenar kırpılıyor: {rect}"),
+            None => println!("kırpılacak siyah kenar bulunamadı"),
+        }
+    }
+    let (profile, scene_seconds) = if request.measure {
+        eprintln!("sahneler taranıyor");
+        let scenes = meter.scenes(&info).map_err(|e| e.to_string())?;
+        let profile = meter
+            .profile(&info, &options, scenes.as_deref(), |stage| {
+                eprintln!(
+                    "{}",
+                    match stage {
+                        MeasureStage::Probing => "zorluk ölçülüyor",
+                        MeasureStage::Calibrating => "kalite ayarlanıyor",
+                    }
+                );
+            })
+            .map_err(|e| e.to_string())?;
+        (Some(profile), scenes.as_deref().map(scene_seconds))
+    } else {
+        (None, None)
+    };
+    let decided = calculator::build(&info, &options, profile.as_ref(), Some(&capabilities))
+        .map_err(|e| e.to_string())?;
     let container = decided
         .plan
         .streams
@@ -130,6 +169,7 @@ fn shrink(request: &Request, cancel: &Cancel) -> Result<u8, String> {
         cancel,
     };
     let job = EncodeJob {
+        scene_seconds: scene_seconds.as_deref(),
         info: &info,
         output: &output,
         target_mb: request.target_mb,

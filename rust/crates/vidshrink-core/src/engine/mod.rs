@@ -1,7 +1,9 @@
 pub mod arguments;
 pub mod calculator;
+pub mod calibration;
 pub mod codec;
 pub mod complexity;
+pub mod crop;
 pub mod filters;
 pub mod hdr;
 pub mod hdr10plus;
@@ -10,6 +12,8 @@ pub mod options;
 pub mod picking;
 pub mod plan;
 pub mod retry;
+pub mod sampling;
+pub mod scenes;
 pub mod strategy;
 pub mod streams;
 pub mod trim;
