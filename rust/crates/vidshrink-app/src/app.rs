@@ -127,10 +127,10 @@ impl PlayerDrawerTab {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Picture => "GÃ¶rÃ¼ntÃ¼",
+            Self::Picture => "Görüntü",
             Self::Sound => "Ses",
-            Self::SubtitlesChapters => "AltyazÄ±",
-            Self::QueueHistory => "Liste/GeÃ§miÅŸ",
+            Self::SubtitlesChapters => "Altyazı",
+            Self::QueueHistory => "Liste/Geçmiş",
         }
     }
 }
@@ -159,7 +159,7 @@ impl InspectorTab {
             Self::Color => "Renk/LUT",
             Self::Audio => "Ses",
             Self::Text => "Metin",
-            Self::Export => "DÄ±ÅŸa Aktar",
+            Self::Export => "Dışa Aktar",
         }
     }
 }
@@ -338,14 +338,14 @@ impl VidShrinkApp {
             timeline,
             selected_clip: 0,
             playhead: EditTime::from_seconds(0.0),
-            mpv_status: "BaÅŸlatÄ±lÄ±yor...".to_string(),
+            mpv_status: "Başlatılıyor...".to_string(),
             mpv_initializing: true,
             mpv_engine: None,
             surface: PlayerSurfaceState::default(),
             current_media_path: None,
             current_media_name: None,
             pending_open,
-            status_line: "Oynatma motoru hazÄ±rlanÄ±yor...".to_string(),
+            status_line: "Oynatma motoru hazırlanıyor...".to_string(),
             bench,
             shrink_queue: Vec::new(),
             shrink_options,
@@ -430,8 +430,8 @@ impl VidShrinkApp {
                         app.ffprobe_status = t.ffprobe.display().to_string();
                     }
                     Err(err) => {
-                        app.ffmpeg_status = format!("BulunamadÄ± ({err})");
-                        app.ffprobe_status = format!("BulunamadÄ± ({err})");
+                        app.ffmpeg_status = format!("Bulunamadı ({err})");
+                        app.ffprobe_status = format!("Bulunamadı ({err})");
                     }
                 }
                 match result {
@@ -441,9 +441,9 @@ impl VidShrinkApp {
                             .file_name()
                             .and_then(|s| s.to_str())
                             .unwrap_or("libmpv");
-                        app.mpv_status = format!("HazÄ±r ({lib_name})");
+                        app.mpv_status = format!("Hazır ({lib_name})");
                         if let Err(err) = engine.set_volume(app.volume) {
-                            app.status_line = format!("Ses ayarÄ± uygulanamadÄ±: {err}");
+                            app.status_line = format!("Ses ayarı uygulanamadı: {err}");
                         }
                         if app.muted {
                             let _ = engine.set_muted(true);
@@ -470,15 +470,14 @@ impl VidShrinkApp {
                             engine.set_force_native_size(true);
                         }
                         app.mpv_engine = Some(engine);
-                        app.status_line =
-                            "Bir video aÃ§Ä±n veya pencereye sÃ¼rÃ¼kleyin.".to_string();
+                        app.status_line = "Bir video açın veya pencereye sürükleyin.".to_string();
                         if let Some(path) = app.pending_open.take() {
                             app.open_media_path(path, app.bench.is_some(), cx);
                         }
                     }
                     Err(err) => {
-                        app.mpv_status = format!("BaÅŸlatÄ±lamadÄ±: {err}");
-                        app.status_line = format!("libmpv hatasÄ±: {err}");
+                        app.mpv_status = format!("Başlatılamadı: {err}");
+                        app.status_line = format!("libmpv hatası: {err}");
                     }
                 }
                 cx.notify();
@@ -492,7 +491,7 @@ impl VidShrinkApp {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Video dosyasÄ± seÃ§in".into()),
+            prompt: Some("Video dosyası seçin".into()),
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await
@@ -567,7 +566,7 @@ impl VidShrinkApp {
             || lower.starts_with("udp://")
         {
             let Some(engine) = self.mpv_engine.clone() else {
-                self.show_osd("Motor henÃ¼z hazÄ±r deÄŸil.");
+                self.show_osd("Motor henüz hazır değil.");
                 cx.notify();
                 return;
             };
@@ -576,7 +575,7 @@ impl VidShrinkApp {
             self.active_tab = AppTab::Player;
             self.current_media_path = None;
             self.current_media_name = Some(trimmed.clone());
-            self.show_osd(format!("AkÄ±ÅŸ aÃ§Ä±lÄ±yor: {trimmed}"));
+            self.show_osd(format!("Akış açılıyor: {trimmed}"));
             cx.notify();
             let target = trimmed.clone();
             let task = cx
@@ -587,11 +586,11 @@ impl VidShrinkApp {
                 let _ = this.update(cx, |app, cx| {
                     match res {
                         Ok(()) => {
-                            app.show_osd(format!("AkÄ±ÅŸ hazÄ±r: {trimmed}"));
+                            app.show_osd(format!("Akış hazır: {trimmed}"));
                             app.start_player(cx);
                         }
                         Err(err) => {
-                            app.show_osd(format!("AkÄ±ÅŸ aÃ§Ä±lamadÄ±: {err}"));
+                            app.show_osd(format!("Akış açılamadı: {err}"));
                         }
                     }
                     cx.notify();
@@ -607,7 +606,7 @@ impl VidShrinkApp {
         let Some(engine) = self.mpv_engine.clone() else {
             self.pending_open = Some(path);
             self.status_line =
-                "Motor henÃ¼z hazÄ±r deÄŸil; aÃ§Ä±lacak dosya kuyruÄŸa alÄ±ndÄ±.".to_string();
+                "Motor henüz hazır değil; açılacak dosya kuyruğa alındı.".to_string();
             cx.notify();
             return;
         };
@@ -631,7 +630,7 @@ impl VidShrinkApp {
         self.current_media_name = Some(display_name.clone());
         self.ab_loop_a = None;
         self.ab_loop_b = None;
-        self.status_line = format!("AÃ§Ä±lÄ±yor: {display_name}");
+        self.status_line = format!("Açılıyor: {display_name}");
         cx.notify();
 
         let task = cx
@@ -642,7 +641,7 @@ impl VidShrinkApp {
             let _ = this.update(cx, |app, cx| {
                 match res {
                     Ok(()) => {
-                        app.status_line = format!("YÃ¼klendi: {display_name}");
+                        app.status_line = format!("Yüklendi: {display_name}");
                         if app.bench.is_none()
                             && app.settings.auto_resume
                             && let Some(ref eng) = app.mpv_engine
@@ -650,7 +649,7 @@ impl VidShrinkApp {
                         {
                             let _ = eng.seek(resume, SeekPrecision::Exact);
                             app.show_osd(format!(
-                                "KaldÄ±ÄŸÄ± yerden devam: {}",
+                                "Kaldığı yerden devam: {}",
                                 format_seconds(resume)
                             ));
                         }
@@ -663,7 +662,7 @@ impl VidShrinkApp {
                         }
                     }
                     Err(err) => {
-                        app.status_line = format!("AÃ§Ä±lamadÄ± ({display_name}): {err}");
+                        app.status_line = format!("Açılamadı ({display_name}): {err}");
                         if let Some(ref mut bench) = app.bench
                             && let Some(ref engine) = app.mpv_engine
                         {
@@ -682,7 +681,7 @@ impl VidShrinkApp {
     fn start_player(&mut self, cx: &mut Context<Self>) {
         if let Some(engine) = &self.mpv_engine {
             if let Err(err) = engine.play() {
-                self.status_line = format!("OynatÄ±lamadÄ±: {err}");
+                self.status_line = format!("Oynatılamadı: {err}");
                 cx.notify();
                 return;
             }
@@ -691,11 +690,11 @@ impl VidShrinkApp {
             self.pause_compare_internal();
             self.player_playing = true;
             self.status_line = match claim.paused_previous {
-                Some(prev) => format!("OynatÄ±lÄ±yor (duraklatÄ±ldÄ±: {}).", prev.label()),
-                None => "OynatÄ±lÄ±yor.".to_string(),
+                Some(prev) => format!("Oynatılıyor (duraklatıldı: {}).", prev.label()),
+                None => "Oynatılıyor.".to_string(),
             };
         } else {
-            self.status_line = "Oynatma motoru hazÄ±r deÄŸil.".to_string();
+            self.status_line = "Oynatma motoru hazır değil.".to_string();
         }
         cx.notify();
     }
@@ -706,9 +705,9 @@ impl VidShrinkApp {
         if let Some(engine) = &self.mpv_engine
             && let Err(err) = engine.pause()
         {
-            self.status_line = format!("DuraklatÄ±lamadÄ±: {err}");
+            self.status_line = format!("Duraklatılamadı: {err}");
         } else {
-            self.status_line = "DuraklatÄ±ldÄ±.".to_string();
+            self.status_line = "Duraklatıldı.".to_string();
         }
         self.record_current_history();
         self.persist_history();
@@ -732,12 +731,12 @@ impl VidShrinkApp {
         if let Some(engine) = &self.mpv_engine
             && let Err(err) = engine.set_muted(self.muted)
         {
-            self.status_line = format!("Sessiz durumu deÄŸiÅŸtirilemedi: {err}");
+            self.status_line = format!("Sessiz durumu değiştirilemedi: {err}");
         } else {
             self.show_osd(if self.muted {
-                "Ses kapatÄ±ldÄ±"
+                "Ses kapatıldı"
             } else {
-                "Ses aÃ§Ä±ldÄ±"
+                "Ses açıldı"
             });
         }
         cx.notify();
@@ -755,16 +754,16 @@ impl VidShrinkApp {
             match engine.set_hardware_decoding(next) {
                 Ok(()) => {
                     self.show_osd(format!(
-                        "DonanÄ±m Ã§Ã¶zme: {}",
+                        "Donanım çözme: {}",
                         if next == HardwareDecoding::No {
-                            "YazÄ±lÄ±m"
+                            "Yazılım"
                         } else {
                             "Otomatik Kopya"
                         }
                     ));
                 }
                 Err(err) => {
-                    self.status_line = format!("DonanÄ±m Ã§Ã¶zme deÄŸiÅŸtirilemedi: {err}");
+                    self.status_line = format!("Donanım çözme değiştirilemedi: {err}");
                 }
             }
         }
@@ -817,7 +816,7 @@ impl VidShrinkApp {
         if let Some(engine) = &self.mpv_engine
             && let Err(err) = engine.set_volume(self.volume)
         {
-            self.status_line = format!("Ses ayarÄ± baÅŸarÄ±sÄ±z: {err}");
+            self.status_line = format!("Ses ayarı başarısız: {err}");
         } else {
             self.show_osd(format!("Ses: %{:.0}", self.volume));
         }
@@ -829,9 +828,9 @@ impl VidShrinkApp {
         if let Some(engine) = &self.mpv_engine
             && let Err(err) = engine.set_aspect_override(self.cached_aspect)
         {
-            self.status_line = format!("En-boy oranÄ± deÄŸiÅŸtirilemedi: {err}");
+            self.status_line = format!("En-boy oranı değiştirilemedi: {err}");
         } else {
-            self.show_osd(format!("En-boy oranÄ±: {}", self.cached_aspect.label()));
+            self.show_osd(format!("En-boy oranı: {}", self.cached_aspect.label()));
         }
         cx.notify();
     }
@@ -842,7 +841,7 @@ impl VidShrinkApp {
         if let Some(engine) = &self.mpv_engine {
             let _ = engine.reset_video_view();
         }
-        self.show_osd("GÃ¶rÃ¼nÃ¼m sÄ±fÄ±rlandÄ± (%100)");
+        self.show_osd("Görünüm sıfırlandı (%100)");
         cx.notify();
     }
 
@@ -856,7 +855,7 @@ impl VidShrinkApp {
             .filter(|t| t.kind == PlaybackTrackKind::Subtitle)
             .collect();
         if tracks.is_empty() {
-            self.show_osd("Ä°kincil altyazÄ± iÃ§in iz bulunamadÄ±.");
+            self.show_osd("İkincil altyazı için iz bulunamadı.");
             cx.notify();
             return;
         }
@@ -868,10 +867,10 @@ impl VidShrinkApp {
         };
         match engine.set_secondary_subtitle_track(next_id) {
             Ok(()) => match next_id {
-                Some(id) => self.show_osd(format!("Ä°kincil altyazÄ± (Ã¼st): #{id}")),
-                None => self.show_osd("Ä°kincil altyazÄ± kapatÄ±ldÄ±"),
+                Some(id) => self.show_osd(format!("İkincil altyazı (üst): #{id}")),
+                None => self.show_osd("İkincil altyazı kapatıldı"),
             },
-            Err(err) => self.show_osd(format!("Ä°kincil altyazÄ± hatasÄ±: {err}")),
+            Err(err) => self.show_osd(format!("İkincil altyazı hatası: {err}")),
         }
         cx.notify();
     }
@@ -886,7 +885,7 @@ impl VidShrinkApp {
         self.show_osd(if added {
             format!("Yer imi eklendi: {}", format_seconds(pos))
         } else {
-            format!("Yer imi kaldÄ±rÄ±ldÄ±: {}", format_seconds(pos))
+            format!("Yer imi kaldırıldı: {}", format_seconds(pos))
         });
         cx.notify();
     }
@@ -901,7 +900,7 @@ impl VidShrinkApp {
             self.show_osd(format!("Yer imi: {}", format_seconds(target)));
         } else {
             self.show_osd(if backward {
-                "Ã–nceki yer imi yok"
+                "Önceki yer imi yok"
             } else {
                 "Sonraki yer imi yok"
             });
@@ -916,9 +915,9 @@ impl VidShrinkApp {
         let fav = self.history.toggle_favorite(&path);
         self.persist_history();
         self.show_osd(if fav {
-            "Favorilere eklendi â˜…"
+            "Favorilere eklendi ★"
         } else {
-            "Favorilerden Ã§Ä±karÄ±ldÄ±"
+            "Favorilerden çıkarıldı"
         });
         cx.notify();
     }
@@ -928,7 +927,7 @@ impl VidShrinkApp {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Oynatma listesi aÃ§ (.m3u, .m3u8, .pls)".into()),
+            prompt: Some("Oynatma listesi aç (.m3u, .m3u8, .pls)".into()),
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await
@@ -953,7 +952,7 @@ impl VidShrinkApp {
 
     fn save_playlist_dialog(&mut self, cx: &mut Context<Self>) {
         if self.queue_store.items.is_empty() {
-            self.show_osd("Kaydedilecek kuyruk boÅŸ.");
+            self.show_osd("Kaydedilecek kuyruk boş.");
             cx.notify();
             return;
         }
@@ -970,9 +969,9 @@ impl VidShrinkApp {
         self.settings.media_controls = !self.settings.media_controls;
         self.persist_settings();
         self.show_osd(if self.settings.media_controls {
-            "Ortam tuÅŸlarÄ± (SMTC) aÃ§Ä±k â€” yeniden baÅŸlatmada etkinleÅŸir."
+            "Ortam tuşları (SMTC) açık — yeniden başlatmada etkinleşir."
         } else {
-            "Ortam tuÅŸlarÄ± (SMTC) kapalÄ± â€” yeniden baÅŸlatmada etkinleÅŸir."
+            "Ortam tuşları (SMTC) kapalı — yeniden başlatmada etkinleşir."
         });
         cx.notify();
     }
@@ -981,9 +980,9 @@ impl VidShrinkApp {
         self.settings.auto_resume = !self.settings.auto_resume;
         self.persist_settings();
         self.show_osd(if self.settings.auto_resume {
-            "KaldÄ±ÄŸÄ± yerden devam: AÃ§Ä±k"
+            "Kaldığı yerden devam: Açık"
         } else {
-            "KaldÄ±ÄŸÄ± yerden devam: KapalÄ±"
+            "Kaldığı yerden devam: Kapalı"
         });
         cx.notify();
     }
@@ -992,10 +991,7 @@ impl VidShrinkApp {
         let clamped = scale.clamp(0.85, 1.50);
         self.settings.ui_scale = clamped;
         self.persist_settings();
-        self.show_osd(format!(
-            "ArayÃ¼z Ã¶lÃ§eÄŸi kaydedildi: %{:.0}",
-            clamped * 100.0
-        ));
+        self.show_osd(format!("Arayüz ölçeği kaydedildi: %{:.0}", clamped * 100.0));
         cx.notify();
     }
 
@@ -1020,7 +1016,7 @@ impl VidShrinkApp {
             let _ = engine.set_subtitle_scale(1.0);
         }
         self.persist_settings();
-        self.show_osd("Ayarlar varsayÄ±lana sÄ±fÄ±rlandÄ±.");
+        self.show_osd("Ayarlar varsayılana sıfırlandı.");
         cx.notify();
     }
 
@@ -1081,7 +1077,7 @@ impl VidShrinkApp {
                         self.show_osd(format!("Konum: {}", format_seconds(target)));
                     }
                 } else {
-                    self.show_osd(format!("GeÃ§ersiz zaman: {text} (Ã¶rn: 04:18)"));
+                    self.show_osd(format!("Geçersiz zaman: {text} (örn: 04:18)"));
                 }
             }
             PlayerPrompt::OpenUrl(url) => {
@@ -1099,9 +1095,9 @@ impl VidShrinkApp {
             self.open_media_path(next, true, cx);
         } else {
             self.status_line = if backward {
-                "KlasÃ¶rdeki ilk medya dosyasÄ±ndasÄ±nÄ±z.".to_string()
+                "Klasördeki ilk medya dosyasındasınız.".to_string()
             } else {
-                "KlasÃ¶rdeki son medya dosyasÄ±ndasÄ±nÄ±z.".to_string()
+                "Klasördeki son medya dosyasındasınız.".to_string()
             };
             cx.notify();
         }
@@ -1112,7 +1108,7 @@ impl VidShrinkApp {
         if let Some(engine) = &self.mpv_engine
             && let Err(err) = engine.set_picture(self.picture_adjust)
         {
-            self.status_line = format!("GÃ¶rÃ¼ntÃ¼ ayarÄ± uygulanamadÄ±: {err}");
+            self.status_line = format!("Görüntü ayarı uygulanamadı: {err}");
         }
         cx.notify();
     }
@@ -1125,7 +1121,7 @@ impl VidShrinkApp {
         if let Some(engine) = &self.mpv_engine
             && let Err(err) = engine.set_sound(adj)
         {
-            self.status_line = format!("Ses ayarÄ± uygulanamadÄ±: {err}");
+            self.status_line = format!("Ses ayarı uygulanamadı: {err}");
         }
         cx.notify();
     }
@@ -1139,9 +1135,9 @@ impl VidShrinkApp {
         if let Some(engine) = &self.mpv_engine
             && let Err(err) = engine.set_subtitle_delay(self.sub_delay_sec)
         {
-            self.status_line = format!("AltyazÄ± gecikmesi ayarlanamadÄ±: {err}");
+            self.status_line = format!("Altyazı gecikmesi ayarlanamadı: {err}");
         } else {
-            self.status_line = format!("AltyazÄ± gecikmesi: {:+.1} s", self.sub_delay_sec);
+            self.status_line = format!("Altyazı gecikmesi: {:+.1} s", self.sub_delay_sec);
         }
         cx.notify();
     }
@@ -1155,7 +1151,7 @@ impl VidShrinkApp {
         if let Some(engine) = &self.mpv_engine
             && let Err(err) = engine.set_audio_delay(self.audio_delay_sec)
         {
-            self.status_line = format!("Ses gecikmesi ayarlanamadÄ±: {err}");
+            self.status_line = format!("Ses gecikmesi ayarlanamadı: {err}");
         } else {
             self.status_line = format!("Ses gecikmesi: {:+.1} s", self.audio_delay_sec);
         }
@@ -1170,9 +1166,9 @@ impl VidShrinkApp {
         self.player_drawer.set_reduced_motion(self.reduced_motion);
         self.chrome.set_reduced_motion(self.reduced_motion);
         self.show_osd(if self.reduced_motion {
-            "Ä°ndirgenmiÅŸ hareket: AÃ§Ä±k"
+            "İndirgenmiş hareket: Açık"
         } else {
-            "Ä°ndirgenmiÅŸ hareket: KapalÄ±"
+            "İndirgenmiş hareket: Kapalı"
         });
         cx.notify();
     }
@@ -1183,9 +1179,9 @@ impl VidShrinkApp {
             match engine.set_speed(clamped) {
                 Ok(()) => {
                     self.cached_speed = clamped;
-                    self.status_line = format!("HÄ±z: {clamped:.2}Ã—");
+                    self.status_line = format!("Hız: {clamped:.2}×");
                 }
-                Err(err) => self.status_line = format!("HÄ±z deÄŸiÅŸtirilemedi: {err}"),
+                Err(err) => self.status_line = format!("Hız değiştirilemedi: {err}"),
             }
         }
         cx.notify();
@@ -1208,9 +1204,9 @@ impl VidShrinkApp {
             match engine.set_rotation(next) {
                 Ok(()) => {
                     self.cached_rotation = next;
-                    self.status_line = format!("DÃ¶ndÃ¼rme: {next}Â°");
+                    self.status_line = format!("Döndürme: {next}°");
                 }
-                Err(err) => self.status_line = format!("DÃ¶ndÃ¼rÃ¼lemedi: {err}"),
+                Err(err) => self.status_line = format!("Döndürülemedi: {err}"),
             }
         }
         cx.notify();
@@ -1226,13 +1222,13 @@ impl VidShrinkApp {
                 self.ab_loop_a = Some(pos);
                 self.ab_loop_b = None;
                 let _ = engine.set_ab_loop(Some(pos), None);
-                self.status_line = format!("A noktasÄ± iÅŸaretlendi: {}", format_seconds(pos));
+                self.status_line = format!("A noktası işaretlendi: {}", format_seconds(pos));
             }
             (Some(a), None) if pos > a + 0.1 => {
                 self.ab_loop_b = Some(pos);
                 let _ = engine.set_ab_loop(Some(a), Some(pos));
                 self.status_line = format!(
-                    "A-B dÃ¶ngÃ¼ etkin: {} â€“ {}",
+                    "A-B döngü etkin: {} – {}",
                     format_seconds(a),
                     format_seconds(pos)
                 );
@@ -1241,7 +1237,7 @@ impl VidShrinkApp {
                 self.ab_loop_a = None;
                 self.ab_loop_b = None;
                 let _ = engine.set_ab_loop(None, None);
-                self.status_line = "A-B dÃ¶ngÃ¼ kapatÄ±ldÄ±.".to_string();
+                self.status_line = "A-B döngü kapatıldı.".to_string();
             }
         }
         cx.notify();
@@ -1258,8 +1254,8 @@ impl VidShrinkApp {
             .collect();
         if tracks.is_empty() {
             self.status_line = match kind {
-                PlaybackTrackKind::Audio => "Ek ses izi bulunamadÄ±.".to_string(),
-                _ => "AltyazÄ± izi bulunamadÄ±.".to_string(),
+                PlaybackTrackKind::Audio => "Ek ses izi bulunamadı.".to_string(),
+                _ => "Altyazı izi bulunamadı.".to_string(),
             };
             cx.notify();
             return;
@@ -1270,7 +1266,7 @@ impl VidShrinkApp {
                 let next_idx = cur_idx.map_or(0, |i| (i + 1) % tracks.len());
                 let t = &tracks[next_idx];
                 if let Err(err) = engine.set_audio_track(t.id) {
-                    self.status_line = format!("Ses izi seÃ§ilemedi: {err}");
+                    self.status_line = format!("Ses izi seçilemedi: {err}");
                 } else {
                     self.status_line = format!(
                         "Ses izi: #{} {}",
@@ -1286,11 +1282,11 @@ impl VidShrinkApp {
                     Some(_) => 0,
                 };
                 if let Err(err) = engine.set_subtitle_track(next_id) {
-                    self.status_line = format!("AltyazÄ± seÃ§ilemedi: {err}");
+                    self.status_line = format!("Altyazı seçilemedi: {err}");
                 } else if next_id == 0 {
-                    self.status_line = "AltyazÄ± kapatÄ±ldÄ±.".to_string();
+                    self.status_line = "Altyazı kapatıldı.".to_string();
                 } else {
-                    self.status_line = format!("AltyazÄ± izi: #{next_id}");
+                    self.status_line = format!("Altyazı izi: #{next_id}");
                 }
             }
             PlaybackTrackKind::Video => {}
@@ -1303,7 +1299,7 @@ impl VidShrinkApp {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("AltyazÄ± dosyasÄ± seÃ§in (.srt, .ass, .vtt)".into()),
+            prompt: Some("Altyazı dosyası seçin (.srt, .ass, .vtt)".into()),
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await
@@ -1313,10 +1309,10 @@ impl VidShrinkApp {
                     if let Some(engine) = &app.mpv_engine {
                         match engine.add_subtitle(&path) {
                             Ok(()) => {
-                                app.status_line = format!("AltyazÄ± eklendi: {}", path.display());
+                                app.status_line = format!("Altyazı eklendi: {}", path.display());
                             }
                             Err(err) => {
-                                app.status_line = format!("AltyazÄ± eklenemedi: {err}");
+                                app.status_line = format!("Altyazı eklenemedi: {err}");
                             }
                         }
                     }
@@ -1345,10 +1341,8 @@ impl VidShrinkApp {
             .map_or(0, |d| d.as_secs());
         let file = dir.join(format!("vidshrink_{stamp}.png"));
         match engine.save_screenshot(&file) {
-            Ok(()) => {
-                self.status_line = format!("Ekran gÃ¶rÃ¼ntÃ¼sÃ¼ kaydedildi: {}", file.display())
-            }
-            Err(err) => self.status_line = format!("Ekran gÃ¶rÃ¼ntÃ¼sÃ¼ alÄ±namadÄ±: {err}"),
+            Ok(()) => self.status_line = format!("Ekran görüntüsü kaydedildi: {}", file.display()),
+            Err(err) => self.status_line = format!("Ekran görüntüsü alınamadı: {err}"),
         }
         cx.notify();
     }
@@ -1361,8 +1355,8 @@ impl VidShrinkApp {
             self.settings.hdr_tone_mapping = next;
             self.persist_settings();
             self.show_osd(format!(
-                "HDR ton eÅŸleme: {}",
-                if next { "AÃ§Ä±k" } else { "KapalÄ±" }
+                "HDR ton eşleme: {}",
+                if next { "Açık" } else { "Kapalı" }
             ));
         }
         cx.notify();
@@ -1391,7 +1385,7 @@ impl VidShrinkApp {
                         self.refresh_shrink_preview();
                         self.status_line = format!("Hedef boyut: {mb:.1} MB");
                     } else {
-                        self.status_line = "GeÃ§ersiz boyut (Ã¶rn: 25, 25MB, 1.5GB).".to_string();
+                        self.status_line = "Geçersiz boyut (örn: 25, 25MB, 1.5GB).".to_string();
                     }
                     self.shrink_size_editing = false;
                 }
@@ -1587,8 +1581,8 @@ impl VidShrinkApp {
                         let vis = !e.subtitle_visible();
                         let _ = e.set_subtitle_visible(vis);
                         self.status_line = format!(
-                            "AltyazÄ± gÃ¶rÃ¼nÃ¼rlÃ¼ÄŸÃ¼: {}",
-                            if vis { "AÃ§Ä±k" } else { "Gizli" }
+                            "Altyazı görünürlüğü: {}",
+                            if vis { "Açık" } else { "Gizli" }
                         );
                         cx.notify();
                     }
@@ -1642,7 +1636,7 @@ impl VidShrinkApp {
         if self.editor_playing {
             self.editor_playing = false;
             self.focus.release(SurfaceId::Editor);
-            self.status_line = "DÃ¼zenleyici Ã¶nizleme duraklatÄ±ldÄ±.".to_string();
+            self.status_line = "Düzenleyici önizleme duraklatıldı.".to_string();
         } else {
             let claim = self.focus.claim(SurfaceId::Editor);
             self.player_playing = false;
@@ -1650,12 +1644,12 @@ impl VidShrinkApp {
             if let Some(engine) = &self.mpv_engine
                 && let Err(err) = engine.pause()
             {
-                self.status_line = format!("OynatÄ±cÄ± duraklatÄ±lamadÄ±: {err}");
+                self.status_line = format!("Oynatıcı duraklatılamadı: {err}");
             }
             self.editor_playing = true;
             self.status_line = match claim.paused_previous {
-                Some(prev) => format!("DÃ¼zenleyici Ã¶nizleme (duraklatÄ±ldÄ±: {}).", prev.label()),
-                None => "DÃ¼zenleyici Ã¶nizleme baÅŸlatÄ±ldÄ±.".to_string(),
+                Some(prev) => format!("Düzenleyici önizleme (duraklatıldı: {}).", prev.label()),
+                None => "Düzenleyici önizleme başlatıldı.".to_string(),
             };
         }
         cx.notify();
@@ -1671,11 +1665,10 @@ impl VidShrinkApp {
         match self.timeline.split(self.playhead) {
             Ok(idx) => {
                 self.selected_clip = idx;
-                self.status_line =
-                    format!("Klip {} konumunda bÃ¶lÃ¼ndÃ¼.", self.playhead.format_tc());
+                self.status_line = format!("Klip {} konumunda bölündü.", self.playhead.format_tc());
             }
             Err(err) => {
-                self.status_line = format!("BÃ¶lme yapÄ±lamadÄ±: {err}");
+                self.status_line = format!("Bölme yapılamadı: {err}");
             }
         }
         cx.notify();
@@ -1686,7 +1679,7 @@ impl VidShrinkApp {
             Ok(()) => {
                 let count = self.timeline.clips().len();
                 self.selected_clip = self.selected_clip.min(count.saturating_sub(1));
-                self.status_line = "SeÃ§ili klip silindi.".to_string();
+                self.status_line = "Seçili klip silindi.".to_string();
             }
             Err(err) => {
                 self.status_line = format!("Silinemedi: {err}");
@@ -1700,7 +1693,7 @@ impl VidShrinkApp {
             self.selected_clip = self
                 .selected_clip
                 .min(self.timeline.clips().len().saturating_sub(1));
-            self.status_line = "Son iÅŸlem geri alÄ±ndÄ±.".to_string();
+            self.status_line = "Son işlem geri alındı.".to_string();
             cx.notify();
         }
     }
@@ -1710,7 +1703,7 @@ impl VidShrinkApp {
             self.selected_clip = self
                 .selected_clip
                 .min(self.timeline.clips().len().saturating_sub(1));
-            self.status_line = "Ä°ÅŸlem yinelendi.".to_string();
+            self.status_line = "İşlem yinelendi.".to_string();
             cx.notify();
         }
     }
@@ -1785,7 +1778,7 @@ impl VidShrinkApp {
         let vol = self.volume;
         let muted = self.muted;
         let hwdec_label = if self.hwdec == HardwareDecoding::No {
-            "YazÄ±lÄ±m"
+            "Yazılım"
         } else {
             "Otomatik Kopya"
         };
@@ -1798,11 +1791,11 @@ impl VidShrinkApp {
         let repeat = self.cached_repeat;
         let rotation = self.cached_rotation;
         let tone_on = self.cached_tone_mapping;
-        let speed_label = SharedString::from(format!("{speed:.2}Ã—"));
-        let rot_label = SharedString::from(format!("{rotation}Â°"));
+        let speed_label = SharedString::from(format!("{speed:.2}×"));
+        let rot_label = SharedString::from(format!("{rotation}°"));
         let ab_label = match (self.ab_loop_a, self.ab_loop_b) {
-            (Some(_), Some(_)) => "A-B âœ“",
-            (Some(_), None) => "A â†’ B",
+            (Some(_), Some(_)) => "A-B ✓",
+            (Some(_), None) => "A → B",
             _ => "A-B",
         };
         let ratio = if dur > 0.0 {
@@ -1841,7 +1834,7 @@ impl VidShrinkApp {
                         .child(if self.current_media_path.is_some() {
                             "Video karesi bekleniyor..."
                         } else {
-                            "Video aÃ§mak iÃ§in dosya seÃ§in veya sÃ¼rÃ¼kleyin"
+                            "Video açmak için dosya seçin veya sürükleyin"
                         }),
                 )
                 .child(
@@ -1852,7 +1845,7 @@ impl VidShrinkApp {
                 )
                 .child(action_button(
                     "btn-open-video-empty",
-                    "Video AÃ§",
+                    "Video Aç",
                     true,
                     cx.listener(|this, _, _, cx| this.open_media_dialog(cx)),
                 ))
@@ -1970,7 +1963,7 @@ impl VidShrinkApp {
                                 ))
                                 .child(action_button(
                                     "btn-player-step-back",
-                                    "â—€|",
+                                    "◀|",
                                     false,
                                     cx.listener(|this, _, _, _cx| {
                                         if let Some(e) = &this.mpv_engine {
@@ -1980,7 +1973,7 @@ impl VidShrinkApp {
                                 ))
                                 .child(action_button(
                                     "btn-player-step-fwd",
-                                    "|â–¶",
+                                    "|▶",
                                     false,
                                     cx.listener(|this, _, _, _cx| {
                                         if let Some(e) = &this.mpv_engine {
@@ -1990,7 +1983,7 @@ impl VidShrinkApp {
                                 ))
                                 .child(action_button(
                                     "btn-player-prev-file",
-                                    "Ã–nceki",
+                                    "Önceki",
                                     false,
                                     cx.listener(|this, _, _, cx| {
                                         this.open_folder_neighbor(true, cx);
@@ -2006,7 +1999,7 @@ impl VidShrinkApp {
                                 ))
                                 .child(action_button(
                                     "btn-player-open",
-                                    "AÃ§",
+                                    "Aç",
                                     false,
                                     cx.listener(|this, _, _, cx| this.open_media_dialog(cx)),
                                 ))
@@ -2044,7 +2037,7 @@ impl VidShrinkApp {
                                 .gap(px(tema::SPACE_1))
                                 .child(action_button(
                                     "btn-player-audio-track",
-                                    "Ses Ä°zi",
+                                    "Ses İzi",
                                     false,
                                     cx.listener(|this, _, _, cx| {
                                         this.cycle_track(PlaybackTrackKind::Audio, cx);
@@ -2052,7 +2045,7 @@ impl VidShrinkApp {
                                 ))
                                 .child(action_button(
                                     "btn-player-sub-track",
-                                    "AltyazÄ±",
+                                    "Altyazı",
                                     false,
                                     cx.listener(|this, _, _, cx| {
                                         this.cycle_track(PlaybackTrackKind::Subtitle, cx);
@@ -2074,7 +2067,7 @@ impl VidShrinkApp {
                                 ))
                                 .child(action_button(
                                     "btn-player-repeat",
-                                    if repeat { "Tekrar âœ“" } else { "Tekrar" },
+                                    if repeat { "Tekrar ✓" } else { "Tekrar" },
                                     false,
                                     cx.listener(|this, _, _, cx| {
                                         if let Some(e) = &this.mpv_engine {
@@ -2103,7 +2096,7 @@ impl VidShrinkApp {
                                 )
                                 .child(action_button(
                                     "btn-player-hdr",
-                                    if tone_on { "HDR âœ“" } else { "HDR" },
+                                    if tone_on { "HDR ✓" } else { "HDR" },
                                     false,
                                     cx.listener(|this, _, _, cx| this.toggle_tone_mapping(cx)),
                                 ))
@@ -2122,9 +2115,9 @@ impl VidShrinkApp {
                                 .child(action_button(
                                     "btn-player-drawer",
                                     if self.player_drawer.is_open() {
-                                        "GeliÅŸmiÅŸ âœ“"
+                                        "Gelişmiş ✓"
                                     } else {
-                                        "GeliÅŸmiÅŸ"
+                                        "Gelişmiş"
                                     },
                                     false,
                                     cx.listener(|this, _, _, cx| {
@@ -2136,7 +2129,7 @@ impl VidShrinkApp {
                                 .child(action_button(
                                     "btn-player-info",
                                     if self.show_media_info {
-                                        "Bilgi âœ“"
+                                        "Bilgi ✓"
                                     } else {
                                         "Bilgi"
                                     },
@@ -2148,13 +2141,13 @@ impl VidShrinkApp {
                                 ))
                                 .child(action_button(
                                     "btn-player-mute",
-                                    if muted { "Sesi AÃ§" } else { "Sustur" },
+                                    if muted { "Sesi Aç" } else { "Sustur" },
                                     false,
                                     cx.listener(|this, _, _, cx| this.toggle_mute(cx)),
                                 ))
                                 .child(action_button(
                                     "btn-vol-down",
-                                    "âˆ’",
+                                    "−",
                                     false,
                                     cx.listener(|this, _, _, cx| this.adjust_volume(-5.0, cx)),
                                 ))
@@ -2276,10 +2269,7 @@ impl VidShrinkApp {
                     if let Some(ref engine) = this.mpv_engine {
                         let _ = engine.set_video_zoom(next);
                     }
-                    this.show_osd(format!(
-                        "YakÄ±nlaÅŸtÄ±rma: %{:.0}",
-                        2.0_f64.powf(next) * 100.0
-                    ));
+                    this.show_osd(format!("Yakınlaştırma: %{:.0}", 2.0_f64.powf(next) * 100.0));
                     cx.notify();
                 } else if ev.modifiers.shift {
                     let delta_s = if step > 0.0 { 2.0 } else { -2.0 };
@@ -2310,7 +2300,7 @@ impl VidShrinkApp {
                             .text_size(sp(tema::FONT_SIZE_1 - 1.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.on_renk_1.to_hsla())
-                            .child("2.0Ã— HÄ±zlÄ± Oynatma"),
+                            .child("2.0× Hızlı Oynatma"),
                     ),
             );
         }
@@ -2340,12 +2330,12 @@ impl VidShrinkApp {
                 PlayerPrompt::GoToTime(s) => (
                     "Zamana Git (Ctrl+G)",
                     s.clone(),
-                    "Ã¶rn: 45, 04:18, 1:02:03 Â· Enter: Git Â· Esc: Ä°ptal",
+                    "örn: 45, 04:18, 1:02:03 · Enter: Git · Esc: İptal",
                 ),
                 PlayerPrompt::OpenUrl(s) => (
-                    "URL / AkÄ±ÅŸ AÃ§ (Ctrl+U)",
+                    "URL / Akış Aç (Ctrl+U)",
                     s.clone(),
-                    "https://, rtsp://, srt:// Â· Ctrl+V: YapÄ±ÅŸtÄ±r Â· Enter: AÃ§",
+                    "https://, rtsp://, srt:// · Ctrl+V: Yapıştır · Enter: Aç",
                 ),
             };
             root = root.child(
@@ -2401,33 +2391,33 @@ impl VidShrinkApp {
         {
             let d = engine.media_details();
             let s = engine.stats();
-            let dr = d.dynamic_range().unwrap_or("â€”");
+            let dr = d.dynamic_range().unwrap_or("—");
             let color = d.color_summary();
             let tone = if engine.tone_mapping_active() {
                 "Etkin"
             } else if engine.tone_mapping_refused() {
-                "Devre dÄ±ÅŸÄ±"
+                "Devre dışı"
             } else if engine.tone_mapping_enabled() {
                 "Beklemede"
             } else {
-                "KapalÄ±"
+                "Kapalı"
             };
             let av_text = if s.av_offset_seconds.is_finite() {
                 format!("{:+.1} ms", s.av_offset_seconds * 1000.0)
             } else {
-                "â€”".to_string()
+                "—".to_string()
             };
             let lines = [
                 format!(
-                    "Video: {}  {}Ã—{}  {:.2} fps  {:.2} Mb/s",
-                    d.video_codec.as_deref().unwrap_or("â€”"),
+                    "Video: {}  {}×{}  {:.2} fps  {:.2} Mb/s",
+                    d.video_codec.as_deref().unwrap_or("—"),
                     d.width,
                     d.height,
                     d.fps,
                     d.video_bitrate_bps / 1_000_000.0
                 ),
                 format!(
-                    "Renk: {dr} {}  Â·  HDR Ton: {tone}",
+                    "Renk: {dr} {}  ·  HDR Ton: {tone}",
                     if color.is_empty() {
                         String::new()
                     } else {
@@ -2436,12 +2426,12 @@ impl VidShrinkApp {
                 ),
                 format!(
                     "Ses: {}  {} Hz  {} kanal",
-                    d.audio_codec.as_deref().unwrap_or("â€”"),
+                    d.audio_codec.as_deref().unwrap_or("—"),
                     d.audio_sample_rate,
                     d.audio_channels
                 ),
                 format!(
-                    "Ã‡Ã¶zÃ¼cÃ¼: {}  Â·  Kare: {}  Â·  DÃ¼ÅŸen (vo/dec): {}/{}  Â·  A/V: {av_text}",
+                    "Çözücü: {}  ·  Kare: {}  ·  Düşen (vo/dec): {}/{}  ·  A/V: {av_text}",
                     s.hwdec_current,
                     s.frames_rendered,
                     s.vo_dropped_frames,
@@ -2513,7 +2503,7 @@ impl VidShrinkApp {
                         .gap(px(tema::SPACE_2))
                         .child(slider_step_row(
                             "pic-br",
-                            format!("ParlaklÄ±k: {:+}", p.brightness),
+                            format!("Parlaklık: {:+}", p.brightness),
                             cx.listener(move |this, _, _, cx| {
                                 let mut n = this.picture_adjust;
                                 n.brightness -= 5;
@@ -2569,7 +2559,7 @@ impl VidShrinkApp {
                         ))
                         .child(slider_step_row(
                             "pic-crop",
-                            format!("Kenar KÄ±rpma: %{}", p.crop_percent),
+                            format!("Kenar Kırpma: %{}", p.crop_percent),
                             cx.listener(move |this, _, _, cx| {
                                 let mut n = this.picture_adjust;
                                 n.crop_percent = (n.crop_percent - 1).max(0);
@@ -2590,9 +2580,9 @@ impl VidShrinkApp {
                                 .child(action_button(
                                     "pic-deint",
                                     if p.deinterlace {
-                                        "Tarama Ã‡Ã¶zÃ¼cÃ¼ âœ“"
+                                        "Tarama Çözücü ✓"
                                     } else {
-                                        "Tarama Ã‡Ã¶zÃ¼cÃ¼"
+                                        "Tarama Çözücü"
                                     },
                                     false,
                                     cx.listener(|this, _, _, cx| {
@@ -2603,11 +2593,7 @@ impl VidShrinkApp {
                                 ))
                                 .child(action_button(
                                     "pic-mirror",
-                                    if mirrored {
-                                        "AynalÄ± âœ“"
-                                    } else {
-                                        "Aynala"
-                                    },
+                                    if mirrored { "Aynalı ✓" } else { "Aynala" },
                                     false,
                                     cx.listener(|this, _, _, cx| {
                                         if let Some(e) = &this.mpv_engine {
@@ -2631,13 +2617,13 @@ impl VidShrinkApp {
                                 ))
                                 .child(action_button(
                                     "pic-view-reset",
-                                    "YakÄ±nlaÅŸtÄ±rmayÄ± SÄ±fÄ±rla",
+                                    "Yakınlaştırmayı Sıfırla",
                                     false,
                                     cx.listener(|this, _, _, cx| this.reset_video_view(cx)),
                                 ))
                                 .child(action_button(
                                     "pic-reset",
-                                    "SÄ±fÄ±rla",
+                                    "Sıfırla",
                                     false,
                                     cx.listener(|this, _, _, cx| {
                                         this.apply_picture_adjust(PictureAdjust::default(), cx);
@@ -2662,9 +2648,9 @@ impl VidShrinkApp {
                         .child(action_button(
                             "snd-boost",
                             if s.boost_200 {
-                                "%200 Ses GÃ¼Ã§lendirme âœ“"
+                                "%200 Ses Güçlendirme ✓"
                             } else {
-                                "%200 Ses GÃ¼Ã§lendirme"
+                                "%200 Ses Güçlendirme"
                             },
                             false,
                             cx.listener(|this, _, _, cx| {
@@ -2676,7 +2662,7 @@ impl VidShrinkApp {
                         .child(action_button(
                             "snd-norm",
                             if s.normalize {
-                                "Ses Dengeleme âœ“"
+                                "Ses Dengeleme ✓"
                             } else {
                                 "Ses Dengeleme"
                             },
@@ -2690,9 +2676,9 @@ impl VidShrinkApp {
                         .child(action_button(
                             "snd-silence",
                             if silence_on {
-                                "SessizliÄŸi HÄ±zlandÄ±r (2.5Ã—) âœ“"
+                                "Sessizliği Hızlandır (2.5×) ✓"
                             } else {
-                                "SessizliÄŸi HÄ±zlandÄ±r (2.5Ã—)"
+                                "Sessizliği Hızlandır (2.5×)"
                             },
                             false,
                             cx.listener(|this, _, _, cx| {
@@ -2709,9 +2695,9 @@ impl VidShrinkApp {
                         .child(action_button(
                             "snd-stereo",
                             if stereo {
-                                "Stereo Ä°ndirgeme âœ“"
+                                "Stereo İndirgeme ✓"
                             } else {
-                                "Stereo Ä°ndirgeme"
+                                "Stereo İndirgeme"
                             },
                             false,
                             cx.listener(|this, _, _, cx| {
@@ -2733,7 +2719,7 @@ impl VidShrinkApp {
                         ))
                         .child(action_button(
                             "snd-delay-zero",
-                            "Ses Gecikmesini SÄ±fÄ±rla",
+                            "Ses Gecikmesini Sıfırla",
                             false,
                             cx.listener(|this, _, _, cx| this.adjust_audio_delay(0.0, true, cx)),
                         ))
@@ -2741,11 +2727,11 @@ impl VidShrinkApp {
                             div()
                                 .text_size(sp(tema::FONT_SIZE_1 - 2.0))
                                 .text_color(pal.text_muted.to_hsla())
-                                .child(SharedString::from(format!("Ã‡Ä±kÄ±ÅŸ: {cur_dev}"))),
+                                .child(SharedString::from(format!("Çıkış: {cur_dev}"))),
                         )
                         .child(action_button(
                             "snd-dev-cycle",
-                            "Ses AygÄ±tÄ±nÄ± DeÄŸiÅŸtir",
+                            "Ses Aygıtını Değiştir",
                             false,
                             cx.listener(|this, _, _, cx| {
                                 if let Some(e) = &this.mpv_engine {
@@ -2759,7 +2745,7 @@ impl VidShrinkApp {
                                         let chosen = devs[idx].clone();
                                         let _ = e.set_audio_device(&chosen.name);
                                         this.status_line =
-                                            format!("Ses aygÄ±tÄ±: {}", chosen.description);
+                                            format!("Ses aygıtı: {}", chosen.description);
                                     }
                                 }
                                 cx.notify();
@@ -2779,15 +2765,15 @@ impl VidShrinkApp {
                             div()
                                 .text_size(sp(tema::FONT_SIZE_1 - 2.0))
                                 .text_color(pal.text_muted.to_hsla())
-                                .child("Bu dosyada bÃ¶lÃ¼m bulunmuyor."),
+                                .child("Bu dosyada bölüm bulunmuyor."),
                         );
                     } else {
                         for ch in chapters {
                             let t = ch.time_seconds;
                             let label = if ch.title.is_empty() {
-                                format!("BÃ¶lÃ¼m {} â€” {}", ch.index + 1, format_seconds(t))
+                                format!("Bölüm {} — {}", ch.index + 1, format_seconds(t))
                             } else {
-                                format!("{} â€” {}", ch.title, format_seconds(t))
+                                format!("{} — {}", ch.title, format_seconds(t))
                             };
                             chap_list = chap_list.child(
                                 div()
@@ -2816,13 +2802,13 @@ impl VidShrinkApp {
                         .gap(px(tema::SPACE_2))
                         .child(slider_step_row(
                             "sub-delay",
-                            format!("AltyazÄ± Gecikmesi: {:+.1} s", self.sub_delay_sec),
+                            format!("Altyazı Gecikmesi: {:+.1} s", self.sub_delay_sec),
                             cx.listener(|this, _, _, cx| this.adjust_sub_delay(-0.1, false, cx)),
                             cx.listener(|this, _, _, cx| this.adjust_sub_delay(0.1, false, cx)),
                         ))
                         .child(slider_step_row(
                             "sub-scale",
-                            format!("AltyazÄ± Boyutu: {:.2}Ã—", self.sub_scale),
+                            format!("Altyazı Boyutu: {:.2}×", self.sub_scale),
                             cx.listener(|this, _, _, cx| {
                                 this.sub_scale = (this.sub_scale - 0.1).clamp(0.4, 3.0);
                                 if let Some(e) = &this.mpv_engine {
@@ -2846,7 +2832,7 @@ impl VidShrinkApp {
                                 .gap(px(tema::SPACE_1))
                                 .child(action_button(
                                     "sub-prev-line",
-                                    "Ã–nceki SatÄ±r",
+                                    "Önceki Satır",
                                     false,
                                     cx.listener(|this, _, _, _cx| {
                                         if let Some(e) = &this.mpv_engine {
@@ -2856,7 +2842,7 @@ impl VidShrinkApp {
                                 ))
                                 .child(action_button(
                                     "sub-next-line",
-                                    "Sonraki SatÄ±r",
+                                    "Sonraki Satır",
                                     false,
                                     cx.listener(|this, _, _, _cx| {
                                         if let Some(e) = &this.mpv_engine {
@@ -2866,7 +2852,7 @@ impl VidShrinkApp {
                                 ))
                                 .child(action_button(
                                     "sub-secondary-cycle",
-                                    "Ä°kincil AltyazÄ± (Ãœst)",
+                                    "İkincil Altyazı (Üst)",
                                     false,
                                     cx.listener(|this, _, _, cx| this.cycle_secondary_subtitle(cx)),
                                 )),
@@ -2876,7 +2862,7 @@ impl VidShrinkApp {
                                 .text_size(sp(tema::FONT_SIZE_1 - 2.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.text_label.to_hsla())
-                                .child("BÃ¶lÃ¼mler"),
+                                .child("Bölümler"),
                         )
                         .child(chap_list)
                         .into_any_element()
@@ -2968,7 +2954,7 @@ impl VidShrinkApp {
                                             this.persist_queue();
                                             cx.notify();
                                         }))
-                                        .child("Ã—"),
+                                        .child("×"),
                                 ),
                         );
                     }
@@ -2980,9 +2966,9 @@ impl VidShrinkApp {
                             .file_name()
                             .and_then(|s| s.to_str())
                             .unwrap_or("dosya");
-                        let badge = if row.favorite { "â˜… " } else { "" };
+                        let badge = if row.favorite { "★ " } else { "" };
                         let label = format!(
-                            "{badge}{fname} â€” {} / {}",
+                            "{badge}{fname} — {} / {}",
                             format_seconds(row.position),
                             format_seconds(row.duration)
                         );
@@ -3019,29 +3005,25 @@ impl VidShrinkApp {
                                 .gap(px(tema::SPACE_1))
                                 .child(action_button(
                                     "bm-toggle",
-                                    "+Yer Ä°mi (B)",
+                                    "+Yer İmi (B)",
                                     false,
                                     cx.listener(|this, _, _, cx| this.toggle_bookmark(cx)),
                                 ))
                                 .child(action_button(
                                     "bm-prev",
-                                    "â—€ Ä°mi",
+                                    "◀ İmi",
                                     false,
                                     cx.listener(|this, _, _, cx| this.jump_bookmark(true, cx)),
                                 ))
                                 .child(action_button(
                                     "bm-next",
-                                    "Ä°mi â–¶",
+                                    "İmi ▶",
                                     false,
                                     cx.listener(|this, _, _, cx| this.jump_bookmark(false, cx)),
                                 ))
                                 .child(action_button(
                                     "fav-toggle",
-                                    if is_fav {
-                                        "â˜… Favori"
-                                    } else {
-                                        "â˜† Favori"
-                                    },
+                                    if is_fav { "★ Favori" } else { "☆ Favori" },
                                     false,
                                     cx.listener(|this, _, _, cx| this.toggle_favorite(cx)),
                                 )),
@@ -3065,7 +3047,7 @@ impl VidShrinkApp {
                                 .gap(px(tema::SPACE_1))
                                 .child(action_button(
                                     "q-open-list",
-                                    "Liste AÃ§",
+                                    "Liste Aç",
                                     false,
                                     cx.listener(|this, _, _, cx| this.open_playlist_dialog(cx)),
                                 ))
@@ -3098,17 +3080,17 @@ impl VidShrinkApp {
                                         .text_size(sp(tema::FONT_SIZE_1 - 2.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_label.to_hsla())
-                                        .child("Son Ä°zlenenler"),
+                                        .child("Son İzlenenler"),
                                 )
                                 .child(action_button(
                                     "hist-clear",
-                                    "GeÃ§miÅŸi Temizle",
+                                    "Geçmişi Temizle",
                                     false,
                                     cx.listener(|this, _, _, cx| {
                                         this.history.clear_history_keep_pins();
                                         this.persist_history();
                                         this.show_osd(
-                                            "Ä°zleme geÃ§miÅŸi temizlendi (favoriler korundu).",
+                                            "İzleme geçmişi temizlendi (favoriler korundu).",
                                         );
                                         cx.notify();
                                     }),
@@ -3137,7 +3119,7 @@ impl VidShrinkApp {
                                 .child(SharedString::from(if self.history_filter_editing {
                                     format!("Ara: {}|", self.history_filter)
                                 } else if self.history_filter.is_empty() {
-                                    "GeÃ§miÅŸte ara...".to_string()
+                                    "Geçmişte ara...".to_string()
                                 } else {
                                     format!("Ara: {}", self.history_filter)
                                 })),
@@ -3173,7 +3155,7 @@ impl VidShrinkApp {
                                 .text_size(sp(tema::FONT_SIZE_2))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.text_label.to_hsla())
-                                .child("GeliÅŸmiÅŸ Ayarlar"),
+                                .child("Gelişmiş Ayarlar"),
                         )
                         .child(action_button(
                             "btn-pdrawer-close",
@@ -3225,9 +3207,9 @@ impl VidShrinkApp {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_body.to_hsla())
                             .child(if playing {
-                                "Kurgu Ã–nizleme Oynuyor"
+                                "Kurgu Önizleme Oynuyor"
                             } else {
-                                "Kurgu MonitÃ¶rÃ¼"
+                                "Kurgu Monitörü"
                             }),
                     )
                     .child(
@@ -3267,7 +3249,7 @@ impl VidShrinkApp {
                             ))
                             .child(action_button(
                                 "btn-ed-split",
-                                "BÃ¶l",
+                                "Böl",
                                 false,
                                 cx.listener(|this, _, _, cx| this.split_at_playhead(cx)),
                             ))
@@ -3293,9 +3275,9 @@ impl VidShrinkApp {
                     .child(action_button(
                         "btn-inspector-toggle",
                         if drawer_open {
-                            "DenetÃ§i Gizle"
+                            "Denetçi Gizle"
                         } else {
-                            "DenetÃ§i AÃ§"
+                            "Denetçi Aç"
                         },
                         false,
                         cx.listener(|this, _, _, cx| this.toggle_inspector(cx)),
@@ -3339,32 +3321,29 @@ impl VidShrinkApp {
 
             let detail_text = match (self.inspector_tab, selected_clip) {
                 (InspectorTab::Clip, Some(c)) => format!(
-                    "Klip: {}\nKaynak: {}\nHÄ±z: {:.2}Ã—\nSÃ¼re: {}",
+                    "Klip: {}\nKaynak: {}\nHız: {:.2}×\nSüre: {}",
                     c.label,
                     c.source_path,
                     c.speed,
                     c.timeline_duration().format_tc()
                 ),
                 (InspectorTab::Color, Some(c)) => format!(
-                    "ParlaklÄ±k: {:.2}\nKontrast: {:.2}\nDoygunluk: {:.2}\nSÄ±caklÄ±k: {:.2}",
+                    "Parlaklık: {:.2}\nKontrast: {:.2}\nDoygunluk: {:.2}\nSıcaklık: {:.2}",
                     c.effects.brightness,
                     c.effects.contrast,
                     c.effects.saturation,
                     c.effects.temperature
                 ),
                 (InspectorTab::Audio, Some(c)) => format!(
-                    "Ses DÃ¼zeyi: {:.0}%\nSessiz: {}",
+                    "Ses Düzeyi: {:.0}%\nSessiz: {}",
                     c.effects.volume * 100.0,
-                    if c.effects.muted { "Evet" } else { "HayÄ±r" }
+                    if c.effects.muted { "Evet" } else { "Hayır" }
                 ),
-                (InspectorTab::Text, _) => {
-                    "Metin katmanÄ± ayarlarÄ± yakÄ±nda eklenecek.".to_string()
-                }
+                (InspectorTab::Text, _) => "Metin katmanı ayarları yakında eklenecek.".to_string(),
                 (InspectorTab::Export, _) => {
-                    "DÄ±ÅŸa aktarÄ±m ayarlarÄ± Ã§ekirdek baÄŸlantÄ±sÄ±ndan sonra aÃ§Ä±lacak."
-                        .to_string()
+                    "Dışa aktarım ayarları çekirdek bağlantısından sonra açılacak.".to_string()
                 }
-                (_, None) => "BaÅŸlamak iÃ§in bir video klibi yÃ¼kleyin.".to_string(),
+                (_, None) => "Başlamak için bir video klibi yükleyin.".to_string(),
             };
 
             Some(
@@ -3384,7 +3363,7 @@ impl VidShrinkApp {
                             .text_size(sp(tema::FONT_SIZE_2))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_label.to_hsla())
-                            .child("DenetÃ§i"),
+                            .child("Denetçi"),
                     )
                     .child(subtabs)
                     .child(
@@ -3487,14 +3466,14 @@ impl VidShrinkApp {
                             .text_size(sp(tema::FONT_SIZE_1))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_label.to_hsla())
-                            .child("Zaman Ã‡izelgesi"),
+                            .child("Zaman Çizelgesi"),
                     )
                     .child(
                         div()
                             .text_size(sp(tema::FONT_SIZE_1 - 1.0))
                             .text_color(pal.text_muted.to_hsla())
                             .child(SharedString::from(format!(
-                                "{} klip Â· Toplam {}",
+                                "{} klip · Toplam {}",
                                 self.timeline.clips().len(),
                                 self.timeline.duration().format_tc()
                             ))),
@@ -3516,22 +3495,22 @@ impl VidShrinkApp {
     fn render_settings_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let pal = palette();
         let hw_mode = if self.hwdec == HardwareDecoding::No {
-            "YazÄ±lÄ±m"
+            "Yazılım"
         } else {
             "Otomatik Kopya"
         };
         let rows = [
             ("libmpv Durumu", self.mpv_status.as_str()),
             (
-                "Vulkan Ton EÅŸleme AygÄ±tÄ±",
+                "Vulkan Ton Eşleme Aygıtı",
                 if self.vulkan_available { "Var" } else { "Yok" },
             ),
             ("ffmpeg", self.ffmpeg_status.as_str()),
             ("ffprobe", self.ffprobe_status.as_str()),
-            ("Veri KlasÃ¶rÃ¼", self.storage_dir.to_str().unwrap_or("â€”")),
+            ("Veri Klasörü", self.storage_dir.to_str().unwrap_or("—")),
             (
-                "Aktif Oynatma OdaÄŸÄ±",
-                self.focus.owner().map(SurfaceId::label).unwrap_or("BoÅŸ"),
+                "Aktif Oynatma Odağı",
+                self.focus.owner().map(SurfaceId::label).unwrap_or("Boş"),
             ),
         ];
 
@@ -3575,9 +3554,9 @@ impl VidShrinkApp {
             .child(action_button(
                 "set-hwdec",
                 if self.hwdec == HardwareDecoding::No {
-                    "DonanÄ±m Ã‡Ã¶zme: YazÄ±lÄ±m"
+                    "Donanım Çözme: Yazılım"
                 } else {
-                    "DonanÄ±m Ã‡Ã¶zme: Otomatik Kopya"
+                    "Donanım Çözme: Otomatik Kopya"
                 },
                 false,
                 cx.listener(|this, _, _, cx| this.toggle_hwdec(cx)),
@@ -3585,9 +3564,9 @@ impl VidShrinkApp {
             .child(action_button(
                 "set-hdr",
                 if self.cached_tone_mapping {
-                    "HDR Ton EÅŸleme: AÃ§Ä±k"
+                    "HDR Ton Eşleme: Açık"
                 } else {
-                    "HDR Ton EÅŸleme: KapalÄ±"
+                    "HDR Ton Eşleme: Kapalı"
                 },
                 false,
                 cx.listener(|this, _, _, cx| this.toggle_tone_mapping(cx)),
@@ -3595,9 +3574,9 @@ impl VidShrinkApp {
             .child(action_button(
                 "set-motion",
                 if self.reduced_motion {
-                    "Ä°ndirgenmiÅŸ Hareket: AÃ§Ä±k"
+                    "İndirgenmiş Hareket: Açık"
                 } else {
-                    "Ä°ndirgenmiÅŸ Hareket: KapalÄ±"
+                    "İndirgenmiş Hareket: Kapalı"
                 },
                 false,
                 cx.listener(|this, _, _, cx| this.toggle_reduced_motion(cx)),
@@ -3605,9 +3584,9 @@ impl VidShrinkApp {
             .child(action_button(
                 "set-media-ctrl",
                 if self.settings.media_controls {
-                    "Ortam TuÅŸlarÄ± (SMTC): AÃ§Ä±k"
+                    "Ortam Tuşları (SMTC): Açık"
                 } else {
-                    "Ortam TuÅŸlarÄ± (SMTC): KapalÄ±"
+                    "Ortam Tuşları (SMTC): Kapalı"
                 },
                 false,
                 cx.listener(|this, _, _, cx| this.toggle_media_controls(cx)),
@@ -3615,22 +3594,22 @@ impl VidShrinkApp {
             .child(action_button(
                 "set-resume",
                 if self.settings.auto_resume {
-                    "Otomatik Devam: AÃ§Ä±k"
+                    "Otomatik Devam: Açık"
                 } else {
-                    "Otomatik Devam: KapalÄ±"
+                    "Otomatik Devam: Kapalı"
                 },
                 false,
                 cx.listener(|this, _, _, cx| this.toggle_auto_resume(cx)),
             ))
             .child(action_button(
                 "set-open-data",
-                "Veri KlasÃ¶rÃ¼nÃ¼ AÃ§",
+                "Veri Klasörünü Aç",
                 false,
                 cx.listener(|this, _, _, _cx| this.open_data_dir()),
             ))
             .child(action_button(
                 "set-reset-all",
-                "VarsayÄ±lana SÄ±fÄ±rla",
+                "Varsayılana Sıfırla",
                 false,
                 cx.listener(|this, _, _, cx| this.reset_settings(cx)),
             ));
@@ -3645,12 +3624,12 @@ impl VidShrinkApp {
                 div()
                     .text_size(sp(tema::FONT_SIZE_1 - 1.0))
                     .text_color(pal.text_label.to_hsla())
-                    .child("ArayÃ¼z Ã–lÃ§eÄŸi:"),
+                    .child("Arayüz Ölçeği:"),
             )
             .child(action_button(
                 "scale-100",
                 if (self.settings.ui_scale - 1.0).abs() < 0.02 {
-                    "%100 âœ“"
+                    "%100 ✓"
                 } else {
                     "%100"
                 },
@@ -3660,7 +3639,7 @@ impl VidShrinkApp {
             .child(action_button(
                 "scale-115",
                 if (self.settings.ui_scale - 1.15).abs() < 0.02 {
-                    "%115 âœ“"
+                    "%115 ✓"
                 } else {
                     "%115"
                 },
@@ -3670,7 +3649,7 @@ impl VidShrinkApp {
             .child(action_button(
                 "scale-125",
                 if (self.settings.ui_scale - 1.25).abs() < 0.02 {
-                    "%125 âœ“"
+                    "%125 ✓"
                 } else {
                     "%125"
                 },
@@ -3680,7 +3659,7 @@ impl VidShrinkApp {
             .child(action_button(
                 "scale-150",
                 if (self.settings.ui_scale - 1.50).abs() < 0.02 {
-                    "%150 âœ“"
+                    "%150 ✓"
                 } else {
                     "%150"
                 },
@@ -3705,7 +3684,7 @@ impl VidShrinkApp {
                 div()
                     .text_size(sp(tema::FONT_SIZE_1 - 1.0))
                     .text_color(pal.text_muted.to_hsla())
-                    .child(SharedString::from(format!("Etkin Ã§Ã¶zÃ¼cÃ¼: {hw_mode}"))),
+                    .child(SharedString::from(format!("Etkin çözücü: {hw_mode}"))),
             )
             .child(controls)
             .child(scale_row)
@@ -3718,7 +3697,7 @@ impl VidShrinkApp {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("KÃ¼Ã§Ã¼ltÃ¼lecek video dosyalarÄ±nÄ± seÃ§in".into()),
+            prompt: Some("Küçültülecek video dosyalarını seçin".into()),
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await
@@ -3743,7 +3722,7 @@ impl VidShrinkApp {
         if added > 0 {
             self.shrink_last_outcome = None;
             self.status_line = format!(
-                "{added} dosya kuyruÄŸa eklendi (toplam: {}).",
+                "{added} dosya kuyruğa eklendi (toplam: {}).",
                 self.shrink_queue.len()
             );
             if let Some(first) = self.shrink_queue.first().cloned() {
@@ -3801,7 +3780,7 @@ impl VidShrinkApp {
             return;
         }
         if self.shrink_queue.is_empty() {
-            self.status_line = "Ã–nce en az bir video dosyasÄ± ekleyin.".to_string();
+            self.status_line = "Önce en az bir video dosyası ekleyin.".to_string();
             cx.notify();
             return;
         }
@@ -3813,7 +3792,7 @@ impl VidShrinkApp {
             self.shrink_options.clone(),
         ));
         self.status_line = format!(
-            "Toplu kÃ¼Ã§Ã¼ltme baÅŸlatÄ±ldÄ± ({} dosya)...",
+            "Toplu küçültme başlatıldı ({} dosya)...",
             self.shrink_queue.len()
         );
         cx.notify();
@@ -3822,7 +3801,7 @@ impl VidShrinkApp {
     fn cancel_shrink(&mut self, cx: &mut Context<Self>) {
         if let Some(handle) = &self.shrink_handle {
             handle.cancel();
-            self.status_line = "KÃ¼Ã§Ã¼ltme iptal ediliyor...".to_string();
+            self.status_line = "Küçültme iptal ediliyor...".to_string();
             cx.notify();
         }
     }
@@ -3838,14 +3817,14 @@ impl VidShrinkApp {
         let engine = match MpvEngine::new_with_options(HardwareDecoding::No) {
             Ok(e) => e,
             Err(err) => {
-                self.status_line = format!("KarÅŸÄ±laÅŸtÄ±rma motoru aÃ§Ä±lamadÄ±: {err}");
+                self.status_line = format!("Karşılaştırma motoru açılamadı: {err}");
                 cx.notify();
                 return;
             }
         };
         let target = output_path.to_string_lossy().to_string();
         if let Err(err) = engine.open_blocking(&target, Duration::from_secs(10)) {
-            self.status_line = format!("KarÅŸÄ±laÅŸtÄ±rma dosyasÄ± aÃ§Ä±lamadÄ±: {err}");
+            self.status_line = format!("Karşılaştırma dosyası açılamadı: {err}");
             cx.notify();
             return;
         }
@@ -3861,7 +3840,7 @@ impl VidShrinkApp {
             playing: false,
             seeking: false,
         });
-        self.status_line = "KarÅŸÄ±laÅŸtÄ±rma hazÄ±r (A/B veya Tab ile deÄŸiÅŸtirin).".to_string();
+        self.status_line = "Karşılaştırma hazır (A/B veya Tab ile değiştirin).".to_string();
         cx.notify();
     }
 
@@ -3890,7 +3869,7 @@ impl VidShrinkApp {
                 let _ = main.pause();
             }
             if let Err(err) = cmp.engine.play() {
-                self.status_line = format!("KarÅŸÄ±laÅŸtÄ±rma oynatÄ±lamadÄ±: {err}");
+                self.status_line = format!("Karşılaştırma oynatılamadı: {err}");
                 cx.notify();
                 return;
             }
@@ -3912,7 +3891,7 @@ impl VidShrinkApp {
             cmp.source_path.to_string_lossy().to_string()
         };
         if let Err(err) = cmp.engine.open_blocking(&target, Duration::from_secs(10)) {
-            self.status_line = format!("KarÅŸÄ±laÅŸtÄ±rma kaynaÄŸÄ± aÃ§Ä±lamadÄ±: {err}");
+            self.status_line = format!("Karşılaştırma kaynağı açılamadı: {err}");
             cx.notify();
             return;
         }
@@ -3923,9 +3902,9 @@ impl VidShrinkApp {
             let _ = cmp.engine.pause();
         }
         self.status_line = if cmp.showing_output {
-            "KarÅŸÄ±laÅŸtÄ±rma: Ã‡Ä±ktÄ± (B)".to_string()
+            "Karşılaştırma: Çıktı (B)".to_string()
         } else {
-            "KarÅŸÄ±laÅŸtÄ±rma: Kaynak (A)".to_string()
+            "Karşılaştırma: Kaynak (A)".to_string()
         };
         cx.notify();
     }
@@ -3998,8 +3977,8 @@ impl VidShrinkApp {
             );
         }
         for (id, label, delta) in [
-            ("shrink-dec-5", "âˆ’5", -5.0_f64),
-            ("shrink-dec-1", "âˆ’1", -1.0_f64),
+            ("shrink-dec-5", "−5", -5.0_f64),
+            ("shrink-dec-1", "−1", -1.0_f64),
             ("shrink-inc-1", "+1", 1.0_f64),
             ("shrink-inc-5", "+5", 5.0_f64),
         ] {
@@ -4067,9 +4046,9 @@ impl VidShrinkApp {
             .child(action_button(
                 "opt-intent",
                 match o.intent {
-                    Intent::Sharing => "AmaÃ§: PaylaÅŸÄ±m",
-                    Intent::Archive => "AmaÃ§: ArÅŸiv",
-                    Intent::SocialMedia => "AmaÃ§: Sosyal",
+                    Intent::Sharing => "Amaç: Paylaşım",
+                    Intent::Archive => "Amaç: Arşiv",
+                    Intent::SocialMedia => "Amaç: Sosyal",
                 },
                 false,
                 cx.listener(|this, _, _, cx| {
@@ -4085,8 +4064,8 @@ impl VidShrinkApp {
             .child(action_button(
                 "opt-speed",
                 match o.speed_mode {
-                    SpeedMode::Quality => "HÄ±z: Kalite",
-                    SpeedMode::Fast => "HÄ±z: HÄ±zlÄ±",
+                    SpeedMode::Quality => "Hız: Kalite",
+                    SpeedMode::Fast => "Hız: Hızlı",
                 },
                 false,
                 cx.listener(|this, _, _, cx| {
@@ -4102,8 +4081,8 @@ impl VidShrinkApp {
                 "opt-encpath",
                 match o.encoder_path {
                     EncoderPathOverride::Auto => "Yol: Oto",
-                    EncoderPathOverride::Software => "Yol: YazÄ±lÄ±m",
-                    EncoderPathOverride::Hardware => "Yol: DonanÄ±m",
+                    EncoderPathOverride::Software => "Yol: Yazılım",
+                    EncoderPathOverride::Hardware => "Yol: Donanım",
                 },
                 false,
                 cx.listener(|this, _, _, cx| {
@@ -4194,9 +4173,9 @@ impl VidShrinkApp {
             .child(action_button(
                 "opt-res-drop",
                 if o.allow_resolution_drop {
-                    "Ã‡Ã¶zÃ¼nÃ¼rlÃ¼k DÃ¼ÅŸÃ¼r âœ“"
+                    "Çözünürlük Düşür ✓"
                 } else {
-                    "Ã‡Ã¶zÃ¼nÃ¼rlÃ¼k Sabit"
+                    "Çözünürlük Sabit"
                 },
                 false,
                 cx.listener(|this, _, _, cx| {
@@ -4209,7 +4188,7 @@ impl VidShrinkApp {
             .child(action_button(
                 "opt-fps-drop",
                 if o.allow_fps_drop {
-                    "FPS DÃ¼ÅŸÃ¼r âœ“"
+                    "FPS Düşür ✓"
                 } else {
                     "FPS Sabit"
                 },
@@ -4223,7 +4202,7 @@ impl VidShrinkApp {
             .child(action_button(
                 "opt-loudnorm",
                 if o.audio_loudnorm {
-                    "Ses Denge âœ“"
+                    "Ses Denge ✓"
                 } else {
                     "Ses Denge"
                 },
@@ -4237,9 +4216,9 @@ impl VidShrinkApp {
             .child(action_button(
                 "opt-denoise",
                 if o.audio_denoise {
-                    "GÃ¼rÃ¼ltÃ¼ Azalt âœ“"
+                    "Gürültü Azalt ✓"
                 } else {
-                    "GÃ¼rÃ¼ltÃ¼ Azalt"
+                    "Gürültü Azalt"
                 },
                 false,
                 cx.listener(|this, _, _, cx| {
@@ -4251,9 +4230,9 @@ impl VidShrinkApp {
             .child(action_button(
                 "opt-meta",
                 if o.drop_metadata {
-                    "Ãœstveri Sil âœ“"
+                    "Üstveri Sil ✓"
                 } else {
-                    "Ãœstveri Koru"
+                    "Üstveri Koru"
                 },
                 false,
                 cx.listener(|this, _, _, cx| {
@@ -4271,12 +4250,12 @@ impl VidShrinkApp {
             .child(action_button(
                 "flt-transpose",
                 match o.transpose {
-                    TransposeMode::None => "DÃ¶ndÃ¼r: Yok",
-                    TransposeMode::Clockwise => "DÃ¶ndÃ¼r: 90Â° SaÄŸ",
-                    TransposeMode::CounterClockwise => "DÃ¶ndÃ¼r: 90Â° Sol",
-                    TransposeMode::UpsideDown => "DÃ¶ndÃ¼r: 180Â°",
-                    TransposeMode::FlipHorizontal => "DÃ¶ndÃ¼r: Yatay Ayna",
-                    TransposeMode::FlipVertical => "DÃ¶ndÃ¼r: Dikey Ayna",
+                    TransposeMode::None => "Döndür: Yok",
+                    TransposeMode::Clockwise => "Döndür: 90° Sağ",
+                    TransposeMode::CounterClockwise => "Döndür: 90° Sol",
+                    TransposeMode::UpsideDown => "Döndür: 180°",
+                    TransposeMode::FlipHorizontal => "Döndür: Yatay Ayna",
+                    TransposeMode::FlipVertical => "Döndür: Dikey Ayna",
                 },
                 false,
                 cx.listener(|this, _, _, cx| {
@@ -4295,9 +4274,9 @@ impl VidShrinkApp {
             .child(action_button(
                 "flt-denoise",
                 match o.denoise {
-                    DenoiseFilter::Off => "GÃ¼rÃ¼ltÃ¼: Yok",
-                    DenoiseFilter::Hqdn3d => "GÃ¼rÃ¼ltÃ¼: HÄ±zlÄ±",
-                    DenoiseFilter::NlMeans => "GÃ¼rÃ¼ltÃ¼: NLMeans",
+                    DenoiseFilter::Off => "Gürültü: Yok",
+                    DenoiseFilter::Hqdn3d => "Gürültü: Hızlı",
+                    DenoiseFilter::NlMeans => "Gürültü: NLMeans",
                 },
                 false,
                 cx.listener(|this, _, _, cx| {
@@ -4316,7 +4295,7 @@ impl VidShrinkApp {
                     SharpenMode::Off => "Keskinlik: Yok",
                     SharpenMode::Light => "Keskinlik: Hafif",
                     SharpenMode::Medium => "Keskinlik: Orta",
-                    SharpenMode::Strong => "Keskinlik: GÃ¼Ã§lÃ¼",
+                    SharpenMode::Strong => "Keskinlik: Güçlü",
                 },
                 false,
                 cx.listener(|this, _, _, cx| {
@@ -4333,9 +4312,9 @@ impl VidShrinkApp {
             .child(action_button(
                 "flt-deint",
                 match o.deinterlace {
-                    DeinterlaceMode::Auto => "Tarama Ã‡Ã¶z: Oto",
-                    DeinterlaceMode::Off => "Tarama Ã‡Ã¶z: Yok",
-                    DeinterlaceMode::On => "Tarama Ã‡Ã¶z: AÃ§Ä±k",
+                    DeinterlaceMode::Auto => "Tarama Çöz: Oto",
+                    DeinterlaceMode::Off => "Tarama Çöz: Yok",
+                    DeinterlaceMode::On => "Tarama Çöz: Açık",
                 },
                 false,
                 cx.listener(|this, _, _, cx| {
@@ -4351,7 +4330,7 @@ impl VidShrinkApp {
             .child(action_button(
                 "flt-gray",
                 if o.grayscale {
-                    "Siyah-Beyaz âœ“"
+                    "Siyah-Beyaz ✓"
                 } else {
                     "Siyah-Beyaz"
                 },
@@ -4364,7 +4343,7 @@ impl VidShrinkApp {
             ))
             .child(action_button(
                 "flt-ab-trim",
-                "OynatÄ±cÄ± A-B AralÄ±ÄŸÄ±nÄ± Al",
+                "Oynatıcı A-B Aralığını Al",
                 false,
                 cx.listener(|this, _, _, cx| {
                     if let (Some(a), Some(b)) = (this.ab_loop_a, this.ab_loop_b)
@@ -4374,14 +4353,12 @@ impl VidShrinkApp {
                         this.shrink_options.trim_end_sec = Some(b);
                         this.refresh_shrink_preview();
                         this.show_osd(format!(
-                            "KÄ±rpma aralÄ±ÄŸÄ± alÄ±ndÄ±: {} â€“ {}",
+                            "Kırpma aralığı alındı: {} – {}",
                             format_seconds(a),
                             format_seconds(b)
                         ));
                     } else {
-                        this.show_osd(
-                            "Ã–nce OynatÄ±cÄ±da L tuÅŸuyla A ve B noktalarÄ±nÄ± iÅŸaretleyin.",
-                        );
+                        this.show_osd("Önce Oynatıcıda L tuşuyla A ve B noktalarını işaretleyin.");
                     }
                     cx.notify();
                 }),
@@ -4390,7 +4367,7 @@ impl VidShrinkApp {
                 (o.trim_start_sec.is_some() || o.trim_end_sec.is_some()).then(|| {
                     action_button(
                         "flt-ab-clear",
-                        "KÄ±rpmayÄ± Temizle",
+                        "Kırpmayı Temizle",
                         false,
                         cx.listener(|this, _, _, cx| {
                             this.shrink_options.trim_start_sec = None;
@@ -4415,7 +4392,7 @@ impl VidShrinkApp {
                 .text_size(sp(tema::FONT_SIZE_1 - 2.0))
                 .text_color(pal.text_body.to_hsla())
                 .child(SharedString::from(format!(
-                    "CanlÄ± Plan ({})  Â·  {} {}Ã—{} {:.1} fps / {} ({:.2} MB) â†’ {} [{}] {}Ã—{} {:.1} fps Â· {} kb/s video Â· {} kb/s ses Â· tahmini kalite {:.0}",
+                    "Canlı Plan ({})  ·  {} {}×{} {:.1} fps / {} ({:.2} MB) → {} [{}] {}×{} {:.1} fps · {} kb/s video · {} kb/s ses · tahmini kalite {:.0}",
                     pv.regime_label,
                     pv.source_codec,
                     pv.source_width,
@@ -4435,7 +4412,7 @@ impl VidShrinkApp {
             if let (Some(a), Some(b)) = (o.trim_start_sec, o.trim_end_sec) {
                 box_el = box_el.child(div().text_color(pal.renk_1.to_hsla()).child(
                     SharedString::from(format!(
-                        "â€¢ KÄ±rpma: {} â€“ {}",
+                        "• Kırpma: {} – {}",
                         format_seconds(a),
                         format_seconds(b)
                     )),
@@ -4445,7 +4422,7 @@ impl VidShrinkApp {
                 box_el = box_el.child(
                     div()
                         .text_color(pal.text_muted.to_hsla())
-                        .child(SharedString::from(format!("â€¢ {note}"))),
+                        .child(SharedString::from(format!("• {note}"))),
                 );
             }
             Some(box_el)
@@ -4457,7 +4434,7 @@ impl VidShrinkApp {
                     .bg(pal.surface.to_hsla())
                     .text_size(sp(tema::FONT_SIZE_1 - 2.0))
                     .text_color(pal.danger_text.to_hsla())
-                    .child(SharedString::from(format!("Plan hatasÄ±: {err}")))
+                    .child(SharedString::from(format!("Plan hatası: {err}")))
             })
         };
 
@@ -4467,7 +4444,7 @@ impl VidShrinkApp {
                 div()
                     .text_size(sp(tema::FONT_SIZE_1 - 2.0))
                     .text_color(pal.text_muted.to_hsla())
-                    .child("HenÃ¼z dosya eklenmedi. SeÃ§in veya buraya sÃ¼rÃ¼kleyin (Ã§oklu seÃ§im desteklenir)."),
+                    .child("Henüz dosya eklenmedi. Seçin veya buraya sürükleyin (çoklu seçim desteklenir)."),
             );
         } else if !items.is_empty() {
             for (idx, it) in items.iter().enumerate() {
@@ -4478,19 +4455,14 @@ impl VidShrinkApp {
                     .unwrap_or("dosya");
                 let text = if let Some(ref _out) = it.output_path {
                     format!(
-                        "{} â€” {} ({:.2} MB â†’ {:.2} MB)",
+                        "{} — {} ({:.2} MB → {:.2} MB)",
                         fname,
                         it.status.label(),
                         it.input_mb,
                         it.output_mb
                     )
                 } else {
-                    format!(
-                        "{} â€” {} ({:.2} MB)",
-                        fname,
-                        it.status.label(),
-                        it.input_mb
-                    )
+                    format!("{} — {} ({:.2} MB)", fname, it.status.label(), it.input_mb)
                 };
                 let mut row = div()
                     .p(px(tema::SPACE_2))
@@ -4544,7 +4516,7 @@ impl VidShrinkApp {
                         ))
                         .child(action_button(
                             if idx == 0 { "q-rev-0" } else { "q-rev-n" },
-                            "KlasÃ¶rde",
+                            "Klasörde",
                             false,
                             cx.listener(move |this, _, _, _cx| {
                                 this.reveal_in_folder(&p_reveal);
@@ -4576,7 +4548,7 @@ impl VidShrinkApp {
                         .text_size(sp(tema::FONT_SIZE_1 - 2.0))
                         .text_color(pal.text_body.to_hsla())
                         .child(SharedString::from(format!(
-                            "{name} ({mb:.2} MB) â€” Bekliyor"
+                            "{name} ({mb:.2} MB) — Bekliyor"
                         )))
                         .child(
                             div()
@@ -4595,7 +4567,7 @@ impl VidShrinkApp {
                                         cx.notify();
                                     }
                                 }))
-                                .child("Ã—"),
+                                .child("×"),
                         ),
                 );
             }
@@ -4605,10 +4577,10 @@ impl VidShrinkApp {
             let pct = (p.fraction * 100.0).clamp(0.0, 100.0);
             let rem = p
                 .remaining
-                .map(|r| format!(" Â· kalan {} sn", r.as_secs()))
+                .map(|r| format!(" · kalan {} sn", r.as_secs()))
                 .unwrap_or_default();
             let size_text = if p.output_mb > 0.0 {
-                format!(" Â· {:.2} MB", p.output_mb)
+                format!(" · {:.2} MB", p.output_mb)
             } else {
                 String::new()
             };
@@ -4660,7 +4632,7 @@ impl VidShrinkApp {
             .map(|res| {
                 let summary = if let Some(path) = &res.output_path {
                     format!(
-                        "{}: {:.2} MB â†’ {:.2} MB (hedef {:.1} MB)\nÃ‡Ä±ktÄ±: {}",
+                        "{}: {:.2} MB → {:.2} MB (hedef {:.1} MB)\nÇıktı: {}",
                         res.status.label(),
                         res.input_mb,
                         res.output_mb,
@@ -4701,7 +4673,7 @@ impl VidShrinkApp {
                             .gap(px(tema::SPACE_2))
                             .child(action_button(
                                 "btn-shrink-open-player",
-                                "Ã‡Ä±ktÄ±yÄ± OynatÄ±cÄ±da AÃ§",
+                                "Çıktıyı Oynatıcıda Aç",
                                 false,
                                 cx.listener(move |this, _, _, cx| {
                                     this.pause_compare_internal();
@@ -4710,7 +4682,7 @@ impl VidShrinkApp {
                             ))
                             .child(action_button(
                                 "btn-shrink-compare",
-                                "Kaynak â†” Ã‡Ä±ktÄ± KarÅŸÄ±laÅŸtÄ±r (A/B)",
+                                "Kaynak ↔ Çıktı Karşılaştır (A/B)",
                                 true,
                                 cx.listener(move |this, _, _, cx| {
                                     this.open_compare_panel(
@@ -4749,7 +4721,7 @@ impl VidShrinkApp {
                             .text_size(sp(tema::FONT_SIZE_3))
                             .font_weight(FontWeight::BOLD)
                             .text_color(pal.renk_1.to_hsla())
-                            .child("Videoyu Hedef Boyuta KÃ¼Ã§Ã¼lt"),
+                            .child("Videoyu Hedef Boyuta Küçült"),
                     )
                     .child(
                         div()
@@ -4769,7 +4741,7 @@ impl VidShrinkApp {
                             ))
                             .child(action_button(
                                 "btn-shrink-clear",
-                                "KuyruÄŸu Temizle",
+                                "Kuyruğu Temizle",
                                 false,
                                 cx.listener(|this, _, _, cx| {
                                     if !this.shrink_handle.as_ref().is_some_and(|h| h.snapshot().0)
@@ -4833,7 +4805,7 @@ impl VidShrinkApp {
                                     .child(SharedString::from(if self.shrink_size_editing {
                                         format!("{}|", self.shrink_size_text)
                                     } else {
-                                        "Yazarak gir (Ã¶rn. 25, 1.5GB)".to_string()
+                                        "Yazarak gir (örn. 25, 1.5GB)".to_string()
                                     })),
                             ),
                     )
@@ -4856,16 +4828,16 @@ impl VidShrinkApp {
                 .child(action_button(
                     "btn-shrink-start",
                     if running {
-                        "Ã‡alÄ±ÅŸÄ±yor..."
+                        "Çalışıyor..."
                     } else {
-                        "KÃ¼Ã§Ã¼ltmeyi BaÅŸlat"
+                        "Küçültmeyi Başlat"
                     },
                     true,
                     cx.listener(|this, _, _, cx| this.start_shrink(cx)),
                 ))
                 .child(action_button(
                     "btn-shrink-cancel",
-                    "Ä°ptal Et",
+                    "İptal Et",
                     false,
                     cx.listener(|this, _, _, cx| this.cancel_shrink(cx)),
                 )),
@@ -4929,9 +4901,9 @@ impl VidShrinkApp {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.renk_1.to_hsla())
                                 .child(SharedString::from(format!(
-                                    "{}  Â·  {:.2} MB â†’ {:.2} MB ({pct_delta:+.1}%)",
+                                    "{}  ·  {:.2} MB → {:.2} MB ({pct_delta:+.1}%)",
                                     if cmp.showing_output {
-                                        "Ã‡IKTI (B)"
+                                        "ÇIKTI (B)"
                                     } else {
                                         "KAYNAK (A)"
                                     },
@@ -4941,7 +4913,7 @@ impl VidShrinkApp {
                         )
                         .child(action_button(
                             "btn-cmp-close",
-                            "KarÅŸÄ±laÅŸtÄ±rmayÄ± Kapat",
+                            "Karşılaştırmayı Kapat",
                             false,
                             cx.listener(|this, _, window, cx| this.close_compare_panel(window, cx)),
                         )),
@@ -5016,7 +4988,7 @@ impl VidShrinkApp {
                                 ))
                                 .child(action_button(
                                     "btn-cmp-step-back",
-                                    "â—€|",
+                                    "◀|",
                                     false,
                                     cx.listener(|this, _, _, _cx| {
                                         if let Some(ref cmp) = this.compare {
@@ -5026,7 +4998,7 @@ impl VidShrinkApp {
                                 ))
                                 .child(action_button(
                                     "btn-cmp-step-fwd",
-                                    "|â–¶",
+                                    "|▶",
                                     false,
                                     cx.listener(|this, _, _, _cx| {
                                         if let Some(ref cmp) = this.compare {
@@ -5037,9 +5009,9 @@ impl VidShrinkApp {
                                 .child(action_button(
                                     "btn-cmp-toggle",
                                     if cmp.showing_output {
-                                        "KaynaÄŸÄ± GÃ¶ster (A)"
+                                        "Kaynağı Göster (A)"
                                     } else {
-                                        "Ã‡Ä±ktÄ±yÄ± GÃ¶ster (B)"
+                                        "Çıktıyı Göster (B)"
                                     },
                                     false,
                                     cx.listener(|this, _, _, cx| this.toggle_compare_source(cx)),
@@ -5186,7 +5158,7 @@ impl Render for VidShrinkApp {
                 } else {
                     self.player_playing = false;
                     self.focus.release(SurfaceId::Player);
-                    self.status_line = "Oynatma tamamlandÄ±.".to_string();
+                    self.status_line = "Oynatma tamamlandı.".to_string();
                 }
             }
         }
@@ -5308,12 +5280,12 @@ impl Render for VidShrinkApp {
             AppTab::Editor => self.render_editor_tab(cx),
             AppTab::Shrink => self.render_shrink_tab(cx),
             AppTab::Convert => self.render_placeholder_tab(
-                "DÃ¶nÃ¼ÅŸtÃ¼r",
-                "MP4 / MKV / WebM / ProRes / DNxHR / GIF dÃ¶nÃ¼ÅŸtÃ¼rme araÃ§larÄ± Ã§ekirdek geÃ§iÅŸinden sonra aÃ§Ä±lacak.",
+                "Dönüştür",
+                "MP4 / MKV / WebM / ProRes / DNxHR / GIF dönüştürme araçları çekirdek geçişinden sonra açılacak.",
             ),
             AppTab::Recorder => self.render_placeholder_tab(
                 "Kaydedici",
-                "Ekran, pencere ve bÃ¶lge kaydÄ± sekme iÃ§i kompakt dÃ¼zenle baÄŸlanacak.",
+                "Ekran, pencere ve bölge kaydı sekme içi kompakt düzenle bağlanacak.",
             ),
             AppTab::Settings => self.render_settings_tab(cx),
         };
@@ -5418,19 +5390,19 @@ impl Render for VidShrinkApp {
 
         if self.show_shortcuts_help {
             let rows = [
-                ("Space / Sol TÄ±k", "Oynat / Duraklat"),
-                ("Ã‡ift TÄ±k / F11", "Tam Ekran"),
-                ("BasÄ±lÄ± Tut (0.5 sn)", "2.0Ã— GeÃ§ici HÄ±z"),
-                ("Tekerlek / â†‘â†“", "Ses Â±%5"),
-                ("Ctrl + Tekerlek / Alt+0", "YakÄ±nlaÅŸtÄ±rma / SÄ±fÄ±rla"),
-                ("Shift + Tekerlek / â†â†’", "Atlama (Â±2s / Â±5s / Â±30s)"),
-                ("Ctrl+G / Ctrl+U", "Zamana Git / URL AkÄ±ÅŸ AÃ§"),
-                ("B / Shift+[ / Shift+]", "Yer Ä°mi Ekle / Ã–nceki / Sonraki"),
-                ("A / R / L", "En-Boy / 90Â° DÃ¶ndÃ¼r / A-B DÃ¶ngÃ¼"),
-                ("G / P / I", "GeliÅŸmiÅŸ Ã‡ekmece / Liste / Bilgi"),
-                ("Ctrl+= / Ctrl+- / Ctrl+0", "ArayÃ¼z Ã–lÃ§eÄŸi"),
-                ("Tab (KÃ¼Ã§Ã¼lt A/B)", "Kaynak â†” Ã‡Ä±ktÄ± GeÃ§iÅŸi"),
-                ("F1 / ?", "Bu Rehberi AÃ§ / Kapat"),
+                ("Space / Sol Tık", "Oynat / Duraklat"),
+                ("Çift Tık / F11", "Tam Ekran"),
+                ("Basılı Tut (0.5 sn)", "2.0× Geçici Hız"),
+                ("Tekerlek / ↑↓", "Ses ±%5"),
+                ("Ctrl + Tekerlek / Alt+0", "Yakınlaştırma / Sıfırla"),
+                ("Shift + Tekerlek / ←→", "Atlama (±2s / ±5s / ±30s)"),
+                ("Ctrl+G / Ctrl+U", "Zamana Git / URL Akış Aç"),
+                ("B / Shift+[ / Shift+]", "Yer İmi Ekle / Önceki / Sonraki"),
+                ("A / R / L", "En-Boy / 90° Döndür / A-B Döngü"),
+                ("G / P / I", "Gelişmiş Çekmece / Liste / Bilgi"),
+                ("Ctrl+= / Ctrl+- / Ctrl+0", "Arayüz Ölçeği"),
+                ("Tab (Küçült A/B)", "Kaynak ↔ Çıktı Geçişi"),
+                ("F1 / ?", "Bu Rehberi Aç / Kapat"),
             ];
             let mut body_rows = div().flex().flex_col().gap(px(tema::SPACE_1));
             for (k, v) in rows {
@@ -5479,7 +5451,7 @@ impl Render for VidShrinkApp {
                                             .text_size(sp(tema::FONT_SIZE_2))
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(pal.renk_1.to_hsla())
-                                            .child("KÄ±sayollar Rehberi"),
+                                            .child("Kısayollar Rehberi"),
                                     )
                                     .child(action_button(
                                         "btn-help-close",
@@ -5533,7 +5505,7 @@ fn slider_step_row(
                 .flex()
                 .flex_row()
                 .gap(px(tema::SPACE_1))
-                .child(action_button(id_prefix, "âˆ’", false, on_dec))
+                .child(action_button(id_prefix, "−", false, on_dec))
                 .child(action_button(
                     match id_prefix {
                         "pic-br" => "pic-br-inc",

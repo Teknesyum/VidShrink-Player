@@ -27,10 +27,10 @@ impl AppTab {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Player => "OynatÄ±cÄ±",
-            Self::Editor => "DÃ¼zenleyici",
-            Self::Shrink => "KÃ¼Ã§Ã¼lt",
-            Self::Convert => "DÃ¶nÃ¼ÅŸtÃ¼r",
+            Self::Player => "Oynatıcı",
+            Self::Editor => "Düzenleyici",
+            Self::Shrink => "Küçült",
+            Self::Convert => "Dönüştür",
             Self::Recorder => "Kaydedici",
             Self::Settings => "Ayarlar",
         }
@@ -325,7 +325,7 @@ pub fn render_title_bar<V: 'static>(
         .justify_center()
         .text_size(sp(tema::FONT_SIZE_2))
         .text_color(pal.text_body.to_hsla())
-        .child("Ã—");
+        .child("×");
 
     if props.interactive {
         min_btn = min_btn
