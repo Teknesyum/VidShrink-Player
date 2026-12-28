@@ -19,11 +19,12 @@ internal static partial class Program
             var working = encoders[(Array.IndexOf(rates, hz) + cap + 1201) % encoders.Length];
             var width = cap == 23 ? 3 : 1921;
             var height = cap == 60 ? 3 : 1081;
-            var machine = new RecorderMachine(width, height, hz, 8, working, cap);
+            const int cpuCores = 8;
+            var machine = new RecorderMachine(width, height, hz, cpuCores, working, cap);
             var choices = RecorderAutoPlan.Candidates(machine);
             var hzText = hz.ToString("R", CultureInfo.InvariantCulture);
             yaz("oto", $"hz-{hzText}-tavan-{cap}", new { machine.CaptureWidth, machine.CaptureHeight,
-                refreshHz = hzText, machine.CpuCores, machine.WorkingEncoders, machine.MaxCaptureFps, request = KayitIstegi(r) },
+                refreshHz = hzText, cpuCores, machine.WorkingEncoders, machine.MaxCaptureFps, request = KayitIstegi(r) },
                 new { choices, applied = choices.Select(c => KayitIstegi(RecorderAutoPlan.Apply(r, c))) });
         }
 
