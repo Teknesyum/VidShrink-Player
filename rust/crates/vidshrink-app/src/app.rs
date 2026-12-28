@@ -12,7 +12,7 @@ use crate::storage::{AppSettings, PlaybackHistory, PlayerQueueStore, app_data_di
 use gpui::{
     AnyElement, Bounds, ClickEvent, ClipboardItem, ElementInputHandler, EntityInputHandler,
     ExternalPaths, FocusHandle, FontWeight, ImageSource, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ObjectFit, PathPromptOptions, Pixels, Render, RenderImage,
+    MouseMoveEvent, MouseUpEvent, ObjectFit, PathPromptOptions, Pixels, Render, RenderImage, Role,
     ScrollDelta, ScrollEvent, SharedString, UTF16Selection, Window, WindowAppearance, canvas, div,
     img, prelude::*, px,
 };
@@ -259,6 +259,7 @@ pub struct VidShrinkApp {
     history_filter: String,
     history_filter_editing: bool,
     marked_ime_text: Option<String>,
+    kbd_focus_index: Option<usize>,
     app_started_at: Instant,
 }
 
@@ -418,6 +419,7 @@ impl VidShrinkApp {
             history_filter: String::new(),
             history_filter_editing: false,
             marked_ime_text: None,
+            kbd_focus_index: None,
             app_started_at: now,
         };
 
@@ -816,6 +818,7 @@ impl VidShrinkApp {
             self.persist_history();
         }
         self.active_tab = tab;
+        self.kbd_focus_index = None;
         self.update_chrome_target();
         cx.notify();
     }
@@ -1564,7 +1567,30 @@ impl VidShrinkApp {
         }
 
         if ctrl {
+            let shift = ev.keystroke.modifiers.shift;
             match key {
+                "1" | "2" | "3" | "4" | "5" | "6" => {
+                    if let Ok(idx) = key.parse::<usize>()
+                        && let Some(&target_tab) = AppTab::ALL.get(idx - 1)
+                    {
+                        self.switch_tab(target_tab, window, cx);
+                        return;
+                    }
+                }
+                "tab" => {
+                    let cur = AppTab::ALL
+                        .iter()
+                        .position(|t| *t == self.active_tab)
+                        .unwrap_or(0);
+                    let len = AppTab::ALL.len();
+                    let next = if shift {
+                        (cur + len - 1) % len
+                    } else {
+                        (cur + 1) % len
+                    };
+                    self.switch_tab(AppTab::ALL[next], window, cx);
+                    return;
+                }
                 "g" => {
                     self.player_prompt = Some(PlayerPrompt::GoToTime(String::new()));
                     cx.notify();
@@ -1594,6 +1620,120 @@ impl VidShrinkApp {
         if self.active_tab == AppTab::Shrink && key == "tab" && self.compare.is_some() {
             self.toggle_compare_source(cx);
             return;
+        }
+
+        if matches!(self.active_tab, AppTab::Shrink | AppTab::Settings) && !ctrl && !alt {
+            let labels: &[&str] = if self.active_tab == AppTab::Shrink {
+                &[
+                    "Dosya Ekle",
+                    "Hedef Boyut Yaz",
+                    "Kodek Değiştir",
+                    "Amaç Değiştir",
+                    "Hız Değiştir",
+                    "Ölçüm Aç/Kapat",
+                    "Küçültmeyi Başlat",
+                    "İptal Et",
+                ]
+            } else {
+                &[
+                    "Donanım Çözme",
+                    "HDR Ton Eşleme",
+                    "İndirgenmiş Hareket",
+                    "Ortam Tuşları",
+                    "Otomatik Devam",
+                    "Sistem Temasını İzle",
+                    "Sonraki Tema",
+                    "Varsayılana Sıfırla",
+                ]
+            };
+            if key == "tab" {
+                let len = labels.len();
+                let next = match (self.kbd_focus_index, ev.keystroke.modifiers.shift) {
+                    (None, false) => 0,
+                    (None, true) => len - 1,
+                    (Some(i), false) => (i + 1) % len,
+                    (Some(i), true) => (i + len - 1) % len,
+                };
+                self.kbd_focus_index = Some(next);
+                self.status_line = format!("Klavye odağı: {}", labels[next]);
+                cx.notify();
+                return;
+            }
+            if matches!(key, "enter" | "space")
+                && let Some(idx) = self.kbd_focus_index
+            {
+                if self.active_tab == AppTab::Shrink {
+                    match idx {
+                        0 => self.open_shrink_dialog(cx),
+                        1 => {
+                            self.shrink_size_editing = true;
+                            self.shrink_size_text = format!("{:.0}", self.shrink_options.target_mb);
+                        }
+                        2 => {
+                            let cur = ShrinkCodec::ALL
+                                .iter()
+                                .position(|c| *c == self.shrink_options.codec)
+                                .unwrap_or(0);
+                            let next = ShrinkCodec::ALL[(cur + 1) % ShrinkCodec::ALL.len()];
+                            self.shrink_options.codec = next;
+                            self.settings.shrink_codec = format!("{next:?}");
+                            self.persist_settings();
+                            self.refresh_shrink_preview();
+                        }
+                        3 => {
+                            self.shrink_options.intent = match self.shrink_options.intent {
+                                Intent::Sharing => Intent::Archive,
+                                Intent::Archive => Intent::SocialMedia,
+                                Intent::SocialMedia => Intent::Sharing,
+                            };
+                            self.refresh_shrink_preview();
+                        }
+                        4 => {
+                            self.shrink_options.speed_mode = match self.shrink_options.speed_mode {
+                                SpeedMode::Quality => SpeedMode::Fast,
+                                SpeedMode::Fast => SpeedMode::Quality,
+                            };
+                            self.refresh_shrink_preview();
+                        }
+                        5 => {
+                            self.shrink_options.measure = !self.shrink_options.measure;
+                            self.refresh_shrink_preview();
+                        }
+                        6 => self.start_shrink(cx),
+                        7 => self.cancel_shrink(cx),
+                        _ => {}
+                    }
+                } else {
+                    match idx {
+                        0 => self.toggle_hwdec(cx),
+                        1 => self.toggle_tone_mapping(cx),
+                        2 => self.toggle_reduced_motion(cx),
+                        3 => self.toggle_media_controls(cx),
+                        4 => self.toggle_auto_resume(cx),
+                        5 => {
+                            self.settings.theme_follow_system = !self.settings.theme_follow_system;
+                            self.apply_active_theme(window);
+                            self.persist_settings();
+                        }
+                        6 => {
+                            let list = palettes();
+                            let cur = palette().name;
+                            let pos = list.iter().position(|p| p.name == cur).unwrap_or(0);
+                            let next = &list[(pos + 1) % list.len()];
+                            self.settings.theme_name = next.name.to_string();
+                            self.settings.theme_chosen_by_user = true;
+                            self.settings.theme_follow_system = false;
+                            use_palette(next.name);
+                            self.persist_settings();
+                            self.show_osd(format!("Tema: {}", next.title));
+                        }
+                        7 => self.reset_settings(cx),
+                        _ => {}
+                    }
+                }
+                cx.notify();
+                return;
+            }
         }
 
         if self.active_tab == AppTab::Player {
@@ -1934,6 +2074,9 @@ impl VidShrinkApp {
         let controls_overlay = if show_bottom {
             let seek_track = div()
                 .id("player-seek-track")
+                .role(Role::Slider)
+                .aria_label("Oynatma konumu")
+                .aria_numeric_value(pos)
                 .relative()
                 .w_full()
                 .h(px(tema::SPACE_3))
@@ -3178,6 +3321,8 @@ impl VidShrinkApp {
                         .child(
                             div()
                                 .id("hist-filter-input")
+                                .role(Role::TextInput)
+                                .aria_label("Geçmişte ara")
                                 .cursor_pointer()
                                 .px(px(tema::SPACE_2))
                                 .py(px(tema::SPACE_1 * 0.5))
@@ -3760,6 +3905,9 @@ impl VidShrinkApp {
             };
             let chip = div()
                 .id(SharedString::from(format!("theme-{name}")))
+                .role(Role::Button)
+                .aria_label(SharedString::from(format!("Tema: {}", p.title)))
+                .aria_selected(selected)
                 .cursor_pointer()
                 .px(px(tema::SPACE_2 + 2.0))
                 .py(px(tema::SPACE_1))
@@ -5275,6 +5423,8 @@ impl VidShrinkApp {
                             .child(
                                 div()
                                     .id("shrink-size-input")
+                                    .role(Role::TextInput)
+                                    .aria_label("Hedef boyut girişi")
                                     .cursor_pointer()
                                     .px(px(tema::SPACE_2))
                                     .py(px(tema::SPACE_1 * 0.5))
@@ -5425,6 +5575,9 @@ impl VidShrinkApp {
                 .child(
                     div()
                         .id("cmp-seek-track")
+                        .role(Role::Slider)
+                        .aria_label("Karşılaştırma konumu")
+                        .aria_numeric_value(pos)
                         .cursor_pointer()
                         .w_full()
                         .h(px(tema::SPACE_3))
@@ -5956,6 +6109,9 @@ impl Render for VidShrinkApp {
                     .justify_center()
                     .child(
                         div()
+                            .id("shortcuts-dialog")
+                            .role(Role::Dialog)
+                            .aria_label("Kısayollar Rehberi")
                             .w(px(520.0))
                             .p(px(tema::SPACE_4))
                             .rounded(px(tema::RADIUS))
@@ -6187,6 +6343,8 @@ fn action_button(
     let pal = palette();
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(label)
         .cursor_pointer()
         .px(px(tema::SPACE_3))
         .py(px(tema::SPACE_1 + 2.0))
