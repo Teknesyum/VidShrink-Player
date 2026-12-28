@@ -102,6 +102,22 @@ impl PlayerSurfaceState {
         }
         self.last_serial = 0;
     }
+
+    #[cfg(test)]
+    fn reset_for_device_recovery(&mut self, window: Option<&mut Window>) {
+        if let Some(w) = window {
+            if let Some(old) = self.retired_image.take() {
+                let _ = w.drop_image(old);
+            }
+            if let Some(curr) = self.current_image.take() {
+                let _ = w.drop_image(curr);
+            }
+        } else {
+            self.retired_image = None;
+            self.current_image = None;
+        }
+        self.last_serial = 0;
+    }
 }
 
 struct ComparisonState {
@@ -6418,4 +6434,25 @@ fn format_seconds(secs: f64) -> String {
 #[allow(dead_code)]
 fn _path_exists(p: &Path) -> bool {
     p.exists()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn simulated_device_loss_resets_surface_without_losing_upload_counter() {
+        let mut surface = PlayerSurfaceState {
+            frames_uploaded: 10,
+            redraws_uploaded: 2,
+            last_serial: 42,
+            ..PlayerSurfaceState::default()
+        };
+        surface.reset_for_device_recovery(None);
+        assert_eq!(surface.last_serial, 0);
+        assert!(surface.current_image.is_none());
+        assert!(surface.retired_image.is_none());
+        assert_eq!(surface.frames_uploaded, 10);
+        assert_eq!(surface.redraws_uploaded, 2);
+    }
 }
