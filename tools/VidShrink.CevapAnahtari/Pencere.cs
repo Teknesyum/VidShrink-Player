@@ -244,6 +244,23 @@ internal static partial class Program
             var taslak = new EncodePlan { Width = en, Height = boy, Fps = fps, HdrVideoFilter = hdr };
             Yaz(new { tur = "suzgec", hdr, en, boy, fps, sonuc = Gizli(c, "BuildFilter", Kaynak(1920, 1080, 60, 60), taslak) });
         }
+        var aralik = (double)c.GetField("CrfGap", BindingFlags.Static | BindingFlags.NonPublic)!.GetRawConstantValue()!;
+        foreach (var kodek in new[] { "libx264", "libx265", "libsvtav1", "libvpx-vp9", "h264_nvenc", "hevc_nvenc", "av1_nvenc", "h264_qsv", "hevc_amf" })
+        foreach (var (crf, bitHizi) in new (int?, int)[] { (null, 0), (null, 90), (null, 900), (null, 4500), (null, 60000), (0, 0), (18, 0), (47, 0), (48, 0), (59, 0), (60, 0), (63, 0) })
+        foreach (var referans in new[] { 0.018, 0.21 })
+        {
+            var taslak = new EncodePlan { Codec = kodek, Crf = crf, VideoBitrateK = bitHizi, Width = 1280, Height = 720, Fps = 30 };
+            var profil = new ComplexityProfile { ReferenceBppf = referans, Measured = true };
+            double[]? uclar = null;
+            if (CodecModel.HasQualityScale(kodek))
+            {
+                var (min, max) = CodecModel.CrfRange(kodek);
+                var capa = Math.Clamp((double)Gizli(c, "AnchorCrf", Kaynak(1920, 1080, 60, 60), taslak, profil)!, min, max);
+                uclar = capa + aralik <= max ? [capa, capa + aralik] : [Math.Max(min, capa - aralik), capa];
+                if (uclar[1] - uclar[0] < 1.0) uclar = null;
+            }
+            Yaz(new { tur = "capa", kodek, crf, bitHizi, referans, uclar });
+        }
         return n;
     }
 }

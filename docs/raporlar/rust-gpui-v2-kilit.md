@@ -133,7 +133,7 @@ Sayılar `ag/kucult` raporundan (`docs/olcumler/rust-gpui-video-kapisi.md`), öl
 
 ### Biten
 
-- Karmaşıklık, sahne, siyah kenar ve kalibrasyon yoklamaları Rust'ta: 3360 satır C# ile aynı, üç gerçek dosyada iki sürümün çıktısı aynı. Taşınmayan: C#'ın pencere başına VMAF-NEG ölçümü (`QualityAnchor`).
+- Karmaşıklık, sahne, siyah kenar ve kalibrasyon yoklamaları Rust'ta: 3576 satır C# ile aynı, üç gerçek dosyada iki sürümün çıktısı aynı. Taşınmayan: C#'ın pencere başına VMAF-NEG ölçümü (`QualityAnchor`).
 - 37 palet `vidshrink-ui/src/paletler.rs` içinde. Karar 3'ten sapma: üreteç Teknesyum-UI'da değil `tools/VidShrink.PaletteGen` içinde, çünkü 37 paletin tohumu (`seeds.json`) VidShrink'te; Teknesyum-UI kendi temalarını taşıyor. `tema.rs` artık yalnız ölçü, süre ve yay taşır.
 - `paletler.rs` elle düzenlenmez: `dotnet run --project tools/VidShrink.PaletteGen -- rust`. CI `--denetle` ile kaymayı yakalar.
 

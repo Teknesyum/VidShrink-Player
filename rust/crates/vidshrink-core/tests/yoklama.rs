@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
+use vidshrink_core::engine::complexity::ComplexityProfile;
 use vidshrink_core::engine::filters::CropRect;
 use vidshrink_core::engine::plan::EncodePlan;
 use vidshrink_core::engine::sampling::{PacketSample, Sample, SampleWindow, SamplingPlan};
@@ -297,7 +298,12 @@ fn siyah_kenar_csharp_ile_ayni() {
 
 #[test]
 fn kalibrasyon_csharp_ile_ayni() {
-    let beklenen = [("pencere", 400), ("kalite", 78), ("suzgec", 30)];
+    let beklenen = [
+        ("pencere", 400),
+        ("kalite", 78),
+        ("suzgec", 30),
+        ("capa", 216),
+    ];
     karsilastir(
         include_str!("veri/kalibrasyon.jsonl"),
         &beklenen,
@@ -319,6 +325,27 @@ fn kalibrasyon_csharp_ile_ayni() {
             }
             "kalite" => {
                 json!({ "args": calibration::quality_args(r["kodek"].as_str().unwrap(), f(&r["q"])) })
+            }
+            "capa" => {
+                let info = MediaInfo {
+                    width: 1920,
+                    height: 1080,
+                    fps: 60.0,
+                    duration_seconds: 60.0,
+                    ..MediaInfo::default()
+                };
+                let draft = EncodePlan {
+                    codec: r["kodek"].as_str().unwrap().to_owned(),
+                    crf: r["crf"].as_i64().map(|v| v as i32),
+                    video_bitrate_k: r["bitHizi"].as_i64().unwrap() as i32,
+                    width: 1280,
+                    height: 720,
+                    fps: 30.0,
+                    ..EncodePlan::default()
+                };
+                let profile = ComplexityProfile::new(f(&r["referans"]), true);
+                let c = calibration::prepare(&info, &draft, &profile, SpeedMode::Quality, None);
+                json!({ "uclar": c.map(|c| [c.low_crf, c.high_crf]) })
             }
             _ => {
                 let info = MediaInfo {
