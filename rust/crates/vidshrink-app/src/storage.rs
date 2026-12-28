@@ -98,6 +98,9 @@ pub struct AppSettings {
     pub ui_scale: f32,
     pub shrink_target_mb: f64,
     pub shrink_codec: String,
+    pub theme_name: String,
+    pub theme_chosen_by_user: bool,
+    pub theme_follow_system: bool,
 }
 
 impl Default for AppSettings {
@@ -116,6 +119,9 @@ impl Default for AppSettings {
             ui_scale: 1.0,
             shrink_target_mb: 25.0,
             shrink_codec: "Auto".to_string(),
+            theme_name: "Teknesyum".to_string(),
+            theme_chosen_by_user: false,
+            theme_follow_system: false,
         }
     }
 }
@@ -501,6 +507,9 @@ mod tests {
             ui_scale: 1.25,
             shrink_target_mb: 16.0,
             shrink_codec: "Hevc".to_string(),
+            theme_name: "Nord".to_string(),
+            theme_chosen_by_user: true,
+            theme_follow_system: false,
         };
         s.save_to(&dir).expect("save");
         let loaded = AppSettings::load_from(&dir);

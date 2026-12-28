@@ -1,28 +1,33 @@
 use std::path::{Path, PathBuf, absolute};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
 use vidshrink_core::MediaInfo;
-use vidshrink_core::engine::calculator;
+use vidshrink_core::engine::calculator::{self, PlanResult};
+use vidshrink_core::engine::crop;
 use vidshrink_core::engine::filters::{
-    DeinterlaceMode, DenoiseFilter, SharpenMode, TransposeMode, VideoFilterOptions,
+    CropRect, DeinterlaceMode, DenoiseFilter, SharpenMode, TransposeMode, VideoFilterOptions,
 };
 use vidshrink_core::engine::options::{AdviceCode, FillPolicy, PlanOptions};
 use vidshrink_core::engine::plan::{
-    AudioChannelOverride, CodecPreference, EncodeMode, EncoderPathOverride, HdrPolicy, Intent,
+    AudioChannelOverride, CodecPreference, EncodeMode, EncodePriority, EncoderPathOverride,
+    HdrPolicy, Intent,
 };
-use vidshrink_core::engine::retry::megabytes;
+use vidshrink_core::engine::retry::{TrimPlan, TrimSide, megabytes};
 use vidshrink_core::engine::strategy::{CompressionRegime, SpeedMode};
 use vidshrink_core::engine::streams::{OutputContainer, extension_of};
 use vidshrink_core::engine::trim::TrimWindow;
 use vidshrink_core::sayi::bicim;
-use vidshrink_ffmpeg::attempts::{EncodeError, EncodeJob};
+use vidshrink_ffmpeg::attempts::{EncodeError, EncodeJob, OvershootChoice, RetryPrompt};
 use vidshrink_ffmpeg::capabilities::Capabilities;
 use vidshrink_ffmpeg::command::EncodeProgress;
+use vidshrink_ffmpeg::measure::{MeasureStage, Meter, scene_seconds};
 use vidshrink_ffmpeg::probe_media;
+use vidshrink_ffmpeg::probes::resolve_filters;
 use vidshrink_ffmpeg::runner::Runner;
 use vidshrink_ffmpeg::tools::{Cancel, Tools};
+use vidshrink_ffmpeg::trimmer;
 
 const SPACE_MULTIPLIER: f64 = 3.0;
 const SPACE_BUFFER_MB: f64 = 200.0;
@@ -51,6 +56,12 @@ impl ShrinkCodec {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShrinkCropMode {
+    Auto,
+    Conservative,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShrinkUiOptions {
     pub target_mb: f64,
@@ -75,6 +86,11 @@ pub struct ShrinkUiOptions {
     pub sharpen: SharpenMode,
     pub deinterlace: DeinterlaceMode,
     pub grayscale: bool,
+    pub measure: bool,
+    pub auto_resolve_filters: bool,
+    pub auto_crop: Option<ShrinkCropMode>,
+    pub priority: EncodePriority,
+    pub output_dir: Option<PathBuf>,
 }
 
 impl Default for ShrinkUiOptions {
@@ -102,6 +118,11 @@ impl Default for ShrinkUiOptions {
             sharpen: SharpenMode::Off,
             deinterlace: DeinterlaceMode::Auto,
             grayscale: false,
+            measure: true,
+            auto_resolve_filters: true,
+            auto_crop: None,
+            priority: EncodePriority::Normal,
+            output_dir: None,
         }
     }
 }
@@ -137,6 +158,7 @@ impl ShrinkUiOptions {
             keep_all_tracks: self.keep_all_tracks,
             drop_metadata: self.drop_metadata,
             trim,
+            priority: self.priority,
             filters: VideoFilterOptions {
                 transpose: self.transpose,
                 denoise: self.denoise,
@@ -168,6 +190,10 @@ pub struct ShrinkPreview {
     pub regime_label: &'static str,
     pub predicted_quality: f64,
     pub advice_notes: Vec<String>,
+    pub measured: bool,
+    pub calibrated: bool,
+    pub scene_count: usize,
+    pub detected_crop: Option<CropRect>,
 }
 
 fn advice_text(code: AdviceCode) -> &'static str {
@@ -198,9 +224,177 @@ fn advice_text(code: AdviceCode) -> &'static str {
 }
 
 pub struct ProbeCache {
+    pub tools: Tools,
     pub capabilities: Capabilities,
     pub info: MediaInfo,
     pub input_path: PathBuf,
+}
+
+pub struct MeasuredPlanEntry {
+    pub input_path: PathBuf,
+    pub ui_options: ShrinkUiOptions,
+    pub decided: PlanResult,
+    pub scene_seconds: Option<Vec<f64>>,
+    pub preview: ShrinkPreview,
+}
+
+#[derive(Default)]
+pub struct PreviewMeasureState {
+    pub running: bool,
+    pub stage: String,
+    pub result: Option<Result<Arc<MeasuredPlanEntry>, String>>,
+}
+
+pub struct PreviewMeasureHandle {
+    pub cancel: Cancel,
+    pub state: Arc<Mutex<PreviewMeasureState>>,
+}
+
+impl PreviewMeasureHandle {
+    pub fn start(cache: Arc<ProbeCache>, options: ShrinkUiOptions) -> Self {
+        let cancel = Cancel::default();
+        let state = Arc::new(Mutex::new(PreviewMeasureState {
+            running: true,
+            stage: "Ölçüm hazırlanıyor...".to_string(),
+            result: None,
+        }));
+        let bg_cancel = cancel.clone();
+        let bg_state = Arc::clone(&state);
+        thread::Builder::new()
+            .name("vidshrink-preview-measure".to_string())
+            .spawn(move || {
+                let res = measure_and_plan(
+                    &cache.tools,
+                    &cache.capabilities,
+                    &cache.input_path,
+                    &cache.info,
+                    &options,
+                    &bg_cancel,
+                    |stage| {
+                        let mut guard = bg_state.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.stage = stage.to_string();
+                    },
+                )
+                .map(Arc::new);
+                let mut guard = bg_state.lock().unwrap_or_else(|e| e.into_inner());
+                guard.running = false;
+                guard.result = Some(res);
+            })
+            .ok();
+        Self { cancel, state }
+    }
+
+    pub fn cancel(&self) {
+        self.cancel.cancel();
+    }
+
+    pub fn snapshot(&self) -> (bool, String, Option<Result<Arc<MeasuredPlanEntry>, String>>) {
+        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        (guard.running, guard.stage.clone(), guard.result.clone())
+    }
+}
+
+pub fn measure_and_plan(
+    tools: &Tools,
+    capabilities: &Capabilities,
+    input_path: &Path,
+    info: &MediaInfo,
+    ui_opts: &ShrinkUiOptions,
+    cancel: &Cancel,
+    mut on_stage: impl FnMut(&str),
+) -> Result<MeasuredPlanEntry, String> {
+    let mut plan_opts = ui_opts.to_plan_options(info.duration_seconds);
+    if ui_opts.auto_resolve_filters {
+        on_stage("Tarama yapısı yoklanıyor...");
+        plan_opts.filters =
+            resolve_filters(tools, info, &plan_opts.filters, cancel).map_err(|e| e.to_string())?;
+    }
+    let meter = Meter {
+        tools,
+        capabilities,
+        cancel,
+    };
+    if let Some(mode) = ui_opts.auto_crop {
+        on_stage("Siyah kenarlar aranıyor...");
+        let samples = meter.crop_samples(info).map_err(|e| e.to_string())?;
+        plan_opts.filters.crop = match mode {
+            ShrinkCropMode::Auto => crop::decide(&samples, info.width, info.height),
+            ShrinkCropMode::Conservative => {
+                crop::decide_conservative(&samples, info.width, info.height)
+            }
+        };
+    }
+    let (profile, scene_count, scene_secs) = if ui_opts.measure {
+        on_stage("Sahneler taranıyor...");
+        let scenes = meter.scenes(info).map_err(|e| e.to_string())?;
+        let prof = meter
+            .profile(info, &plan_opts, scenes.as_deref(), |st| {
+                on_stage(match st {
+                    MeasureStage::Probing => "Zorluk ölçülüyor...",
+                    MeasureStage::Calibrating => "Kalite ayarlanıyor...",
+                });
+            })
+            .map_err(|e| e.to_string())?;
+        let count = scenes.as_ref().map_or(0, Vec::len);
+        let secs = scenes.as_deref().map(scene_seconds);
+        (Some(prof), count, secs)
+    } else {
+        (None, 0, None)
+    };
+    let decided = calculator::build(info, &plan_opts, profile.as_ref(), Some(capabilities))
+        .map_err(|e| e.to_string())?;
+    let p = &decided.plan;
+    let source_mb = std::fs::metadata(input_path)
+        .map(|m| megabytes(m.len()))
+        .unwrap_or(0.0);
+    let regime = CompressionRegime::of(source_mb, ui_opts.target_mb);
+    let regime_label = match regime {
+        CompressionRegime::Light => "Hafif",
+        CompressionRegime::Balanced => "Dengeli",
+        CompressionRegime::Aggressive => "Agresif",
+        CompressionRegime::Extreme => "Aşırı",
+    };
+    let plan_mode = match p.mode {
+        EncodeMode::Crf => "CRF",
+        EncodeMode::TwoPass => "2-Geçiş",
+        EncodeMode::PassThrough => "Doğrudan Kopya",
+    };
+    let preview = ShrinkPreview {
+        source_width: info.width,
+        source_height: info.height,
+        source_fps: info.fps,
+        source_duration: info.duration_seconds,
+        source_mb,
+        source_codec: info.video_codec.clone(),
+        plan_codec: p.codec.clone(),
+        plan_mode,
+        plan_width: p.width,
+        plan_height: p.height,
+        plan_fps: p.fps,
+        video_bitrate_k: p.video_bitrate_k,
+        audio_bitrate_k: p.audio_bitrate_k,
+        regime_label,
+        predicted_quality: decided.predicted_quality,
+        advice_notes: decided
+            .advice
+            .notes
+            .iter()
+            .map(|c| advice_text(*c).to_string())
+            .collect(),
+        measured: profile.is_some(),
+        calibrated: profile
+            .as_ref()
+            .is_some_and(vidshrink_core::engine::complexity::ComplexityProfile::calibrated),
+        scene_count,
+        detected_crop: plan_opts.filters.crop,
+    };
+    Ok(MeasuredPlanEntry {
+        input_path: input_path.to_path_buf(),
+        ui_options: ui_opts.clone(),
+        decided,
+        scene_seconds: scene_secs,
+        preview,
+    })
 }
 
 impl ProbeCache {
@@ -211,55 +405,31 @@ impl ProbeCache {
         let info = probe_media(&tools, &input, false, &cancel).map_err(|e| e.to_string())?;
         let capabilities = Capabilities::load(&tools, &cancel).map_err(|e| e.to_string())?;
         Ok(Self {
+            tools,
             capabilities,
             info,
             input_path: input,
         })
     }
 
+    #[cfg(test)]
     pub fn preview(&self, opts: &ShrinkUiOptions) -> Result<ShrinkPreview, String> {
-        let plan_opts = opts.to_plan_options(self.info.duration_seconds);
-        let decided = calculator::build(&self.info, &plan_opts, None, Some(&self.capabilities))
-            .map_err(|e| e.to_string())?;
-        let p = &decided.plan;
-        let source_mb = std::fs::metadata(&self.input_path)
-            .map(|m| megabytes(m.len()))
-            .unwrap_or(0.0);
-        let regime = CompressionRegime::of(source_mb, opts.target_mb);
-        let regime_label = match regime {
-            CompressionRegime::Light => "Hafif",
-            CompressionRegime::Balanced => "Dengeli",
-            CompressionRegime::Aggressive => "Agresif",
-            CompressionRegime::Extreme => "Aşırı",
+        let cancel = Cancel::default();
+        let fast = ShrinkUiOptions {
+            measure: false,
+            auto_resolve_filters: false,
+            ..opts.clone()
         };
-        let plan_mode = match p.mode {
-            EncodeMode::Crf => "CRF",
-            EncodeMode::TwoPass => "2-Geçiş",
-            EncodeMode::PassThrough => "Doğrudan Kopya",
-        };
-        Ok(ShrinkPreview {
-            source_width: self.info.width,
-            source_height: self.info.height,
-            source_fps: self.info.fps,
-            source_duration: self.info.duration_seconds,
-            source_mb,
-            source_codec: self.info.video_codec.clone(),
-            plan_codec: p.codec.clone(),
-            plan_mode,
-            plan_width: p.width,
-            plan_height: p.height,
-            plan_fps: p.fps,
-            video_bitrate_k: p.video_bitrate_k,
-            audio_bitrate_k: p.audio_bitrate_k,
-            regime_label,
-            predicted_quality: decided.predicted_quality,
-            advice_notes: decided
-                .advice
-                .notes
-                .iter()
-                .map(|c| advice_text(*c).to_string())
-                .collect(),
-        })
+        measure_and_plan(
+            &self.tools,
+            &self.capabilities,
+            &self.input_path,
+            &self.info,
+            &fast,
+            &cancel,
+            |_| {},
+        )
+        .map(|entry| entry.preview)
     }
 }
 
@@ -333,6 +503,17 @@ impl ShrinkQueueItem {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct PendingOvershoot {
+    pub file_name: String,
+    pub attempt: u32,
+    pub max_attempts: u32,
+    pub target_mb: f64,
+    pub actual_mb: f64,
+    pub can_retry: bool,
+    pub trims: Vec<TrimPlan>,
+}
+
 #[derive(Default)]
 pub struct ShrinkJobState {
     pub running: bool,
@@ -340,15 +521,31 @@ pub struct ShrinkJobState {
     pub items: Vec<ShrinkQueueItem>,
     pub progress: Option<ShrinkProgressSnapshot>,
     pub outcome: Option<ShrinkOutcome>,
+    pub overshoot: Option<PendingOvershoot>,
+    pub overshoot_decision: Option<OvershootChoice>,
 }
 
 pub struct ShrinkBatchHandle {
     pub cancel: Cancel,
     pub state: Arc<Mutex<ShrinkJobState>>,
+    pub decision_cv: Arc<Condvar>,
 }
 
+pub type BatchSnapshot = (
+    bool,
+    Option<usize>,
+    Vec<ShrinkQueueItem>,
+    Option<ShrinkProgressSnapshot>,
+    Option<ShrinkOutcome>,
+    Option<PendingOvershoot>,
+);
+
 impl ShrinkBatchHandle {
-    pub fn start(paths: Vec<PathBuf>, options: ShrinkUiOptions) -> Self {
+    pub fn start(
+        paths: Vec<PathBuf>,
+        options: ShrinkUiOptions,
+        cached: Option<Arc<MeasuredPlanEntry>>,
+    ) -> Self {
         let cancel = Cancel::default();
         let items: Vec<ShrinkQueueItem> = paths.into_iter().map(ShrinkQueueItem::new).collect();
         let state = Arc::new(Mutex::new(ShrinkJobState {
@@ -362,10 +559,14 @@ impl ShrinkBatchHandle {
                 output_mb: 0.0,
             }),
             outcome: None,
+            overshoot: None,
+            overshoot_decision: None,
         }));
+        let decision_cv = Arc::new(Condvar::new());
 
         let bg_cancel = cancel.clone();
         let bg_state = Arc::clone(&state);
+        let bg_cv = Arc::clone(&decision_cv);
         thread::Builder::new()
             .name("vidshrink-shrink-batch".to_string())
             .spawn(move || {
@@ -392,8 +593,17 @@ impl ShrinkBatchHandle {
                         });
                         guard.items[idx].input_path.clone()
                     };
-                    let outcome = run_shrink(&input_path, &options, &bg_cancel, &bg_state);
+                    let outcome = run_shrink_with_cache(
+                        &input_path,
+                        &options,
+                        cached.as_deref(),
+                        &bg_cancel,
+                        &bg_state,
+                        Some(&bg_cv),
+                    );
                     let mut guard = bg_state.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.overshoot = None;
+                    guard.overshoot_decision = None;
                     guard.items[idx].status = outcome.status;
                     guard.items[idx].output_mb = outcome.output_mb;
                     guard.items[idx].output_path = outcome.output_path.clone();
@@ -406,22 +616,26 @@ impl ShrinkBatchHandle {
             })
             .ok();
 
-        Self { cancel, state }
+        Self {
+            cancel,
+            state,
+            decision_cv,
+        }
+    }
+
+    pub fn respond_overshoot(&self, choice: OvershootChoice) {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.overshoot_decision = Some(choice);
+        guard.overshoot = None;
+        self.decision_cv.notify_all();
     }
 
     pub fn cancel(&self) {
         self.cancel.cancel();
+        self.decision_cv.notify_all();
     }
 
-    pub fn snapshot(
-        &self,
-    ) -> (
-        bool,
-        Option<usize>,
-        Vec<ShrinkQueueItem>,
-        Option<ShrinkProgressSnapshot>,
-        Option<ShrinkOutcome>,
-    ) {
+    pub fn snapshot(&self) -> BatchSnapshot {
         let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         (
             guard.running,
@@ -429,6 +643,7 @@ impl ShrinkBatchHandle {
             guard.items.clone(),
             guard.progress.clone(),
             guard.outcome.clone(),
+            guard.overshoot.clone(),
         )
     }
 }
@@ -447,7 +662,12 @@ pub fn parse_size_mb(text: &str) -> Option<f64> {
     (mb.is_finite() && (0.1..=65536.0).contains(&mb)).then_some(mb)
 }
 
+#[cfg(test)]
 pub fn unique_output_path(input: &Path, extension: &str) -> PathBuf {
+    unique_output_path_in(input, None, extension)
+}
+
+pub fn unique_output_path_in(input: &Path, output_dir: Option<&Path>, extension: &str) -> PathBuf {
     let name = input
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -457,20 +677,53 @@ pub fn unique_output_path(input: &Path, extension: &str) -> PathBuf {
         Some(tail) if tail.eq_ignore_ascii_case("_kucult") => &name[..cut],
         _ => &name,
     };
-    let mut candidate = input.with_file_name(format!("{stem}_kucult.{extension}"));
+    let make = |file_name: String| match output_dir {
+        Some(dir) => dir.join(file_name),
+        None => input.with_file_name(file_name),
+    };
+    let mut candidate = make(format!("{stem}_kucult.{extension}"));
     let mut index = 2;
     while candidate == input || candidate.exists() {
-        candidate = input.with_file_name(format!("{stem}_kucult_{index}.{extension}"));
+        candidate = make(format!("{stem}_kucult_{index}.{extension}"));
         index += 1;
     }
     candidate
 }
 
+pub fn trim_output_manual(
+    input: &Path,
+    target_mb: f64,
+    side: TrimSide,
+) -> Result<(PathBuf, f64), String> {
+    let tools = Tools::locate(None).map_err(|e| e.to_string())?;
+    let ext = input.extension().and_then(|e| e.to_str()).unwrap_or("mp4");
+    let output = unique_output_path_in(input, input.parent(), ext);
+    let target_bytes = (target_mb * 1024.0 * 1024.0).max(1.0) as u64;
+    let cancel = Cancel::default();
+    match trimmer::trim(&tools, input, &output, target_bytes, side, &cancel) {
+        Ok(Some((_plan, bytes))) => Ok((output, megabytes(bytes))),
+        Ok(None) => Err("Kayıpsız kırpma hedef boyuta sığdıramadı.".to_string()),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+#[cfg(test)]
 pub fn run_shrink(
     input_path: &Path,
     options: &ShrinkUiOptions,
     cancel: &Cancel,
     state: &Arc<Mutex<ShrinkJobState>>,
+) -> ShrinkOutcome {
+    run_shrink_with_cache(input_path, options, None, cancel, state, None)
+}
+
+pub fn run_shrink_with_cache(
+    input_path: &Path,
+    options: &ShrinkUiOptions,
+    cached: Option<&MeasuredPlanEntry>,
+    cancel: &Cancel,
+    state: &Arc<Mutex<ShrinkJobState>>,
+    decision_cv: Option<&Arc<Condvar>>,
 ) -> ShrinkOutcome {
     let target_mb = options.target_mb;
     let input_mb = std::fs::metadata(input_path)
@@ -511,17 +764,48 @@ pub fn run_shrink(
         Ok(c) => c,
         Err(err) => return fail(err.to_string()),
     };
+    let (decided, scene_secs) =
+        match cached.filter(|c| c.input_path == input && &c.ui_options == options) {
+            Some(hit) => (hit.decided.clone(), hit.scene_seconds.clone()),
+            None => {
+                match measure_and_plan(
+                    &tools,
+                    &capabilities,
+                    &input,
+                    &info,
+                    options,
+                    cancel,
+                    |stage| {
+                        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.progress = Some(ShrinkProgressSnapshot {
+                            stage: stage.to_string(),
+                            fraction: 0.0,
+                            remaining: None,
+                            output_mb: 0.0,
+                        });
+                    },
+                ) {
+                    Ok(entry) => (entry.decided, entry.scene_seconds),
+                    Err(err) => return fail(err),
+                }
+            }
+        };
     let plan_options = options.to_plan_options(info.duration_seconds);
-    let decided = match calculator::build(&info, &plan_options, None, Some(&capabilities)) {
-        Ok(d) => d,
-        Err(err) => return fail(err.to_string()),
-    };
     let container = decided
         .plan
         .streams
         .as_ref()
         .map_or(OutputContainer::Mp4, |s| s.container);
-    let output = unique_output_path(&input, extension_of(container));
+    if let Some(dir) = options.output_dir.as_deref()
+        && let Err(err) = std::fs::create_dir_all(dir)
+    {
+        return fail(format!("Çıktı klasörü oluşturulamadı: {err}"));
+    }
+    let output = unique_output_path_in(
+        &input,
+        options.output_dir.as_deref(),
+        extension_of(container),
+    );
     let same = matches!(
         (input.canonicalize(), output.canonicalize()),
         (Ok(a), Ok(b)) if a == b
@@ -557,13 +841,49 @@ pub fn run_shrink(
         cancel,
     };
     let job = EncodeJob {
-        scene_seconds: None,
+        scene_seconds: scene_secs.as_deref(),
         info: &info,
         output: &output,
         target_mb,
         fill_policy: plan_options.fill_policy,
     };
-    let outcome = runner.encode(&job, decided.plan, Some(&mut report), None);
+    let file_name = input
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("video")
+        .to_string();
+    let mut ask_user = |prompt: &RetryPrompt| -> OvershootChoice {
+        let Some(cv) = decision_cv else {
+            return OvershootChoice::Leave;
+        };
+        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.overshoot_decision = None;
+        guard.overshoot = Some(PendingOvershoot {
+            file_name: file_name.clone(),
+            attempt: prompt.attempt,
+            max_attempts: prompt.max_attempts,
+            target_mb: prompt.target_mb,
+            actual_mb: prompt.actual_mb,
+            can_retry: prompt.can_retry(),
+            trims: prompt.trims.clone(),
+        });
+        loop {
+            if cancel.is_canceled() {
+                guard.overshoot = None;
+                return OvershootChoice::Leave;
+            }
+            if let Some(choice) = guard.overshoot_decision.take() {
+                guard.overshoot = None;
+                return choice;
+            }
+            let (next_guard, _) = cv
+                .wait_timeout(guard, Duration::from_millis(50))
+                .unwrap_or_else(|e| e.into_inner());
+            guard = next_guard;
+        }
+    };
+    let ask_opt = decision_cv.map(|_| &mut ask_user as _);
+    let outcome = runner.encode(&job, decided.plan, Some(&mut report), ask_opt);
     let result = match outcome {
         Ok(delivery) => delivery.result,
         Err(EncodeError::Canceled) => {
@@ -877,6 +1197,88 @@ mod tests {
         assert_eq!(preview.source_width, 640);
         assert_eq!(preview.source_height, 360);
         assert!(preview.plan_width > 0 && preview.plan_height > 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn measured_plan_matches_cli_exactly() {
+        let Ok(tools) = Tools::locate(None) else {
+            eprintln!("SKIPPED: ffmpeg/ffprobe bulunamadı");
+            return;
+        };
+        let dir = temp_dir("cli-parity");
+        let input = dir.join("source.mp4");
+        let created = ProcessCommand::new(&tools.ffmpeg)
+            .args([
+                "-y",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=640x360:rate=30:duration=6",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-b:v",
+                "3000k",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&input)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !created {
+            eprintln!("SKIPPED: test videosu üretilemedi");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        let cancel = Cancel::default();
+        let info = probe_media(&tools, &input, false, &cancel).expect("probe");
+        let capabilities = Capabilities::load(&tools, &cancel).expect("caps");
+        let target_mb = 0.6;
+
+        let cli_opts = PlanOptions {
+            target_mb,
+            speed_mode: SpeedMode::Quality,
+            codec: CodecPreference::Auto,
+            ..PlanOptions::default()
+        };
+        let meter = Meter {
+            tools: &tools,
+            capabilities: &capabilities,
+            cancel: &cancel,
+        };
+        let cli_scenes = meter.scenes(&info).expect("cli scenes");
+        let cli_profile = meter
+            .profile(&info, &cli_opts, cli_scenes.as_deref(), |_| {})
+            .expect("cli profile");
+        let cli_decided =
+            calculator::build(&info, &cli_opts, Some(&cli_profile), Some(&capabilities))
+                .expect("cli plan");
+        let cli_scene_secs = cli_scenes.as_deref().map(scene_seconds);
+
+        let ui_opts = ShrinkUiOptions {
+            target_mb,
+            auto_resolve_filters: false,
+            measure: true,
+            ..ShrinkUiOptions::default()
+        };
+        let ui_entry = measure_and_plan(
+            &tools,
+            &capabilities,
+            &input,
+            &info,
+            &ui_opts,
+            &cancel,
+            |_| {},
+        )
+        .expect("ui measure_and_plan");
+
+        assert!(ui_entry.preview.measured);
+        assert_eq!(ui_entry.decided.plan, cli_decided.plan);
+        assert_eq!(ui_entry.scene_seconds, cli_scene_secs);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
