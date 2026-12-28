@@ -108,6 +108,7 @@ pub struct BenchRecorder {
     pub start_frames: u64,
     pub start_overwritten: u64,
     pub start_ui_frames_uploaded: u64,
+    pub start_ui_redraws_uploaded: u64,
     pub start_vo_dropped: i64,
     pub start_dec_dropped: i64,
 }
@@ -133,12 +134,18 @@ impl BenchRecorder {
             start_frames: 0,
             start_overwritten: 0,
             start_ui_frames_uploaded: 0,
+            start_ui_redraws_uploaded: 0,
             start_vo_dropped: 0,
             start_dec_dropped: 0,
         }
     }
 
-    pub fn mark_started(&mut self, stats: &PlaybackStats, ui_frames_uploaded: u64) {
+    pub fn mark_started(
+        &mut self,
+        stats: &PlaybackStats,
+        ui_frames_uploaded: u64,
+        ui_redraws_uploaded: u64,
+    ) {
         if self.started_at.is_none() {
             let now = Instant::now();
             self.started_at = Some(now);
@@ -146,6 +153,7 @@ impl BenchRecorder {
             self.start_frames = stats.frames_rendered;
             self.start_overwritten = stats.frames_overwritten;
             self.start_ui_frames_uploaded = ui_frames_uploaded;
+            self.start_ui_redraws_uploaded = ui_redraws_uploaded;
             self.start_vo_dropped = stats.vo_dropped_frames;
             self.start_dec_dropped = stats.decoder_dropped_frames;
             self.mem_samples.push((0.0, process_working_set_mb()));
@@ -212,7 +220,12 @@ impl BenchRecorder {
             .is_some_and(|t| t.elapsed() >= Duration::from_secs(self.config.seconds))
     }
 
-    pub fn write_report(&mut self, stats: &PlaybackStats, ui_frames_uploaded: u64) {
+    pub fn write_report(
+        &mut self,
+        stats: &PlaybackStats,
+        ui_frames_uploaded: u64,
+        ui_redraws_uploaded: u64,
+    ) {
         self.finished = true;
         let elapsed = self.elapsed_secs();
         let mem_t10 = sample_at(&self.mem_samples, 10.0);
@@ -225,6 +238,7 @@ impl BenchRecorder {
             .frames_overwritten
             .saturating_sub(self.start_overwritten);
         let ui_uploaded_delta = ui_frames_uploaded.saturating_sub(self.start_ui_frames_uploaded);
+        let ui_redraws_delta = ui_redraws_uploaded.saturating_sub(self.start_ui_redraws_uploaded);
         let vo_dropped = (stats.vo_dropped_frames - self.start_vo_dropped).max(0);
         let vo_dropped_startup_0_to_10 = self
             .vo_dropped_at_t10
@@ -237,8 +251,7 @@ impl BenchRecorder {
         let dec_dropped = (stats.decoder_dropped_frames - self.start_dec_dropped).max(0);
         let total_expected = (frames_rendered + vo_dropped as u64 + dec_dropped as u64).max(1);
         let mpv_drop_pct = ((vo_dropped + dec_dropped) as f64 / total_expected as f64) * 100.0;
-        let undelivered_pct =
-            (1.0 - (ui_uploaded_delta as f64 / frames_rendered.max(1) as f64)).max(0.0) * 100.0;
+        let undelivered_pct = undelivered_percent(frames_rendered, ui_uploaded_delta);
 
         let av_offset_str = if stats.av_offset_seconds.is_finite() {
             format!("{:.4}", stats.av_offset_seconds)
@@ -253,7 +266,7 @@ impl BenchRecorder {
             .collect();
 
         let json = format!(
-            "{{\n  \"video\": \"{}\",\n  \"seconds\": {:.2},\n  \"hwdec_requested\": \"{}\",\n  \"hwdec_current\": \"{}\",\n  \"native_size\": {},\n  \"video_width\": {},\n  \"video_height\": {},\n  \"render_width\": {},\n  \"render_height\": {},\n  \"frames_rendered\": {},\n  \"ui_frames_uploaded\": {},\n  \"overwritten_frames\": {},\n  \"undelivered_percent\": {:.4},\n  \"vo_dropped_frames\": {},\n  \"vo_dropped_startup_0_to_10\": {},\n  \"vo_dropped_t10_to_end\": {},\n  \"decoder_dropped_frames\": {},\n  \"vo_delayed_frames\": {},\n  \"mpv_drop_percent\": {:.4},\n  \"mpv_render_avg_ms\": {:.3},\n  \"mpv_render_max_ms\": {:.3},\n  \"mpv_alpha_avg_ms\": {:.3},\n  \"mpv_alpha_max_ms\": {:.3},\n  \"estimated_vf_fps\": {:.2},\n  \"video_bitrate_bps\": {:.0},\n  \"av_offset_seconds\": {},\n  \"alpha_all_opaque\": {},\n  \"memory_t10_mb\": {:.2},\n  \"memory_end_mb\": {:.2},\n  \"memory_delta_mb\": {:.2},\n  \"memory_peak_mb\": {:.2},\n  \"frame_dt\": {},\n  \"frame_take\": {},\n  \"image_wrap\": {},\n  \"drop_image\": {},\n  \"render_fn\": {},\n  \"ui_probes\": [{}],\n  \"last_error\": {}\n}}\n",
+            "{{\n  \"video\": \"{}\",\n  \"seconds\": {:.2},\n  \"hwdec_requested\": \"{}\",\n  \"hwdec_current\": \"{}\",\n  \"native_size\": {},\n  \"video_width\": {},\n  \"video_height\": {},\n  \"render_width\": {},\n  \"render_height\": {},\n  \"frames_rendered\": {},\n  \"ui_frames_uploaded\": {},\n  \"ui_redraws_uploaded\": {},\n  \"overwritten_frames\": {},\n  \"undelivered_percent\": {:.4},\n  \"vo_dropped_frames\": {},\n  \"vo_dropped_startup_0_to_10\": {},\n  \"vo_dropped_t10_to_end\": {},\n  \"decoder_dropped_frames\": {},\n  \"vo_delayed_frames\": {},\n  \"mpv_drop_percent\": {:.4},\n  \"mpv_render_avg_ms\": {:.3},\n  \"mpv_render_max_ms\": {:.3},\n  \"mpv_alpha_avg_ms\": {:.3},\n  \"mpv_alpha_max_ms\": {:.3},\n  \"estimated_vf_fps\": {:.2},\n  \"video_bitrate_bps\": {:.0},\n  \"av_offset_seconds\": {},\n  \"alpha_all_opaque\": {},\n  \"memory_t10_mb\": {:.2},\n  \"memory_end_mb\": {:.2},\n  \"memory_delta_mb\": {:.2},\n  \"memory_peak_mb\": {:.2},\n  \"frame_dt\": {},\n  \"frame_take\": {},\n  \"image_wrap\": {},\n  \"drop_image\": {},\n  \"render_fn\": {},\n  \"ui_probes\": [{}],\n  \"last_error\": {}\n}}\n",
             escape_json(&self.config.video_path.display().to_string()),
             elapsed,
             self.config.hwdec.as_mpv_value(),
@@ -265,6 +278,7 @@ impl BenchRecorder {
             stats.render_height,
             frames_rendered,
             ui_uploaded_delta,
+            ui_redraws_delta,
             overwritten_frames,
             undelivered_pct,
             vo_dropped,
@@ -326,6 +340,10 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     sorted[idx.min(sorted.len() - 1)]
 }
 
+pub fn undelivered_percent(frames_rendered: u64, ui_uploaded_new: u64) -> f64 {
+    (1.0 - (ui_uploaded_new as f64 / frames_rendered.max(1) as f64)) * 100.0
+}
+
 fn escape_json(s: &str) -> String {
     s.replace('\\', "\\\\")
         .replace('"', "\\\"")
@@ -372,4 +390,16 @@ pub fn process_working_set_mb() -> f64 {
 #[cfg(not(target_os = "windows"))]
 pub fn process_working_set_mb() -> f64 {
     0.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn undelivered_percent_is_not_clamped_at_zero() {
+        assert!((undelivered_percent(100, 100) - 0.0).abs() < 1e-9);
+        assert!((undelivered_percent(100, 99) - 1.0).abs() < 1e-9);
+        assert!(undelivered_percent(100, 102) < 0.0);
+    }
 }

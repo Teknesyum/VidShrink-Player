@@ -375,6 +375,7 @@ pub struct VideoFrame {
     pub serial: u64,
     pub pts_seconds: f64,
     pub alpha_all_opaque: bool,
+    pub is_new_frame: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -439,6 +440,7 @@ struct ReadyFrame {
     serial: u64,
     pts_seconds: f64,
     alpha_all_opaque: bool,
+    is_new_frame: bool,
 }
 
 struct FrameSwap {
@@ -1786,6 +1788,7 @@ impl MpvEngine {
             serial: ready.serial,
             pts_seconds: ready.pts_seconds,
             alpha_all_opaque: ready.alpha_all_opaque,
+            is_new_frame: ready.is_new_frame,
         })
     }
 
@@ -2151,6 +2154,8 @@ fn render_loop(shared: Arc<MpvShared>, render_ptr: RenderPtr) {
 
             let pts = shared.position();
             let mut f = shared.frame_gate.lock();
+            let prev_unconsumed_new = f.front.as_ref().is_some_and(|u| u.is_new_frame);
+            let carry_new = is_new || prev_unconsumed_new;
             let serial = f.serial.wrapping_add(1);
             f.serial = serial;
             f.alpha_all_opaque = alpha_all_opaque;
@@ -2163,10 +2168,13 @@ fn render_loop(shared: Arc<MpvShared>, render_ptr: RenderPtr) {
                 serial,
                 pts_seconds: pts,
                 alpha_all_opaque,
+                is_new_frame: carry_new,
             });
             if let Some(unconsumed) = prev_front {
                 f.back = Some(unconsumed.bgra);
-                shared.frames_overwritten.fetch_add(1, Ordering::Relaxed);
+                if is_new && unconsumed.is_new_frame {
+                    shared.frames_overwritten.fetch_add(1, Ordering::Relaxed);
+                }
             }
             drop(f);
             if is_new {

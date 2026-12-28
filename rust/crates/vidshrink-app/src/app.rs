@@ -56,6 +56,7 @@ struct PlayerSurfaceState {
     retired_image: Option<Arc<RenderImage>>,
     last_serial: u64,
     frames_uploaded: u64,
+    redraws_uploaded: u64,
 }
 
 impl PlayerSurfaceState {
@@ -65,6 +66,7 @@ impl PlayerSurfaceState {
         width: u32,
         height: u32,
         bgra: Vec<u8>,
+        is_new_frame: bool,
     ) -> (Option<f64>, Option<f64>) {
         let t_wrap = Instant::now();
         let Some(buffer) = RgbaImage::from_raw(width, height, bgra) else {
@@ -83,7 +85,11 @@ impl PlayerSurfaceState {
 
         self.retired_image = self.current_image.take();
         self.current_image = Some(next);
-        self.frames_uploaded = self.frames_uploaded.saturating_add(1);
+        if is_new_frame {
+            self.frames_uploaded = self.frames_uploaded.saturating_add(1);
+        } else {
+            self.redraws_uploaded = self.redraws_uploaded.saturating_add(1);
+        }
         (Some(wrap_ms), drop_ms)
     }
 
@@ -696,7 +702,11 @@ impl VidShrinkApp {
                         }
                         if let (Some(bench), Some(engine)) = (&mut app.bench, &app.mpv_engine) {
                             let stats = engine.stats();
-                            bench.mark_started(&stats, app.surface.frames_uploaded);
+                            bench.mark_started(
+                                &stats,
+                                app.surface.frames_uploaded,
+                                app.surface.redraws_uploaded,
+                            );
                         }
                     }
                     Err(err) => {
@@ -705,7 +715,11 @@ impl VidShrinkApp {
                             && let Some(ref engine) = app.mpv_engine
                         {
                             let stats = engine.stats();
-                            bench.write_report(&stats, app.surface.frames_uploaded);
+                            bench.write_report(
+                                &stats,
+                                app.surface.frames_uploaded,
+                                app.surface.redraws_uploaded,
+                            );
                             cx.quit();
                         }
                     }
@@ -1977,8 +1991,9 @@ impl VidShrinkApp {
                 .map(MpvEngine::stats)
                 .unwrap_or_default();
             let uploaded = self.surface.frames_uploaded;
+            let redraws = self.surface.redraws_uploaded;
             if let Some(ref mut bench) = self.bench {
-                bench.write_report(&stats, uploaded);
+                bench.write_report(&stats, uploaded, redraws);
             }
             self.surface.clear(window);
             if let Some(engine) = &self.mpv_engine {
@@ -5792,9 +5807,13 @@ impl Render for VidShrinkApp {
                 take_ms = Some(t_take.elapsed().as_secs_f64() * 1000.0);
             }
             if let Some(frame) = maybe_frame {
-                let (w_ms, d_ms) =
-                    self.surface
-                        .upload_frame(window, frame.width, frame.height, frame.bgra);
+                let (w_ms, d_ms) = self.surface.upload_frame(
+                    window,
+                    frame.width,
+                    frame.height,
+                    frame.bgra,
+                    frame.is_new_frame,
+                );
                 wrap_ms = w_ms;
                 drop_ms = d_ms;
             }
@@ -5865,8 +5884,13 @@ impl Render for VidShrinkApp {
             let phys_h = (f32::from(vp.height) * scale * 0.4).round().max(180.0) as u32;
             cmp.engine.set_viewport_size(phys_w, phys_h);
             if let Some(frame) = cmp.engine.take_frame_if_newer(&mut cmp.surface.last_serial) {
-                cmp.surface
-                    .upload_frame(window, frame.width, frame.height, frame.bgra);
+                cmp.surface.upload_frame(
+                    window,
+                    frame.width,
+                    frame.height,
+                    frame.bgra,
+                    frame.is_new_frame,
+                );
             }
             if cmp.engine.eof_reached() && cmp.playing {
                 cmp.playing = false;
