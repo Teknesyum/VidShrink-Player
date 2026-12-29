@@ -1,0 +1,22 @@
+[package]
+name = "vidshrink-launcher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "VidShrinkPlayer"
+path = "src/main.rs"
+
+[[test]]
+name = "acilis"
+harness = false
+
+[target.'cfg(windows)'.dependencies]
+vidshrink-core.workspace = true
+vidshrink-update.workspace = true
+windows-sys = { version = "0.61.2", features = ["Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+sha2.workspace = true
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }

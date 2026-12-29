@@ -9,6 +9,7 @@ members = [
     "crates/vidshrink-app",
     "crates/vidshrink-recorder",
     "crates/vidshrink-update",
+    "crates/vidshrink-launcher",
 ]
 
 [workspace.package]
@@ -30,6 +31,7 @@ gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
 vidshrink-core = { path = "crates/vidshrink-core" }
 vidshrink-ffmpeg = { path = "crates/vidshrink-ffmpeg" }
+vidshrink-update = { path = "crates/vidshrink-update" }
 vidshrink-mpv = { path = "crates/vidshrink-mpv" }
 vidshrink-ui = { path = "crates/vidshrink-ui" }
 

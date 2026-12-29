@@ -56,7 +56,7 @@ jobs:
       - run: rustup toolchain install --profile minimal
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg libssl-dev pkg-config
         working-directory: .
-      - run: cargo test --locked -p vidshrink-core -p vidshrink-ffmpeg -p vidshrink-cli -p vidshrink-update
+      - run: cargo test --locked -p vidshrink-core -p vidshrink-ffmpeg -p vidshrink-cli -p vidshrink-update -p vidshrink-launcher
       - run: cargo test --locked -p vidshrink-cli -- --ignored
       - uses: actions/setup-dotnet@v4
         with:

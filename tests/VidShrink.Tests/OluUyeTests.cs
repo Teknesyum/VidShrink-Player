@@ -867,7 +867,7 @@ public sealed class OluUyeTests
         "RecordResult.WasSplit  hic-gorunmeyen",
         "RecorderMachine.CpuCores  hic-gorunmeyen",
         "RecorderSession.SegmentCount  hic-gorunmeyen",
-        "ReleaseManifest.Built  hic-gorunmeyen",
+        "ReleaseManifest.Built  yalniz-disarida",
         "Scene.Complexity  yalniz-disarida",
         "SceneMap.Rule  yalniz-disarida",
         "SceneMap.Threshold  yalniz-disarida",

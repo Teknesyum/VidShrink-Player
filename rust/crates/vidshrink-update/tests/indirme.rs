@@ -133,7 +133,7 @@ fn sahnele(
     cancel: &AtomicBool,
     report: &mut dyn FnMut(Progress),
 ) -> Result<Outcome, StageError> {
-    let kilit = UpdateLock::try_take(&install.base).unwrap().unwrap();
+    let kilit = kilitle(install).unwrap();
     let request = Request {
         install,
         rid: RID,
@@ -173,7 +173,7 @@ fn klasordeki_paket_iner_kurulur_ve_guncel_sayilir() {
     assert_eq!(adlar, ["oynatici.exe", "alt/veri.bin"]);
     assert_eq!(oku(install.app.join("oynatici.exe")), "eski uygulama");
 
-    let kilit = UpdateLock::try_take(&install.base).unwrap().unwrap();
+    let kilit = kilitle(&install).unwrap();
     fs::write(saglik(&install), r#"{"failures":2}"#).unwrap();
     assert_eq!(dusus(&install), 2);
     let kurulan = install.apply(&kilit, &staged, &saglik(&install)).unwrap();
@@ -285,7 +285,7 @@ fn sahnede_bozulan_dosya_kurulmaz() {
     let staged = hazir(&install, &source);
     let yol = staged.folder.join(APP_FOLDER).join("oynatici.exe");
     fs::write(yol, "yeni uygulama!").unwrap();
-    let kilit = UpdateLock::try_take(&install.base).unwrap().unwrap();
+    let kilit = kilitle(&install).unwrap();
     let sonuc = install.apply(&kilit, &staged, &saglik(&install));
     drop(kilit);
     assert!(matches!(sonuc, Err(InstallError::Mismatch(ad)) if ad == "oynatici.exe"));
@@ -320,7 +320,7 @@ fn kullanilan_menu_dosyasi_yana_alinip_yenilenir() {
             .share_mode(paylasim)
             .open(&menu)
             .unwrap();
-        let kilit = UpdateLock::try_take(&install.base).unwrap().unwrap();
+        let kilit = kilitle(&install).unwrap();
         install.apply(&kilit, &staged, &saglik(&install)).unwrap()
     };
     assert!(kur(5).shell_pending.is_empty());
@@ -340,7 +340,7 @@ fn hic_acilmayan_menu_dosyasi_kurulumu_dusurmez() {
         .share_mode(1)
         .open(&menu)
         .unwrap();
-    let kilit = UpdateLock::try_take(&install.base).unwrap().unwrap();
+    let kilit = kilitle(&install).unwrap();
     let kurulan = install.apply(&kilit, &staged, &saglik(&install)).unwrap();
     drop(tutan);
     assert_eq!(kurulan.shell_pending, ["shell/menu.dll"]);
@@ -391,11 +391,11 @@ fn hazir_sahne_yeniden_indirilmez_yeni_surum_sahneyi_yeniler() {
 #[test]
 fn kilit_tek_kisiliktir() {
     let (_k, install, _) = kur("kilit");
-    let ilk = UpdateLock::try_take(&install.base).unwrap();
+    let ilk = kilitle(&install);
     assert!(ilk.is_some());
-    assert!(UpdateLock::try_take(&install.base).unwrap().is_none());
+    assert!(kilitle(&install).is_none());
     drop(ilk);
-    assert!(UpdateLock::try_take(&install.base).unwrap().is_some());
+    assert!(kilitle(&install).is_some());
 }
 
 fn sunucu(klasor: PathBuf, kes: Option<usize>, aralik: bool) -> (Source, Arc<Mutex<Vec<String>>>) {
@@ -535,4 +535,9 @@ fn gercek_yayinin_manifesti_okunur() {
     });
     assert!(matches!(sonuc, Err(StageError::Cancelled)), "{sonuc:?}");
     assert!(bulunan.is_some());
+}
+
+fn kilitle(install: &Install) -> Option<UpdateLock> {
+    let ad = install.base.to_string_lossy().replace(['\\', ':'], "_");
+    UpdateLock::take_named(&install.base, &format!(r"Local\{ad}"), Duration::ZERO).unwrap()
 }

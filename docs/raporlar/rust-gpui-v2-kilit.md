@@ -347,4 +347,8 @@ Rust sürümü 0.0.3'ün güncelleyicisiyle kurulacak. Bu yüzden 0.0.3'ün okud
 
 C#'tan bilerek ayrılan yerler: paket yayında yoksa dosya dosya indirme yoluna düşülmez, hata sayılır; ulaşılamayan manifest de sağlık kaydına düşüş yazılır; başlatıcı ayrı günlükle değil aynı takasla değişir; sağ tık menüsü dosyası kullanımdaysa yana alınıp yenilenir, o da olmazsa kurulum düşmez ve dosya `shell_pending` ile bildirilir. Koşan süreçleri bekleme ve C# kurulumunun kilidiyle anlaşma 7.3'ün işidir.
 
+7.3 bitti: başlatıcı `vidshrink-launcher` (`VidShrinkPlayer.exe`), kilit ve koşu tarafı `vidshrink-update` (`gate`, `lock`, `handover`, `launch`, `run`). Klasör kapısı, bekleyen yuvası ve güncelleme kilidi C# ile aynı adları kullanır. 0.0.3 kurulumunun kopyasında denendi: Rust başlatıcısı C# uygulamasını, C# başlatıcısı Rust uygulamasını verilen dosyayla açtı; biri kapıyı 5 saniye tutarken ötekinin açılışı kapı boşalana kadar bekledi (iki yönde, ayrıca doğrudan açılan C# uygulaması Rust başlatıcısına devretti).
+
+C#'tan bilerek ayrılan yerler: açılış izi (`VIDSHRINK_ACILIS_IZI`) taşınmadı; uygulama hiç başlayamazsa hata kutusu çıkar; yarım kalan takasın ve `--update-now`ın her düşüşü `.bakim-hatasi` dosyasına yazılır, güncelleme düşüşleri sağlık kaydına da sayılır. Klasör kapısının adında çok yeni birkaç Latin harfi (`ƛ`, `ꟁ` gibi) .NET'ten farklı büyür; o harfleri taşıyan bir kurulum yolunda iki sürüm birbirini beklemez. Uygulama tarafının devri (`launch::hand_over`) yazıldı, uygulamaya bağlanmadı ve denenmedi: Antigravity'nin 7.6 işinde bağlanır. Kısayol simgesi 7.4'te; başlatıcının simgesi, sürüm bilgisi ve `VIDSHRINK_RELEASE_VERSION` 7.7'de.
+
 Sıra 7.1, 7.2, 7.3, 7.5, 7.4, 7.7. 7.6, 7.5 bitince başlar. 7.7'den önce sürüm yayımlanmaz.

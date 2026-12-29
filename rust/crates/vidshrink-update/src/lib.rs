@@ -1,14 +1,25 @@
 mod files;
+#[cfg(windows)]
+pub mod gate;
+pub mod handover;
 pub mod hashing;
 pub mod install;
+#[cfg(windows)]
+pub mod launch;
 pub mod lock;
+#[cfg(windows)]
+mod mutex;
 pub mod paths;
+#[cfg(windows)]
+pub mod run;
 pub mod source;
 pub mod stage;
 pub mod store;
 pub mod swap;
 pub mod throttle;
 
+#[cfg(windows)]
+pub use gate::FolderGate;
 pub use hashing::{HashCache, changed_files, hash_bytes, hash_file, local_path};
 pub use install::{Install, InstallError, Installed};
 pub use lock::UpdateLock;

@@ -5071,6 +5071,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "vidshrink-launcher"
+version = "0.1.0"
+dependencies = [
+ "sha2",
+ "vidshrink-core",
+ "vidshrink-update",
+ "windows-sys 0.61.2",
+ "zip",
+]
+
+[[package]]
 name = "vidshrink-mpv"
 version = "0.1.0"
 dependencies = [
@@ -5104,6 +5115,7 @@ dependencies = [
  "thiserror",
  "ureq",
  "vidshrink-core",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

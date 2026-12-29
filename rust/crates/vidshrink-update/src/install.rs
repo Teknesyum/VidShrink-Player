@@ -152,11 +152,11 @@ impl Install {
     }
 }
 
-fn without_build(version: &str) -> &str {
+pub(crate) fn without_build(version: &str) -> &str {
     version.split('+').next().unwrap_or(version).trim()
 }
 
-fn same(path: &Path, file: &ManifestFile) -> bool {
+pub(crate) fn same(path: &Path, file: &ManifestFile) -> bool {
     fs::metadata(path).is_ok_and(|info| i64::try_from(info.len()) == Ok(file.size))
         && hash_file(path).is_ok_and(|hash| hash.eq_ignore_ascii_case(&file.sha256))
 }

@@ -59,7 +59,7 @@ fn text_of(value: Option<&Json>) -> Result<Option<String>, ManifestError> {
     }
 }
 
-fn file_list(root: &Json, name: &str) -> Result<Vec<ManifestFile>, ManifestError> {
+pub fn file_list(root: &Json, name: &str) -> Result<Vec<ManifestFile>, ManifestError> {
     root.get(name)
         .and_then(Json::items)
         .unwrap_or_default()
