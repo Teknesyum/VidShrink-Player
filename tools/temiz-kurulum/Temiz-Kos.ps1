@@ -1,10 +1,13 @@
 ﻿param(
     [Parameter(Mandatory = $true)][string]$Sonuc,
-    [ValidateSet('ikisi', 'kurucu', 'tek-satir')][string]$Yol = 'ikisi',
+    [ValidateSet('ikisi', 'kurucu', 'tek-satir', 'yukseltme')][string]$Yol = 'ikisi',
     [string]$Etiket = '',
     [int]$AyaktaSaniye = 20,
     [int]$KurulumDakika = 20,
-    [string[]]$KurucuEk = @()
+    [string[]]$KurucuEk = @(),
+    [string]$YerelKurucu = '',
+    [string]$Varlik = '',
+    [string]$BeklenenSurum = ''
 )
 
 $ErrorActionPreference = 'Continue'
@@ -185,13 +188,20 @@ function Yol-Kurucu {
     $kurucu = Join-Path $klasor 'VidShrinkPlayer-Setup.exe'
     if ($Etiket) { $adres = "https://github.com/$depo/releases/download/$Etiket/VidShrinkPlayer-Setup.exe" }
     else { $adres = "https://github.com/$depo/releases/latest/download/VidShrinkPlayer-Setup.exe" }
-    Yaz "kurucu indiriliyor: $adres"
-    $r.indirildi = Indir $adres $kurucu
+    if ($YerelKurucu) {
+        Copy-Item -LiteralPath $YerelKurucu -Destination $kurucu -Force
+        $r.indirildi = Test-Path -LiteralPath $kurucu
+    }
+    else {
+        Yaz "kurucu indiriliyor: $adres"
+        $r.indirildi = Indir $adres $kurucu
+    }
     if (-not $r.indirildi) { $r.gecti = $false; return $r }
     $r.imza = (Get-AuthenticodeSignature -LiteralPath $kurucu).Status.ToString()
 
     $argumanlar = @('--console', '--no-launch') + $KurucuEk
     if ($Etiket) { $argumanlar += @('--tag', $Etiket) }
+    if ($Varlik) { $argumanlar += @('--asset-source', ('"' + $Varlik + '"')) }
     Yaz "kurucu sessiz kipte: $($argumanlar -join ' ')"
     $saat = [Diagnostics.Stopwatch]::StartNew()
     $r.cikisKodu = Surec $kurucu $argumanlar 'kurucu' $KurulumDakika
@@ -210,10 +220,66 @@ function Yol-Kurucu {
         $r.acilis = Denetle-Acilis 'kurucu' $once
     }
     $r.gecti = ($r.cikisKodu -eq 0) -and (Gecti $r.kurulum $r.acilis)
+    if ($BeklenenSurum) {
+        $r.surum = Exe-Surumu $kok
+        $r.gecti = $r.gecti -and ($r.surum -eq $BeklenenSurum)
+    }
 
     Yaz 'kaldırma: --console --uninstall'
     $r.kaldirmaCikisKodu = Surec $kurucu @('--console', '--uninstall') 'kaldirma' 5
     $r.kaldirmaSonrasiKokVar = Test-Path -LiteralPath $kok
+    if ($BeklenenSurum) { $r.gecti = $r.gecti -and ($r.kaldirmaCikisKodu -eq 0) -and -not $r.kaldirmaSonrasiKokVar }
+    return $r
+}
+
+function Exe-Surumu([string]$Kok) {
+    $exe = Join-Path $Kok 'app\VidShrinkPlayer.App.exe'
+    if (-not (Test-Path -LiteralPath $exe)) { return $null }
+    return ((Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -split '\+')[0]
+}
+
+function App-Boyu([string]$Kok) {
+    $olcu = Get-ChildItem -LiteralPath (Join-Path $Kok 'app') -Recurse -File -Force | Measure-Object -Property Length -Sum
+    return [ordered]@{ dosya = $olcu.Count; mb = [math]::Round($olcu.Sum / 1MB, 1) }
+}
+
+function Yol-Yukseltme {
+    $r = [ordered]@{ yol = 'yukseltme'; gecti = $false }
+    $eskiKurucu = Join-Path $Sonuc '..\eski-kurucu.exe'
+    if ($Etiket) { $adres = "https://github.com/$depo/releases/download/$Etiket/VidShrinkPlayer-Setup.exe" }
+    else { $adres = "https://github.com/$depo/releases/latest/download/VidShrinkPlayer-Setup.exe" }
+    Yaz "yayindaki kurucu indiriliyor: $adres"
+    if (-not (Indir $adres $eskiKurucu)) { return $r }
+    $argumanlar = @('--console', '--no-launch') + $KurucuEk
+    if ($Etiket) { $argumanlar += @('--tag', $Etiket) }
+    $r.eskiCikisKodu = Surec $eskiKurucu $argumanlar 'eski-kurucu' $KurulumDakika
+    $kok = Join-Path $env:LOCALAPPDATA 'Programs\VidShrink Player'
+    $r.eskiSurum = Exe-Surumu $kok
+    $r.eskiBoy = App-Boyu $kok
+    Yaz "eski kurulum: $($r.eskiSurum), cikis $($r.eskiCikisKodu)"
+
+    $baslatici = Join-Path $kok 'VidShrinkPlayer.exe'
+    $env:VIDSHRINK_UPDATE_SOURCE = $Varlik
+    $r.guncellemeCikisKodu = Surec $baslatici @('--install-on-exit', '999999') 'guncelleme' 5
+    $env:VIDSHRINK_UPDATE_DISABLED = '1'
+    Start-Sleep -Seconds 5
+    $r.surum = Exe-Surumu $kok
+    $r.kurulum = Denetle-Kurulum $kok 'yukseltme'
+    $once = Get-Date
+    Start-Process -FilePath $baslatici -WorkingDirectory $kok | Out-Null
+    $r.acilis = Denetle-Acilis 'yukseltme' $once
+    $r.temizlikCikisKodu = Surec $baslatici @('--bakim') 'bakim' 2
+    $r.yeniBoy = App-Boyu $kok
+    $r.kalanlar = @(Get-ChildItem -LiteralPath (Join-Path $kok 'app') -Recurse -File -Force | ForEach-Object { $_.FullName.Substring($kok.Length + 5) })
+    $r.bekleyen = Test-Path -LiteralPath (Join-Path $kok 'app\.bakim-hatasi')
+    $r.gecti = ($r.guncellemeCikisKodu -eq 0) -and ($r.surum -eq $BeklenenSurum) -and (Gecti $r.kurulum $r.acilis) -and
+        ($r.yeniBoy.dosya -lt 20) -and -not $r.bekleyen
+
+    $kaldirici = Join-Path $Sonuc '..\kaldirici.exe'
+    Copy-Item -LiteralPath (Join-Path $kok 'Uninstall VidShrink Player.exe') -Destination $kaldirici -Force
+    $r.kaldirmaCikisKodu = Surec $kaldirici @('--console', '--uninstall') 'yukseltme-kaldirma' 5
+    $r.kaldirmaSonrasiKokVar = Test-Path -LiteralPath $kok
+    $r.gecti = $r.gecti -and ($r.kaldirmaCikisKodu -eq 0) -and -not $r.kaldirmaSonrasiKokVar
     return $r
 }
 
@@ -294,8 +360,9 @@ $ozet = [ordered]@{ baslangic = (Get-Date).ToString('s'); ortam = Ortam }
 Yaz ("ortam: " + ($ozet.ortam | ConvertTo-Json -Compress))
 if ($Yol -in 'ikisi', 'kurucu') { $ozet.kurucu = Yol-Kurucu }
 if ($Yol -in 'ikisi', 'tek-satir') { $ozet.tekSatir = Yol-TekSatir }
+if ($Yol -eq 'yukseltme') { $ozet.yukseltme = Yol-Yukseltme }
 $gecenler = @()
-foreach ($anahtar in 'kurucu', 'tekSatir') { if ($ozet.Contains($anahtar)) { $gecenler += [bool]$ozet[$anahtar].gecti } }
+foreach ($anahtar in 'kurucu', 'tekSatir', 'yukseltme') { if ($ozet.Contains($anahtar)) { $gecenler += [bool]$ozet[$anahtar].gecti } }
 $ozet.gecti = ($gecenler.Count -gt 0) -and -not ($gecenler -contains $false)
 $ozet.bitis = (Get-Date).ToString('s')
 $json = $ozet | ConvertTo-Json -Depth 6

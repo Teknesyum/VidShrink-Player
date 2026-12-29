@@ -1,0 +1,102 @@
+name: rust-paket
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/**", "rust/**"]
+    paths:
+      - ".github/workflows/rust-paket.yml"
+      - "tools/rust-paket/**"
+      - "tools/temiz-kurulum/Temiz-Kos.ps1"
+      - "rust/crates/vidshrink-launcher/**"
+      - "rust/crates/vidshrink-resource/**"
+      - "rust/crates/vidshrink-setup/**"
+      - "rust/crates/vidshrink-update/**"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  SURUM: 0.0.99
+
+jobs:
+  paket:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: win-x64
+            hedef: x86_64-pc-windows-msvc
+          - rid: win-arm64
+            hedef: aarch64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+      - name: Derle
+        shell: pwsh
+        working-directory: rust
+        env:
+          VIDSHRINK_RELEASE_VERSION: ${{ env.SURUM }}
+          VIDSHRINK_RELEASE_COMMIT: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup toolchain install --profile minimal
+          rustup target add ${{ matrix.hedef }}
+          cargo build --release --locked --target ${{ matrix.hedef }} -p vidshrink-app -p vidshrink-cli -p vidshrink-launcher -p vidshrink-setup
+      - name: Sag tik uzantisi
+        if: matrix.rid == 'win-x64'
+        shell: pwsh
+        run: ./tools/rust-paket/Kabuk.ps1 -Cikti "$env:RUNNER_TEMP/kabuk"
+      - name: Paketle
+        shell: pwsh
+        run: |
+          $ek = @{}
+          if ('${{ matrix.rid }}' -eq 'win-x64') { $ek.Kabuk = "$env:RUNNER_TEMP/kabuk" }
+          ./tools/rust-paket/Paketle.ps1 -Surum $env:SURUM -Rid ${{ matrix.rid }} -Commit ${{ github.sha }} `
+            -Derleme rust/target/${{ matrix.hedef }}/release -Cikti "$env:RUNNER_TEMP/cikti" @ek
+      - uses: actions/upload-artifact@v4
+        with:
+          name: varlik-${{ matrix.rid }}
+          path: ${{ runner.temp }}/cikti/assets
+          if-no-files-found: error
+
+  dene:
+    needs: paket
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025, windows-11-arm]
+        yol: [kurucu, yukseltme]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools/temiz-kurulum
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: varlik-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/varlik
+      - name: Dene
+        shell: powershell
+        run: |
+          $sonuc = Join-Path $env:RUNNER_TEMP 'sonuc'
+          $varlik = Join-Path $env:RUNNER_TEMP 'varlik'
+          & .\tools\temiz-kurulum\Temiz-Kos.ps1 -Sonuc $sonuc -Yol ${{ matrix.yol }} -KurucuEk @('--download-ffmpeg') `
+            -YerelKurucu (Join-Path $varlik 'VidShrinkPlayer-Setup.exe') -Varlik $varlik -BeklenenSurum $env:SURUM
+          $kod = $LASTEXITCODE
+          Get-Content -LiteralPath (Join-Path $sonuc 'bitti.json') -Encoding UTF8 -ErrorAction SilentlyContinue
+          exit $kod
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sonuc-${{ matrix.os }}-${{ matrix.yol }}
+          path: ${{ runner.temp }}/sonuc
+          if-no-files-found: warn

@@ -13,4 +13,5 @@ Kurulum yollarını hiçbir şey yüklü olmayan Windows'ta dener.
 - Sandbox Windows 11 imajıdır ve vGPU kapalı açılır (GPU sürücüsü yok, sistemde vulkan-1.dll yok).
   Windows 10 22H2 için temiz bir VM'de: `powershell -NoProfile -ExecutionPolicy Bypass -File Temiz-Kos.ps1 -Sonuc C:\sonuc`.
 - CI: `.github/workflows/temiz-kurulum.yml` aynı betiği koşucularda koşturur (koşucu temiz değildir).
+- Yayınlanmamış paket: `-YerelKurucu`, `-Varlik`, `-BeklenenSurum`; `-Yol yukseltme` yayındaki sürümü kurup o pakete geçirir (`rust-paket.yml`).
 - Betikler UTF-8 BOM'lu: Windows PowerShell 5.1 BOM'suz betiği ANSI okur ve Türkçe yolu bozar.
