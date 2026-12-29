@@ -1,9 +1,13 @@
+mod convert_tab;
 mod editor_tab;
 mod player_tab;
 mod settings_tab;
 mod shrink_tab;
 
 use crate::bench::{BenchConfig, BenchRecorder};
+use crate::convert::{
+    ConvertHandle, ConvertOutcome, ConvertProgressSnapshot, ConvertSourceInfo, ConvertUiOptions,
+};
 use crate::gestures::{
     HOLD_SPEED, LeftClickGesture, LeftClickOutcome, SleepBlocker, SleepOwner, parse_goto_time,
 };
@@ -242,6 +246,14 @@ pub struct VidShrinkApp {
     shrink_last_overshoot: Option<PendingOvershoot>,
     shrink_size_editing: bool,
     shrink_size_text: String,
+    convert_input: Option<PathBuf>,
+    convert_source: Option<ConvertSourceInfo>,
+    convert_probe_error: Option<String>,
+    convert_probing: bool,
+    convert_options: ConvertUiOptions,
+    convert_handle: Option<ConvertHandle>,
+    convert_last_progress: Option<ConvertProgressSnapshot>,
+    convert_last_outcome: Option<ConvertOutcome>,
     show_media_info: bool,
     ab_loop_a: Option<f64>,
     ab_loop_b: Option<f64>,
@@ -402,6 +414,14 @@ impl VidShrinkApp {
             shrink_last_overshoot: None,
             shrink_size_editing: false,
             shrink_size_text: format!("{:.0}", settings.shrink_target_mb),
+            convert_input: None,
+            convert_source: None,
+            convert_probe_error: None,
+            convert_probing: false,
+            convert_options: ConvertUiOptions::default(),
+            convert_handle: None,
+            convert_last_progress: None,
+            convert_last_outcome: None,
             show_media_info: false,
             ab_loop_a: None,
             ab_loop_b: None,
@@ -1211,6 +1231,7 @@ impl Render for VidShrinkApp {
         }
 
         let shrink_running = self.shrink_handle.as_ref().is_some_and(|h| h.snapshot().0);
+        let convert_running = self.convert_handle.as_ref().is_some_and(|h| h.snapshot().0);
         let mut compare_active = false;
         if let Some(ref mut cmp) = self.compare {
             let vp = window.viewport_size();
@@ -1241,6 +1262,8 @@ impl Render for VidShrinkApp {
                 .set_active(SleepOwner::Comparison, compare_active);
             self.sleep_blocker
                 .set_active(SleepOwner::Shrink, shrink_running);
+            self.sleep_blocker
+                .set_active(SleepOwner::Convert, convert_running);
         }
 
         let osd_active = self.osd.as_ref().is_some_and(|(_, exp)| now < *exp);
@@ -1268,6 +1291,8 @@ impl Render for VidShrinkApp {
             || self.chrome.is_animating()
             || self.mpv_initializing
             || shrink_running
+            || convert_running
+            || self.convert_probing
             || measure_running
             || compare_active
             || osd_active
@@ -1316,10 +1341,7 @@ impl Render for VidShrinkApp {
             AppTab::Player => self.render_player_tab(window, cx),
             AppTab::Editor => self.render_editor_tab(cx),
             AppTab::Shrink => self.render_shrink_tab(cx),
-            AppTab::Convert => self.render_placeholder_tab(
-                "Dönüştür",
-                "MP4 / MKV / WebM / ProRes / DNxHR / GIF dönüştürme araçları çekirdek geçişinden sonra açılacak.",
-            ),
+            AppTab::Convert => self.render_convert_tab(cx),
             AppTab::Recorder => self.render_placeholder_tab(
                 "Kaydedici",
                 "Ekran, pencere ve bölge kaydı sekme içi kompakt düzenle bağlanacak.",
@@ -1699,11 +1721,21 @@ fn action_button(
     primary: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
+    action_button_aria(id, label, label, primary, on_click)
+}
+
+fn action_button_aria(
+    id: &'static str,
+    label: &'static str,
+    aria_label: &'static str,
+    primary: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
     let pal = palette();
     div()
         .id(id)
         .role(Role::Button)
-        .aria_label(label)
+        .aria_label(aria_label)
         .cursor_pointer()
         .px(px(tema::SPACE_3))
         .py(px(tema::SPACE_1 + 2.0))
