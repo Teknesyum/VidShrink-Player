@@ -149,6 +149,7 @@ internal static partial class Program
         KaydediciSes(win, mac, linux, Komut, Yaz);
         KaydediciPlanlar(win, Yaz);
         KaydediciYardimcilar(win, Yaz);
+        KaydediciAygitlar(Path.Combine(Path.GetDirectoryName(yol) ?? "", "kaydedici-aygit.jsonl"));
         return adet;
     }
 
