@@ -355,4 +355,10 @@ C#'tan bilerek ayrılan yerler: açılış izi (`VIDSHRINK_ACILIS_IZI`) taşınm
 
 Arayüz (7.6) şunları kullanır: `vidshrink_locales::languages()` seçici listesi, `choose(kayıtlı, sistem)` açılış dili, `load(dil)` metinler; metinde `display` ve `display_format`, sayıda `culture()`. `load` bir dili ve İngilizceyi okur, bu yüzden her çizimde değil dil değişince çağrılır.
 
+7.4'ün kodu bitti: kurallar `vidshrink-core::setup`, kurucu, kaldırıcı, grafik panel ve eski addan göç `vidshrink-setup`. Ölçüm `docs/olcumler/rust-kurucu-esligi.md`. Kabul ölçüsü olan temiz makine denemesi yapılmadı, 7.7 ile birlikte koşulur.
+
+C#'tan bilerek ayrılan yerler: düşen kurulum, çalışan eski kurulumu libmpv'siyle geri getirir (kenardaki dosya taşınmaz, kopyalanır); kısayol silme ve açık süreç arama klasör adının tamamına bakar; metin olmayan kullanıcı `PATH` değerine dokunulmaz; kurulum düşünce süren indirmeler durur; göçte okunamayan kısayol düşüş sayılmaz.
+
+Arayüz (7.6) açılışta bir kez `vidshrink_setup::legacy::on_start(uygulama klasörü)` çağırır; eski `VidShrink` verisi böyle taşınır. Henüz bağlı değildir.
+
 Sıra 7.1, 7.2, 7.3, 7.5, 7.4, 7.7. 7.6, 7.5 bitince başlar. 7.7'den önce sürüm yayımlanmaz.
