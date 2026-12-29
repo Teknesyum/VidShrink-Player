@@ -1,0 +1,109 @@
+{"key":"setup.app.missing","tr":"Kurulan app\\VidShrinkPlayer.App.exe bulunamadı.","en":"The installed app\\VidShrinkPlayer.App.exe was not found."}
+{"key":"setup.arch.32bit","tr":"Mimari okunamadı ve işletim sistemi 32 bit görünüyor: win-x64 yayını bu makinede çalışmaz. VidShrink Windows'ta şu an yalnız win-x64 ve win-arm64 için yayımlanıyor.","en":"The architecture could not be read and the operating system looks 32-bit: the win-x64 release will not run on this machine. On Windows, VidShrink currently ships only for win-x64 and win-arm64."}
+{"key":"setup.arch.assumed-x64","tr":"Mimari okunamadı; işletim sistemi 64 bit olduğu için x64 varsayıldı.","en":"The architecture could not be read; x64 was assumed because the operating system is 64-bit."}
+{"key":"setup.arch.assumed-x86","tr":"Mimari okunamadı; işletim sistemi 32 bit olduğu için x86 kabul edildi.","en":"The architecture could not be read; x86 was assumed because the operating system is 32-bit."}
+{"key":"setup.arch.unsupported","tr":"Bu mimari için yayın yok: {0}. VidShrink Windows'ta şu an yalnız win-x64 ve win-arm64 için yayımlanıyor.","en":"No release for this architecture: {0}. On Windows, VidShrink currently ships only for win-x64 and win-arm64."}
+{"key":"setup.arg.bad-menu-language","tr":"Geçersiz menü dili: {0}","en":"Invalid menu language: {0}"}
+{"key":"setup.arg.unknown-option","tr":"Bilinmeyen seçenek: {0}. Yardım için --help.","en":"Unknown option: {0}. Use --help for help."}
+{"key":"setup.arg.value-expected","tr":"{0} bir değer bekliyor.","en":"{0} expects a value."}
+{"key":"setup.asset.missing","tr":"Yayın {0} bu varlığı taşımıyor: {1}.","en":"Release {0} does not carry this asset: {1}."}
+{"key":"setup.asset.missing-launcher","tr":"Yayın {0} bu varlığı taşımıyor: {1}. Başlatıcısız kurulum yapılmaz; başlatıcıyı da içeren bir yayın çıkana kadar bekleyin.","en":"Release {0} does not carry this asset: {1}. There is no install without the launcher; wait for a release that also ships it."}
+{"key":"setup.association.written","tr":"Dosya ilişkilendirmesi {0} uzantıya yazıldı.","en":"The file association was written for {0} extensions."}
+{"key":"setup.checksum.mismatch","tr":"{0} sağlaması tutmuyor. Beklenen {1}, bulunan {2}. Kurulum durduruldu.","en":"The checksum of {0} does not match. Expected {1}, found {2}. The installation was stopped."}
+{"key":"setup.checksum.missing","tr":"Sağlama listesinde {0} yok; indirilen dosya doğrulanamıyor.","en":"{0} is missing from the checksum list; the downloaded file cannot be verified."}
+{"key":"setup.console.press-enter","tr":"Kapatmak için Enter'a basın.","en":"Press Enter to close."}
+{"key":"setup.download.failed","tr":"İndirilemedi (HTTP {0}): {1}","en":"Download failed (HTTP {0}): {1}"}
+{"key":"setup.downloads.verified","tr":"İndirilenler doğrulandı.","en":"Downloads verified."}
+{"key":"setup.ffmpeg.downloading","tr":"FFmpeg ve FFprobe indiriliyor...","en":"Downloading FFmpeg and FFprobe..."}
+{"key":"setup.help","tr":"VidShrinkPlayer-Setup - VidShrink'i kurar, günceller ya da kaldırır.\r\n\r\nKullanım: VidShrinkPlayer-Setup.exe [seçenekler]\r\n\r\n  --uninstall             Kısayolları, sağ tık menüsünü, ilişkilendirmeyi, uygulama kaydını ve kurulumu kaldırır.\r\n  --remove-settings       Kaldırırken ayar klasörünü (%APPDATA%\\VidShrink Player) de siler.\r\n  --silent                Pencere açmaz, soru sormaz; hata olursa beklemeden 1 ile çıkar.\r\n  --add-to-path           Kullanıcı PATH'ine <kurulum>\\bin eklenir; vidshrink komutu her konsolda çalışır.\r\n  --install-root <yol>    Kurulum klasörü (varsayılan %LOCALAPPDATA%\\Programs\\VidShrink Player).\r\n  --registry-root <kök>   Kayıt kökü (varsayılan HKCU:\\Software\\Classes).\r\n  --menu-language <dil>   auto, tr ya da en.\r\n  --skip-shortcuts        Kısayol, menü ve ilişkilendirme yazılmaz.\r\n  --no-launch             Kurulumdan sonra VidShrink açılmaz.\r\n  --shortcut-dir <klasör> Kısayollar Masaüstü ve Başlat yerine bu klasöre yazılır.\r\n  --tag <etiket>          Son yayın yerine bu etiket kurulur.\r\n  --asset-source <klasör> Yayın varlıkları bu klasörden okunur.\r\n  --download-ffmpeg       Yüklü FFmpeg olsa da sabitlenmiş FFmpeg indirilir.\r\n  --timings               Adım sürelerini yazar.\r\n  --console               Seçenek vermeden de konsolda kurar; panel açılmaz.\r\n  --panel                 Verilen seçeneklerle grafik paneli açar.\r\n\r\nSeçeneksiz açılınca grafik kurulum paneli gösterilir.","en":"VidShrinkPlayer-Setup - installs, updates or removes VidShrink.\r\n\r\nUsage: VidShrinkPlayer-Setup.exe [options]\r\n\r\n  --uninstall             Removes the shortcuts, context menu, association, app entry and the installation.\r\n  --remove-settings       Also deletes the settings folder (%APPDATA%\\VidShrink Player) on removal.\r\n  --silent                Opens no window and asks nothing; on error exits with 1 without waiting.\r\n  --add-to-path           Adds <install>\\bin to the user PATH so the vidshrink command works in any console.\r\n  --install-root <path>   Install folder (default %LOCALAPPDATA%\\Programs\\VidShrink Player).\r\n  --registry-root <root>  Registry root (default HKCU:\\Software\\Classes).\r\n  --menu-language <lang>  auto, tr or en.\r\n  --skip-shortcuts        No shortcut, menu or association is written.\r\n  --no-launch             VidShrink is not started after the installation.\r\n  --shortcut-dir <folder> Shortcuts go to this folder instead of Desktop and Start.\r\n  --tag <tag>             Installs this tag instead of the latest release.\r\n  --asset-source <folder> Release assets are read from this folder.\r\n  --download-ffmpeg       Downloads the pinned FFmpeg even if one is installed.\r\n  --timings               Prints the duration of each step.\r\n  --console               Installs in the console even without options; no panel.\r\n  --panel                 Opens the graphical panel with the given options.\r\n\r\nStarted without options it shows the graphical setup panel."}
+{"key":"setup.installed","tr":"VidShrink {0} kuruldu: {1}","en":"VidShrink {0} installed: {1}"}
+{"key":"setup.launcher.missing","tr":"Kurulan VidShrinkPlayer.exe bulunamadı.","en":"The installed VidShrinkPlayer.exe was not found."}
+{"key":"setup.libmpv.all-sources-failed","tr":"libmpv indirilemedi: {0}","en":"libmpv could not be downloaded: {0}"}
+{"key":"setup.libmpv.archive-mismatch","tr":"libmpv arşivinin sağlaması tutmuyor. Beklenen {0}, bulunan {1}. Kurulum durduruldu.","en":"The checksum of the libmpv archive does not match. Expected {0}, found {1}. The installation was stopped."}
+{"key":"setup.libmpv.checksum-fallback","tr":"libmpv sağlaması tutmadı, yedek kaynak deneniyor: {0}","en":"The libmpv checksum did not match; trying a fallback source: {0}"}
+{"key":"setup.libmpv.downloaded","tr":"indirildi","en":"downloaded"}
+{"key":"setup.libmpv.extract-failed","tr":"libmpv arşivi açılamadı (tar çıkış kodu {0}).","en":"The libmpv archive could not be extracted (tar exit code {0})."}
+{"key":"setup.libmpv.no-tar","tr":"libmpv arşivini açmak için {0} gerekli; bu Windows'ta yok.","en":"Extracting the libmpv archive needs {0}; it is missing on this Windows."}
+{"key":"setup.libmpv.not-in-archive","tr":"libmpv arşivinde {0} yok.","en":"{0} is not in the libmpv archive."}
+{"key":"setup.libmpv.ready","tr":"libmpv hazır ({0}, sha256 doğrulandı).","en":"libmpv ready ({0}, sha256 verified)."}
+{"key":"setup.libmpv.reused","tr":"yeniden kullanıldı","en":"reused"}
+{"key":"setup.libmpv.source-failed","tr":"libmpv indirilemedi, yedek kaynak deneniyor: {0}","en":"libmpv could not be downloaded; trying a fallback source: {0}"}
+{"key":"setup.lock.failed","tr":"Kurulum klasörü {0} denemede ve {1} ms beklemede silinemedi: {2}. Bir dosya başka bir süreçte açık - genellikle virüs taraması ya da Gezgin önizlemesi; birkaç saniye sonra kurucuyu yeniden çalıştırın. Son hata: {3}","en":"The install folder could not be deleted in {0} attempts over {1} ms: {2}. A file is open in another process - usually a virus scan or an Explorer preview; run the installer again in a few seconds. Last error: {3}"}
+{"key":"setup.lock.retry","tr":"Kurulum klasörü kilitli, {0} ms sonra yeniden denenecek ({1}/{2})...","en":"The install folder is locked; retrying in {0} ms ({1}/{2})..."}
+{"key":"setup.lock.still-open","tr":"Kurulum klasörü silinemedi: VidShrink {0} sn sonra hâlâ açık - {1}. Virüs programı dosyayı tarıyorsa taramanın bitmesini bekleyip kurucuyu yeniden çalıştırın. Klasör: {2}","en":"The install folder could not be deleted: VidShrink is still open after {0} s - {1}. If a virus scanner is reading the file, wait for the scan to finish and run the installer again. Folder: {2}"}
+{"key":"setup.lock.waiting","tr":"VidShrink kapanmayı bekliyor ({0}); virüs taraması sürüyorsa en çok {1} sn beklenecek...","en":"Waiting for VidShrink to close ({0}); if a virus scan is running this waits at most {1} s..."}
+{"key":"setup.menu.classic","tr":"Windows 10 klasik","en":"Windows 10 classic"}
+{"key":"setup.menu.modern-and-classic","tr":"Windows 11 birincil ve klasik","en":"Windows 11 primary and classic"}
+{"key":"setup.menu.written","tr":"Sağ tık menüsü {0} uzantıya, küçültme alt menüsü {1} girdiye yazıldı ({2} menü).","en":"The context menu was written for {0} extensions and the shrink submenu for {1} entries ({2} menu)."}
+{"key":"setup.offline.marker-broken","tr":"Çevrimdışı arşivin işaret dosyası okunamadı: {0}. Arşivi yeniden indirin.","en":"The marker file of the offline archive could not be read: {0}. Download the archive again."}
+{"key":"setup.offline.mismatch","tr":"Çevrimdışı arşivdeki {0} sağlaması tutmuyor (beklenen {1}, bulunan {2}); indirmeye geçiliyor.","en":"The checksum of {0} in the offline archive does not match (expected {1}, found {2}); downloading it instead."}
+{"key":"setup.offline.missing","tr":"Çevrimdışı arşivde dosya yok, indirmeye geçiliyor: {0}","en":"The offline archive lacks a file; downloading it instead: {0}"}
+{"key":"setup.offline.rid-mismatch","tr":"Bu çevrimdışı arşiv {0} için; bu bilgisayar {1}. {2} arşivini indirin.","en":"This offline archive is for {0}; this computer is {1}. Download {2} instead."}
+{"key":"setup.offline.using","tr":"Çevrimdışı arşiv: araçlar {0} klasöründen kuruluyor.","en":"Offline archive: installing the tools from {0}."}
+{"key":"setup.package.downloading","tr":"Yayın paketi indiriliyor...","en":"Downloading the release package..."}
+{"key":"setup.panel.change","tr":"Değiştir","en":"Change"}
+{"key":"setup.panel.close","tr":"Kapat","en":"Close"}
+{"key":"setup.panel.done","tr":"Kurulum tamamlandı, VidShrink hazır.","en":"Setup is complete, VidShrink is ready."}
+{"key":"setup.panel.failed","tr":"Kurulum yarıda kaldı: {0}","en":"Setup stopped: {0}"}
+{"key":"setup.panel.install","tr":"Kur","en":"Install"}
+{"key":"setup.panel.installing","tr":"Kuruluyor","en":"Installing"}
+{"key":"setup.panel.location","tr":"Kurulum:","en":"Install to:"}
+{"key":"setup.panel.location-invalid","tr":"Kurulum yeri {0} altında olmalı.","en":"The install folder must be under {0}."}
+{"key":"setup.panel.log-path","tr":"Günlük · {0}","en":"Log · {0}"}
+{"key":"setup.panel.open-app","tr":"Programı Aç","en":"Open VidShrink Player"}
+{"key":"setup.panel.open-log","tr":"Günlüğü Aç","en":"Open Log"}
+{"key":"setup.panel.pick-folder","tr":"VidShrink'in kurulacağı klasörü seçin","en":"Choose the folder to install VidShrink into"}
+{"key":"setup.panel.ready","tr":"VidShrink kullanıcı klasörüne kurulur, yönetici izni gerekmez.","en":"VidShrink installs into your user folder, no administrator rights needed."}
+{"key":"setup.panel.rehearsal","tr":"Prova: geçici klasöre kurulur, kısayol ve menü yazılmaz, program açılmaz · {0}","en":"Rehearsal: installs into a temporary folder, writes no shortcut or menu, does not start the program · {0}"}
+{"key":"setup.panel.rehearsal-done","tr":"Prova tamamlandı, hiçbir şey kalıcı yazılmadı.","en":"Rehearsal complete, nothing was written permanently."}
+{"key":"setup.panel.retry","tr":"Yeniden Dene","en":"Try Again"}
+{"key":"setup.panel.running","tr":"Kuruluyor, bu pencereyi kapatmayın.","en":"Installing, keep this window open."}
+{"key":"setup.panel.title","tr":"Kurulum","en":"Setup"}
+{"key":"setup.path.added","tr":"Kullanıcı PATH'ine eklendi: {0}","en":"Added to the user PATH: {0}"}
+{"key":"setup.path.removed","tr":"Kullanıcı PATH'inden çıkarıldı: {0}","en":"Removed from the user PATH: {0}"}
+{"key":"setup.powershell.start-failed","tr":"powershell başlatılamadı.","en":"powershell could not be started."}
+{"key":"setup.preparing","tr":"VidShrink kurulumu hazırlanıyor...","en":"Preparing the VidShrink installation..."}
+{"key":"setup.registry.only-setup-writes","tr":"Gerçek kayıt köküne yalnız {0} yazar: {1}","en":"Only {0} writes to the real registry root: {1}"}
+{"key":"setup.release.not-found","tr":"Son yayın bulunamadı (HTTP {0}).","en":"The latest release was not found (HTTP {0})."}
+{"key":"setup.release.searching","tr":"Son yayın aranıyor...","en":"Looking for the latest release..."}
+{"key":"setup.release.tag-unreadable","tr":"Son yayının etiketi okunamadı: {0}","en":"The tag of the latest release could not be read: {0}"}
+{"key":"setup.restore.aside-left","tr":"Kurulum geri alındı ama eski kurulum yerine konamadı; şu an \"{0}\" klasöründe duruyor. \"{1}\" klasörü boşaldığında bu klasörü oraya taşıyabilirsiniz.","en":"The install was rolled back but the previous install could not be put back; it is now in \"{0}\". Once \"{1}\" is free you can move that folder there."}
+{"key":"setup.root.outside-programs","tr":"Güvenlik nedeniyle kurulum yolu LocalAppData\\Programs altında olmalıdır: {0}","en":"For safety the install path must be under LocalAppData\\Programs: {0}"}
+{"key":"setup.settings.removed","tr":"Ayar klasörü silindi: {0}","en":"The settings folder was deleted: {0}"}
+{"key":"setup.shell.no-package","tr":"Bu yayın Windows 11 kabuk paketini taşımıyor; klasik menü yazıldı.","en":"This release does not carry the Windows 11 shell package; the classic menu was written."}
+{"key":"setup.shell.package-failed","tr":"Windows 11 birincil sağ tık menüsü eklenemedi (imzasız paket için geliştirici modu gerekiyor); klasik menü 'Daha fazla seçenek göster' altında çalışır.","en":"The Windows 11 primary context menu could not be added (an unsigned package needs developer mode); the classic menu works under 'Show more options'."}
+{"key":"setup.shell.package-remove-failed","tr":"Windows 11 kabuk paketi kaldırılamadı.","en":"The Windows 11 shell package could not be removed."}
+{"key":"setup.shortcut.failed","tr":"Kısayol yazılamadı: {0}","en":"The shortcut could not be written: {0}"}
+{"key":"setup.stage.download","tr":"İndirme","en":"Download"}
+{"key":"setup.stage.download.detail","tr":"VidShrink paketi, FFmpeg ve libmpv GitHub Releases'tan","en":"VidShrink package, FFmpeg and libmpv from GitHub Releases"}
+{"key":"setup.stage.place","tr":"Yerleştirme","en":"Placement"}
+{"key":"setup.stage.place.detail","tr":"Program kurulum klasörüne yerleştirilir","en":"The program is put into the install folder"}
+{"key":"setup.stage.shell","tr":"Kabuk Kaydı","en":"Shell Registration"}
+{"key":"setup.stage.shell.detail","tr":"Sağ tık menüsü ve video ilişkilendirmesi","en":"Context menu and video file association"}
+{"key":"setup.stage.shortcut","tr":"Kısayol","en":"Shortcuts"}
+{"key":"setup.stage.shortcut.detail","tr":"Başlat menüsü ve masaüstü kısayolu","en":"Start menu and desktop shortcut"}
+{"key":"setup.stage.verify","tr":"Doğrulama","en":"Verification"}
+{"key":"setup.stage.verify.detail","tr":"Her dosyanın sha256 özeti yayınla karşılaştırılır","en":"Every file's sha256 is checked against the release"}
+{"key":"setup.step.done","tr":"Kurulum tamamlandı · sürüm {0}","en":"Setup complete · version {0}"}
+{"key":"setup.step.download","tr":"VidShrink {0} indiriliyor","en":"Downloading VidShrink {0}"}
+{"key":"setup.step.place","tr":"Dosyalar yerleştiriliyor","en":"Putting the files in place"}
+{"key":"setup.step.preparing","tr":"Hazırlanıyor","en":"Preparing"}
+{"key":"setup.step.release","tr":"Son sürüm aranıyor","en":"Looking for the latest version"}
+{"key":"setup.step.shell","tr":"Sağ tık menüsü ve ilişkilendirme yazılıyor","en":"Writing the context menu and the file association"}
+{"key":"setup.step.shortcut","tr":"Kısayollar yazılıyor","en":"Writing the shortcuts"}
+{"key":"setup.step.tools","tr":"FFmpeg ve libmpv hazırlanıyor","en":"Preparing FFmpeg and libmpv"}
+{"key":"setup.step.verify","tr":"İndirilenler doğrulanıyor","en":"Verifying the downloads"}
+{"key":"setup.tar.start-failed","tr":"tar başlatılamadı.","en":"tar could not be started."}
+{"key":"setup.uninstall-entry.no-setup","tr":"Kurucu dosyası bulunamadı; Ayarlar'daki uygulama kaydı yazılmadı.","en":"The setup file was not found; the app entry in Settings was not written."}
+{"key":"setup.uninstall-entry.removed","tr":"Ayarlar'daki uygulama kaydı kaldırıldı: {0}","en":"The app entry in Settings was removed: {0}"}
+{"key":"setup.uninstall-entry.skipped","tr":"Uygulama kaydı ve PATH yalnız {0} tarafından yazılır; {1} atlandı.","en":"The app entry and PATH are written only by {0}; {1} was skipped."}
+{"key":"setup.uninstall-entry.written","tr":"Ayarlar'daki uygulama kaydı yazıldı: {0}","en":"The app entry in Settings was written: {0}"}
+{"key":"setup.uninstall.menus-removed","tr":"Sağ tık menüsü ({0} uzantı, {1} paket) ve dosya ilişkilendirmesi ({2} uzantı) kaldırıldı.","en":"The context menu ({0} extensions, {1} package) and the file association ({2} extensions) were removed."}
+{"key":"setup.uninstall.outside-programs","tr":"Kurulum klasörü LocalAppData\\Programs altında değil, silinmedi: {0}","en":"The install folder is not under LocalAppData\\Programs, so it was not deleted: {0}"}
+{"key":"setup.uninstalled","tr":"VidShrink kaldırıldı: {0}","en":"VidShrink was removed: {0}"}
+{"key":"setup.uninstaller.confirm","tr":"VidShrink Player bu bilgisayardan kaldırılsın mı?\n\nKurulum klasörü, kısayollar ve sağ tık menüsü silinir. Ayarlarınız kalır.","en":"Remove VidShrink Player from this computer?\n\nThe install folder, the shortcuts and the context menu are deleted. Your settings are kept."}
+{"key":"setup.uninstaller.shortcut","tr":"VidShrink Player'ı kaldır","en":"Uninstall VidShrink Player"}
+{"key":"setup.version.installing","tr":"Kurulacak sürüm: {0}","en":"Version to install: {0}"}
+{"key":"shell.menu.enqueue","tr":"VidShrink Player Sırasına Ekle","en":"Add to VidShrink Player queue"}
+{"key":"shell.menu.open","tr":"Bu Videoyu VidShrink Player ile Aç","en":"Open this video with VidShrink Player"}
+{"key":"shell.menu.shrink","tr":"VidShrink Player ile Küçült","en":"Shrink with VidShrink Player"}
