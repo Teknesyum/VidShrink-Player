@@ -298,7 +298,7 @@ Zaman çizelgesi, efektler, önizleme, dışa aktarma ve proje dosyası `vidshri
 ### Biten
 
 - `ag/sekmeler` denetlendi. Bölme commit'i yalnız taşıma; Dönüştür sekmesi doğrulamayı ve ffmpeg argümanını çekirdekten alıyor.
-- `codex/oturum`un ilk işi (aygıt listesi) denetlendi. Kayıt oturumu, anında tekrar ve bölümler henüz itilmedi.
+- `codex/oturum`un ilk işi (aygıt listesi) denetlendi ve birleştirildi. Kayıt oturumu, anında tekrar ve bölümler henüz itilmedi.
 - Düzenleyicinin çekirdeği, dışa aktarması ve dosya işleri tamamlandı.
 
 ### İş bölümü
@@ -326,3 +326,19 @@ Zaman çizelgesi, efektler, önizleme, dışa aktarma ve proje dosyası `vidshri
 ### Codex: `codex/oturum`
 
 Beşinci turdaki 2. ve 3. iş aynen geçerli. Aygıt listesi `rust/v2`'de; dal önce `rust/v2` ile birleştirilir, sonra sürdürülür. `CaptureDevices::list` ve `modes_of` komutu dışarıdan alıyor; oturum işi bunu `vidshrink_ffmpeg::tools::run` ile gerçek ffmpeg'e bağlar ve bu makinedeki aygıtları bir kez listeler.
+
+### Aşama 7'nin bölünmesi
+
+Rust sürümü 0.0.3'ün güncelleyicisiyle kurulacak. Bu yüzden 0.0.3'ün okuduğu her ad ve biçim sabittir: `manifest-<rid>.json` alanları, `checksums-<rid>.txt`, `vidshrink-update-<rid>.zip` içindeki `app/` ve `launcher/`, `VidShrinkPlayer.exe`, `VidShrinkPlayer.App.exe`, `.update-version`, `.launcher-version`.
+
+| # | Parça | Sahip | C# kaynağı | Bitti ölçütü |
+|---|---|---|---|---|
+| 7.1 | Sürüm karşılaştırma, manifest, fark listesi, ayar ve sağlık kaydı | Claude | `UpdateCheck`, `UpdateHealth`, `UpdateBadge` | Cevap anahtarıyla birebir |
+| 7.2 | Paketi indirme, sahneleme, yerinde takas, geri alma | Claude | `UpdateStaging`, `InPlaceUpdate` | Yarıda kesilen her adımdan sonra klasör ya eski ya yeni sürümde |
+| 7.3 | Başlatıcı | Claude | `VidShrink.Launcher` | Rust başlatıcısı C# uygulamasını, C# başlatıcısı Rust uygulamasını açıyor |
+| 7.4 | Kurucu, kaldırıcı, kısayol, dosya ilişkisi, sağ tık menüsü | Claude | `Core/Setup`, `VidShrink.Setup`, `ShellIntegration` | Temiz makinede kur, aç, kaldır |
+| 7.5 | 42 dilin okuyucusu | Claude | `Localization`, `Locales` | Her anahtar her dilde C# ile aynı metni veriyor |
+| 7.6 | Arayüz metinlerinin anahtarlara bağlanması, dil seçici, güncelleme bildirimi | Antigravity | `MainWindow.Guncelleme` | Kodda gömülü arayüz metni kalmıyor |
+| 7.7 | Yayın hattı ve 0.0.3'ten geçiş denemesi | Claude | `release.yml` | Deneme yayınıyla gerçek kurulum 0.0.3'ten Rust sürümüne geçiyor |
+
+Sıra 7.1, 7.2, 7.3, 7.5, 7.4, 7.7. 7.6, 7.5 bitince başlar. 7.7'den önce sürüm yayımlanmaz.
