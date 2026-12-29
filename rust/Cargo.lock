@@ -5056,6 +5056,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "unicode-properties",
  "unicode-segmentation",
 ]
 
@@ -5079,6 +5080,14 @@ dependencies = [
  "vidshrink-update",
  "windows-sys 0.61.2",
  "zip",
+]
+
+[[package]]
+name = "vidshrink-locales"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "vidshrink-core",
 ]
 
 [[package]]

@@ -351,4 +351,8 @@ C#'tan bilerek ayrılan yerler: paket yayında yoksa dosya dosya indirme yoluna 
 
 C#'tan bilerek ayrılan yerler: açılış izi (`VIDSHRINK_ACILIS_IZI`) taşınmadı; uygulama hiç başlayamazsa hata kutusu çıkar; yarım kalan takasın ve `--update-now`ın her düşüşü `.bakim-hatasi` dosyasına yazılır, güncelleme düşüşleri sağlık kaydına da sayılır. Klasör kapısının adında çok yeni birkaç Latin harfi (`ƛ`, `ꟁ` gibi) .NET'ten farklı büyür; o harfleri taşıyan bir kurulum yolunda iki sürüm birbirini beklemez. Uygulama tarafının devri (`launch::hand_over`) yazıldı, uygulamaya bağlanmadı ve denenmedi: Antigravity'nin 7.6 işinde bağlanır. Kısayol simgesi 7.4'te; başlatıcının simgesi, sürüm bilgisi ve `VIDSHRINK_RELEASE_VERSION` 7.7'de.
 
+7.5 bitti: başlık, satır bağlama, sayı ve tarih biçimi `vidshrink-core::locale`, 42 dilin gömülü metinleri `vidshrink-locales`. 2.220 anahtar 42 dilde beş ayrı işlemden geçirilip C# ile karşılaştırıldı, fark yok. Dil dosyalarının kaynağı hâlâ `src/VidShrink.App/Locales`; ikinci kopya açılmaz.
+
+Arayüz (7.6) şunları kullanır: `vidshrink_locales::languages()` seçici listesi, `choose(kayıtlı, sistem)` açılış dili, `load(dil)` metinler; metinde `display` ve `display_format`, sayıda `culture()`. `load` bir dili ve İngilizceyi okur, bu yüzden her çizimde değil dil değişince çağrılır.
+
 Sıra 7.1, 7.2, 7.3, 7.5, 7.4, 7.7. 7.6, 7.5 bitince başlar. 7.7'den önce sürüm yayımlanmaz.

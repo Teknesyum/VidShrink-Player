@@ -114,11 +114,11 @@ internal static partial class Program
         {
             ("plan", Planlar), ("sayi", Sayilar), ("genis", Genis), ("kosu", Kosular),
             ("yoklama", Yoklamalar), ("kirpma", Kirpmalar), ("hdr10arti", Hdr10Artilar),
-            ("pencere", Pencere), ("sahne", Sahne), ("siyahkenar", SiyahKenar), ("kalibrasyon", Kalibrasyon), ("donustur", Donustur), ("cizelge", Cizelge), ("kaydedici", Kaydedici), ("onayar", OnAyar), ("efekt", DuzenleyiciEfekt), ("kurgu", DuzenleyiciKurgu), ("onizleme", DuzenleyiciOnizleme), ("aktarma", DuzenleyiciAktarma), ("adlar", DuzenleyiciAdlar), ("proje", DuzenleyiciProje), ("bicim", DuzenleyiciBicim), ("otio", DuzenleyiciOtio), ("yardimci", DuzenleyiciYardimci), ("guncelleme", Guncelleme)
+            ("pencere", Pencere), ("sahne", Sahne), ("siyahkenar", SiyahKenar), ("kalibrasyon", Kalibrasyon), ("donustur", Donustur), ("cizelge", Cizelge), ("kaydedici", Kaydedici), ("onayar", OnAyar), ("efekt", DuzenleyiciEfekt), ("kurgu", DuzenleyiciKurgu), ("onizleme", DuzenleyiciOnizleme), ("aktarma", DuzenleyiciAktarma), ("adlar", DuzenleyiciAdlar), ("proje", DuzenleyiciProje), ("bicim", DuzenleyiciBicim), ("otio", DuzenleyiciOtio), ("yardimci", DuzenleyiciYardimci), ("guncelleme", Guncelleme), ("dil", Dil), ("kultur", Kulturler)
         };
         foreach (var (ad, uret) in kumeler)
-            if (args.Length == 1 || args[1].Split(',').Contains(ad))
-                Console.WriteLine($"{ad} {uret(Path.Combine(args[0], ad + ".jsonl"))}");
+            if (args.Length == 1 && ad != "kultur" || args.Length == 2 && args[1].Split(',').Contains(ad))
+                Console.WriteLine($"{ad} {uret(Path.Combine(args[0], (ad == "kultur" ? "cultures" : ad) + ".jsonl"))}");
         return 0;
     }
 

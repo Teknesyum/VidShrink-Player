@@ -14,4 +14,10 @@
     <ProjectReference Include="..\..\src\VidShrink.Ffmpeg\VidShrink.Ffmpeg.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Include="..\..\src\VidShrink.App\LanguageCatalog.cs" Link="Uygulama\LanguageCatalog.cs" />
+    <Compile Include="..\..\src\VidShrink.App\Localization\CatalogJson.cs" Link="Uygulama\CatalogJson.cs" />
+    <Compile Include="..\..\src\VidShrink.App\Localization\Strings.cs" Link="Uygulama\Strings.cs" />
+  </ItemGroup>
+
 </Project>

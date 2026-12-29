@@ -1,6 +1,7 @@
 pub mod edit;
 pub mod engine;
 pub mod json;
+pub mod locale;
 pub mod media;
 pub mod metin;
 pub mod naming;
