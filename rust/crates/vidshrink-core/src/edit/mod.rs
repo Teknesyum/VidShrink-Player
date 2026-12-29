@@ -1,3 +1,4 @@
+pub mod audio;
 pub mod clip;
 pub mod color_match;
 pub mod effects;
@@ -5,18 +6,32 @@ pub mod filters;
 pub mod frame;
 pub mod grade;
 pub mod keyframes;
+pub mod layer;
 pub mod lut;
+pub mod marker;
 pub mod motion;
+pub mod music;
 pub mod ramp;
+pub mod scene_split;
+pub mod text;
+pub mod timeline;
+pub mod track;
 pub mod transition;
 
 use thiserror::Error;
 
 pub use crate::timeline::{ClipSpeed, TICKS_PER_SECOND};
+pub use audio::{EditAudioClip, EditAudioKind};
 pub use clip::EditClip;
 pub use effects::ClipEffects;
 pub use frame::EditFrame;
 pub use keyframes::{CropKey, Ease, Keyframe, KeyframeTrack, TransformKey, VolumeKey};
+pub use layer::VideoLayer;
+pub use marker::EditMarker;
+pub use music::EditMusic;
+pub use text::{TextKeyframe, TextLayer, TextMotion};
+pub use timeline::{EditState, EditTimeline};
+pub use track::{EditTrack, EditTrackState};
 pub use transition::{ClipTransition, TransitionKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
@@ -33,6 +48,54 @@ pub enum EditError {
     TransitionLength,
     #[error("a speed ramp needs at least two slices")]
     RampSlices,
+    #[error("index is outside the list")]
+    Index,
+    #[error("time is outside the timeline")]
+    Time,
+    #[error("range is empty or reversed")]
+    Range,
+    #[error("a speed-up factor must be at least 1")]
+    Factor,
+    #[error("the shortest piece must be positive")]
+    MinPiece,
+    #[error("the source list is empty")]
+    NoSources,
+    #[error("file path is empty")]
+    Path,
+    #[error("duration must be positive")]
+    Duration,
+    #[error("start must not be before the timeline")]
+    Start,
+    #[error("source range is outside the file")]
+    SourceRange,
+    #[error("level is outside the allowed range")]
+    Level,
+    #[error("duck depth must be between 3 and 30 dB")]
+    DuckDepth,
+    #[error("duck release must be between 50 and 3000 ms")]
+    DuckRelease,
+    #[error("layer scale must be between 0.05 and 1")]
+    LayerScale,
+    #[error("layer place must be between 0 and 1")]
+    LayerPlace,
+    #[error("text range is empty or reversed")]
+    TextRange,
+    #[error("font name is empty")]
+    TextFont,
+    #[error("text size must be between 1 and 50")]
+    TextSize,
+    #[error("text color must be 0xRRGGBB")]
+    TextColor,
+    #[error("text fades are negative or longer than the layer")]
+    TextFade,
+    #[error("text outline must be between 0 and 50")]
+    TextOutline,
+    #[error("text shadow must be between 0 and 50")]
+    TextShadow,
+    #[error("text motions are negative or longer than the layer")]
+    TextMotion,
+    #[error("text keyframes must be inside the layer, increasing and unique")]
+    TextKeyframes,
 }
 
 pub fn seconds(ticks: i64) -> f64 {
@@ -62,4 +125,12 @@ pub(crate) fn even(value: f64) -> i32 {
 
 pub(crate) fn even_up(value: f64) -> i32 {
     ((value / 2.0 - 1e-9).ceil() as i32 * 2).max(2)
+}
+
+pub(crate) fn clamp_tenth(value: f64, min: f64, max: f64, fallback: f64) -> f64 {
+    if value.is_finite() {
+        crate::sayi::yuvarla(value, 1).clamp(min, max)
+    } else {
+        fallback
+    }
 }

@@ -1,340 +1,16 @@
-use std::collections::BTreeMap;
-use std::fs;
-
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use vidshrink_core::edit::color_match::{self, ColorStats};
 use vidshrink_core::edit::effects::Rect;
 use vidshrink_core::edit::filters::{self, SourceShape};
 use vidshrink_core::edit::lut::{self, LutCube};
 use vidshrink_core::edit::{
-    self, ClipEffects, ClipSpeed, ClipTransition, CropKey, Ease, EditClip, EditFrame, Keyframe,
-    KeyframeTrack, TransformKey, TransitionKind, VolumeKey, grade, ramp,
+    self, ClipEffects, CropKey, Ease, EditClip, EditFrame, KeyframeTrack, TransformKey,
+    TransitionKind, VolumeKey, grade, ramp,
 };
 
-const EASES: [Ease; 4] = Ease::ALL;
-const KINDS: [TransitionKind; 4] = TransitionKind::ALL;
-
-fn satirlar(tur: &str, sayi: usize) -> Vec<Value> {
-    let yol = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/veri/efekt.jsonl");
-    let onek = format!("{{\"tur\":\"{tur}\"");
-    let satirlar: Vec<Value> = fs::read_to_string(yol)
-        .unwrap()
-        .lines()
-        .filter(|s| s.starts_with(&onek))
-        .map(|s| serde_json::from_str(s).unwrap())
-        .collect();
-    assert_eq!(satirlar.len(), sayi, "{tur}");
-    satirlar
-}
-
-fn esit(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Number(a), Value::Number(b)) => a == b || a.as_f64() == b.as_f64(),
-        (Value::Array(a), Value::Array(b)) => {
-            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| esit(a, b))
-        }
-        (Value::Object(a), Value::Object(b)) => {
-            a.len() == b.len() && a.iter().all(|(k, a)| b.get(k).is_some_and(|b| esit(a, b)))
-        }
-        _ => a == b,
-    }
-}
-
-#[derive(Default)]
-struct Fark(BTreeMap<String, (usize, String)>, BTreeMap<String, bool>);
-
-impl Fark {
-    fn bak(&mut self, ad: &str, v: &Value, beklenen: &Value, bulunan: Value) {
-        *self.1.entry(ad.to_owned()).or_default() |= !beklenen.is_null();
-        if !esit(beklenen, &bulunan) {
-            let kayit = self.0.entry(ad.to_owned()).or_insert_with(|| {
-                let girdi: String = v.to_string().chars().take(900).collect();
-                (0, format!("C#   {beklenen}\nRust {bulunan}\n{girdi}"))
-            });
-            kayit.0 += 1;
-        }
-    }
-
-    fn hepsi(&mut self, adlar: &[&str], v: &Value, bulunan: Vec<Value>) {
-        let beklenen = v["s"].as_array().unwrap();
-        assert_eq!(beklenen.len(), bulunan.len());
-        assert_eq!(adlar.len(), bulunan.len());
-        for ((ad, b), r) in adlar.iter().zip(beklenen).zip(bulunan) {
-            self.bak(ad, v, b, r);
-        }
-    }
-}
-
-impl Drop for Fark {
-    fn drop(&mut self) {
-        if std::thread::panicking() {
-            return;
-        }
-        let bos: Vec<_> = self.1.iter().filter(|(_, dolu)| !**dolu).collect();
-        assert!(bos.is_empty(), "C# sonucu hep bos: {bos:?}");
-        if !self.0.is_empty() {
-            let yazi: Vec<String> = self
-                .0
-                .iter()
-                .map(|(ad, (n, ornek))| format!("== {ad}: {n} fark\n{ornek}"))
-                .collect();
-            panic!("{}", yazi.join("\n"));
-        }
-    }
-}
-
-fn f(v: &Value) -> f64 {
-    match v {
-        Value::String(s) => s.parse().unwrap(),
-        _ => v.as_f64().unwrap(),
-    }
-}
-
-fn i(v: &Value) -> i64 {
-    v.as_i64().unwrap()
-}
-
-fn n(v: &Value) -> i32 {
-    i(v) as i32
-}
-
-fn s(v: &Value) -> &str {
-    v.as_str().unwrap()
-}
-
-fn cift(v: &Value) -> (i32, i32) {
-    (n(&v[0]), n(&v[1]))
-}
-
-fn araliklar(v: &Value) -> Vec<(i64, i64)> {
-    v.as_array()
-        .unwrap()
-        .iter()
-        .map(|x| (i(&x[0]), i(&x[1])))
-        .collect()
-}
-
-fn hiz(v: &Value) -> ClipSpeed {
-    ClipSpeed::from_hundredths(i(v)).unwrap()
-}
-
-trait Anahtar: Keyframe {
-    fn oku(v: &Value) -> Self;
-    fn yaz(&self) -> Value;
-}
-
-fn yumusak(v: &Value) -> Ease {
-    EASES[i(v) as usize]
-}
-
-fn sira(e: Ease) -> usize {
-    EASES.iter().position(|x| *x == e).unwrap()
-}
-
-impl Anahtar for VolumeKey {
-    fn oku(v: &Value) -> Self {
-        Self {
-            offset: i(&v[0]),
-            db: f(&v[1]),
-            ease: yumusak(&v[2]),
-        }
-    }
-    fn yaz(&self) -> Value {
-        json!([self.offset, self.db, sira(self.ease)])
-    }
-}
-
-impl Anahtar for CropKey {
-    fn oku(v: &Value) -> Self {
-        Self {
-            offset: i(&v[0]),
-            left: f(&v[1]),
-            top: f(&v[2]),
-            right: f(&v[3]),
-            bottom: f(&v[4]),
-            ease: yumusak(&v[5]),
-        }
-    }
-    fn yaz(&self) -> Value {
-        json!([
-            self.offset,
-            self.left,
-            self.top,
-            self.right,
-            self.bottom,
-            sira(self.ease)
-        ])
-    }
-}
-
-impl Anahtar for TransformKey {
-    fn oku(v: &Value) -> Self {
-        Self {
-            offset: i(&v[0]),
-            scale: f(&v[1]),
-            offset_x: f(&v[2]),
-            offset_y: f(&v[3]),
-            angle: f(&v[4]),
-            ease: yumusak(&v[5]),
-        }
-    }
-    fn yaz(&self) -> Value {
-        json!([
-            self.offset,
-            self.scale,
-            self.offset_x,
-            self.offset_y,
-            self.angle,
-            sira(self.ease)
-        ])
-    }
-}
-
-fn iz_oku<T: Anahtar>(v: &Value) -> KeyframeTrack<T> {
-    v.as_array().unwrap().iter().map(T::oku).collect()
-}
-
-fn iz_yaz<T: Anahtar>(iz: &KeyframeTrack<T>) -> Value {
-    iz.iter().map(Anahtar::yaz).collect()
-}
-
-macro_rules! etki_alanlari {
-    ($($ad:literal $oku:ident $($yol:ident)+ $([$no:literal])?;)+) => {
-        fn etki_oku(v: &Value) -> ClipEffects {
-            let mut e = ClipEffects::default();
-            for (ad, v) in v.as_object().unwrap() {
-                match ad.as_str() {
-                    $($ad => e.$($yol).+$([$no])? = alan::$oku(v),)+
-                    _ => panic!("bilinmeyen alan {ad}"),
-                }
-            }
-            e
-        }
-
-        fn etki_yaz(e: &ClipEffects) -> Value {
-            let bos = ClipEffects::default();
-            let mut o = Map::new();
-            $(if e.$($yol).+$([$no])? != bos.$($yol).+$([$no])? {
-                o.insert($ad.to_owned(), yazim::$oku(&e.$($yol).+$([$no])?));
-            })+
-            Value::Object(o)
-        }
-    };
-}
-
-mod alan {
-    use super::*;
-    pub fn sayi(v: &Value) -> f64 {
-        f(v)
-    }
-    pub fn tam(v: &Value) -> i32 {
-        n(v)
-    }
-    pub fn uzun(v: &Value) -> i64 {
-        i(v)
-    }
-    pub fn dogru(v: &Value) -> bool {
-        v.as_bool().unwrap()
-    }
-    pub fn yazi(v: &Value) -> String {
-        s(v).to_owned()
-    }
-    pub fn belki(v: &Value) -> Option<String> {
-        v.as_str().map(str::to_owned)
-    }
-    pub fn iz<T: Anahtar>(v: &Value) -> KeyframeTrack<T> {
-        iz_oku(v)
-    }
-}
-
-mod yazim {
-    use super::*;
-    pub fn sayi(v: &f64) -> Value {
-        if v.is_nan() {
-            json!("NaN")
-        } else if v.is_infinite() {
-            json!(if *v > 0.0 { "Infinity" } else { "-Infinity" })
-        } else {
-            json!(v)
-        }
-    }
-    pub fn tam(v: &i32) -> Value {
-        json!(v)
-    }
-    pub fn uzun(v: &i64) -> Value {
-        json!(v)
-    }
-    pub fn dogru(v: &bool) -> Value {
-        json!(v)
-    }
-    pub fn yazi(v: &str) -> Value {
-        json!(v)
-    }
-    pub fn belki(v: &Option<String>) -> Value {
-        json!(v)
-    }
-    pub fn iz<T: Anahtar>(v: &KeyframeTrack<T>) -> Value {
-        iz_yaz(v)
-    }
-}
-
-etki_alanlari! {
-    "CropLeft" sayi crop_left;
-    "CropTop" sayi crop_top;
-    "CropRight" sayi crop_right;
-    "CropBottom" sayi crop_bottom;
-    "Rotation" tam rotation;
-    "FlipH" dogru flip_h;
-    "FlipV" dogru flip_v;
-    "VolumeDb" sayi volume_db;
-    "Muted" dogru muted;
-    "FadeIn" uzun fade_in;
-    "FadeOut" uzun fade_out;
-    "Brightness" sayi brightness;
-    "Contrast" sayi contrast;
-    "Saturation" sayi saturation;
-    "Temperature" tam temperature;
-    "Denoise" dogru denoise;
-    "Loudnorm" dogru loudnorm;
-    "Compressor" dogru compressor;
-    "Limiter" dogru limiter;
-    "BassDb" sayi bass_db;
-    "MidDb" sayi mid_db;
-    "TrebleDb" sayi treble_db;
-    "FitNum" tam fit_num;
-    "FitDen" tam fit_den;
-    "PadColor" yazi pad_color;
-    "BlurSigma" sayi blur_sigma;
-    "BlurX" sayi blur_x;
-    "BlurY" sayi blur_y;
-    "BlurWidth" sayi blur_width;
-    "BlurHeight" sayi blur_height;
-    "Scale" sayi scale;
-    "OffsetX" sayi offset_x;
-    "OffsetY" sayi offset_y;
-    "Angle" sayi angle;
-    "VolumeKeys" iz volume_keys;
-    "CropKeys" iz crop_keys;
-    "TransformKeys" iz transform_keys;
-    "Lut" belki lut;
-    "LutMix" tam lut_mix;
-    "AutoColor" dogru auto_color;
-    "CurveShadows" sayi curve_shadows;
-    "CurveMids" sayi curve_mids;
-    "CurveHighlights" sayi curve_highlights;
-    "ShadowHue" tam shadow_hue;
-    "ShadowAmount" sayi shadow_amount;
-    "MidHue" tam mid_hue;
-    "MidAmount" sayi mid_amount;
-    "HighlightHue" tam highlight_hue;
-    "HighlightAmount" sayi highlight_amount;
-    "MatchGainR" sayi match_gain[0];
-    "MatchGainG" sayi match_gain[1];
-    "MatchGainB" sayi match_gain[2];
-    "MatchLiftR" sayi match_lift[0];
-    "MatchLiftG" sayi match_lift[1];
-    "MatchLiftB" sayi match_lift[2];
-}
+#[path = "ortak/parca.rs"]
+mod parca;
+use parca::*;
 
 fn bayraklar(e: &ClipEffects) -> String {
     [
@@ -367,44 +43,6 @@ fn kutu(r: Rect) -> Value {
     json!([r.x, r.y, r.width, r.height])
 }
 
-fn parca_oku(v: &Value) -> EditClip {
-    let mut c = EditClip::new(i(&v[0]), i(&v[1]), hiz(&v[2]), v[3] == true).unwrap();
-    c.effects = etki_oku(&v[4]);
-    c.source = i(&v[5]) as usize;
-    c.set_label(v[6].as_str());
-    c.group = v[7].as_i64().map(|x| x as i32);
-    c.transition = v[8]
-        .as_array()
-        .map(|t| ClipTransition::new(KINDS[i(&t[0]) as usize], i(&t[1])).unwrap());
-    c.smooth = v[9] == true;
-    c
-}
-
-fn parca_yaz(c: &EditClip) -> Value {
-    let gecis = c.transition.as_ref().map(|t| {
-        json!([
-            KINDS.iter().position(|k| *k == t.kind()).unwrap(),
-            t.duration()
-        ])
-    });
-    json!([
-        c.source_start(),
-        c.source_end(),
-        c.speed().hundredths(),
-        c.reversed(),
-        etki_yaz(&c.effects),
-        c.source,
-        c.label(),
-        c.group,
-        gecis,
-        c.smooth
-    ])
-}
-
-fn parcalar(c: &[EditClip]) -> Value {
-    c.iter().map(parca_yaz).collect()
-}
-
 fn sekil(v: &Value) -> SourceShape {
     SourceShape {
         width: n(&v["w"]),
@@ -421,7 +59,7 @@ fn hazir_lut(yol: &str, karisim: i32) -> Option<String> {
 #[test]
 fn etki_duzeltme_csharp_ile_ayni() {
     let mut fark = Fark::default();
-    for v in satirlar("duzle", 500) {
+    for v in satirlar("efekt", "duzle", 500) {
         let e = etki_oku(&v["e"]);
         let d = e.normalized();
         fark.bak("bayrak", &v, &v["bayrak"], json!(bayraklar(&e)));
@@ -457,7 +95,7 @@ fn etki_islemleri_ve_filtreleri_csharp_ile_ayni() {
         "frame_size",
     ];
     let mut fark = Fark::default();
-    for v in satirlar("etki", 500) {
+    for v in satirlar("efekt", "etki", 500) {
         let e = etki_oku(&v["e"]);
         let o = etki_oku(&v["o"]);
         let sekil = sekil(&v);
@@ -522,7 +160,7 @@ fn anahtar_izleri_csharp_ile_ayni() {
         "yeni", "with", "value_at", "slice", "scaled", "mirrored", "ifade",
     ];
     let mut fark = Fark::default();
-    for v in satirlar("iz", 450) {
+    for v in satirlar("efekt", "iz", 450) {
         let bulunan = match s(&v["ad"]) {
             "ses" => iz_sonuclari::<VolumeKey>(&v, |k| k.db),
             "kirpma" => iz_sonuclari::<CropKey>(&v, |k| k.left),
@@ -552,7 +190,7 @@ fn parca_islemleri_csharp_ile_ayni() {
         "smooth_filter",
     ];
     let mut fark = Fark::default();
-    for v in satirlar("parca", 250) {
+    for v in satirlar("efekt", "parca", 250) {
         let c = parca_oku(&v["c"]);
         let (a, b, kaynak) = (i(&v["a"]), i(&v["b"]), i(&v["kaynak"]));
         let (kes, hizli) = (araliklar(&v["kes"]), araliklar(&v["hizli"]));
@@ -597,7 +235,7 @@ fn parca_islemleri_csharp_ile_ayni() {
 #[test]
 fn kare_ve_tuval_csharp_ile_ayni() {
     let mut fark = Fark::default();
-    for v in satirlar("kare", 150) {
+    for v in satirlar("efekt", "kare", 150) {
         let (num, den) = cift(&v["kare"]);
         let kare = EditFrame { num, den };
         let duz = kare.normalized();
@@ -625,7 +263,7 @@ fn kare_ve_tuval_csharp_ile_ayni() {
 #[test]
 fn renk_hesaplari_csharp_ile_ayni() {
     let mut fark = Fark::default();
-    for v in satirlar("renk", 120) {
+    for v in satirlar("efekt", "renk", 120) {
         let l = color_match::levels(f(&v["kazanc"]), f(&v["kaydir"]));
         let tik = edit::ticks(f(&v["saniye"]));
         fark.hepsi(
@@ -656,7 +294,7 @@ fn renk_eslestirme_csharp_ile_ayni() {
         })
     };
     let mut fark = Fark::default();
-    for v in satirlar("eslestir", 120) {
+    for v in satirlar("efekt", "eslestir", 120) {
         let hedef = etki_oku(&v["hedef"]);
         let (d1, d2) = (
             color_match::parse(s(&v["m1"])),
@@ -677,7 +315,7 @@ fn renk_eslestirme_csharp_ile_ayni() {
 #[test]
 fn lut_dosyasi_csharp_ile_ayni() {
     let mut fark = Fark::default();
-    for v in satirlar("lut", 120) {
+    for v in satirlar("efekt", "lut", 120) {
         let bulunan = LutCube::parse(s(&v["metin"])).map(|k| {
             json!([
                 k.size,
@@ -687,7 +325,7 @@ fn lut_dosyasi_csharp_ile_ayni() {
         });
         fark.bak("lut", &v, &v["s"], json!(bulunan));
     }
-    for v in satirlar("lutyolu", 7) {
+    for v in satirlar("efekt", "lutyolu", 7) {
         fark.bak("yol", &v, &v["s"], json!(lut::filter_path(s(&v["p"]))));
     }
 }
@@ -695,7 +333,7 @@ fn lut_dosyasi_csharp_ile_ayni() {
 #[test]
 fn gecis_ve_yumusatma_adlari_csharp_ile_ayni() {
     let mut fark = Fark::default();
-    for v in satirlar("gecis", KINDS.len()) {
+    for v in satirlar("efekt", "gecis", KINDS.len()) {
         let t = KINDS[i(&v["t"]) as usize];
         assert_eq!(TransitionKind::from_key(t.key()), Some(t));
         fark.bak(
@@ -705,7 +343,7 @@ fn gecis_ve_yumusatma_adlari_csharp_ile_ayni() {
             json!([t.xfade_name(), t.key(), format!("{t:?}")]),
         );
     }
-    for v in satirlar("yumusak", EASES.len()) {
+    for v in satirlar("efekt", "yumusak", EASES.len()) {
         let e = yumusak(&v["e"]);
         assert_eq!(Ease::from_key(e.key()), e);
         let p: Vec<f64> = v["p"]

@@ -66,10 +66,7 @@ impl EditClip {
     }
 
     pub fn set_label(&mut self, label: Option<&str>) {
-        self.label = label
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .map(str::to_owned);
+        self.label = normalize_label(label);
     }
 
     pub fn source_length(&self) -> i64 {
@@ -270,6 +267,13 @@ impl EditClip {
         let speed = self.speed.hundredths();
         (consumed * 100 + speed - 1) / speed
     }
+}
+
+pub(crate) fn normalize_label(label: Option<&str>) -> Option<String> {
+    label
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned)
 }
 
 fn covers(ranges: &[Range], from: i64, to: i64) -> bool {
