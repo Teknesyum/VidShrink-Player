@@ -5,6 +5,7 @@ pub mod convert;
 pub mod edit_assets;
 pub mod edit_batch;
 pub mod edit_export;
+pub mod edit_media;
 pub mod edit_projects;
 pub mod ffprobe;
 pub mod journal;
@@ -13,6 +14,7 @@ pub mod preset_files;
 pub mod probes;
 pub mod queue;
 pub mod runner;
+pub mod thumbnails;
 pub mod tools;
 pub mod trimmer;
 

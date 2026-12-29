@@ -9,7 +9,7 @@ use vidshrink_core::edit::text_fonts;
 
 use crate::preset_files::{read_text, write_text};
 
-const APP_FOLDER: &str = "VidShrink Player";
+pub(crate) const APP_FOLDER: &str = "VidShrink Player";
 const UNIX_TICKS: i128 = 621_355_968_000_000_000;
 
 pub fn utc_ticks(time: SystemTime) -> i64 {

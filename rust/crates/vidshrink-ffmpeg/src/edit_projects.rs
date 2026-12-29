@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use vidshrink_core::edit::project::{EXTENSION, EditProject};
 use vidshrink_core::metin::upper;
 
+use crate::edit_media::prune_project_stills;
 use crate::preset_files::read_text;
 
 pub const FOLDER_NAME: &str = "duzenleyici-projeleri";
@@ -120,6 +121,7 @@ impl EditProjectStore {
     pub fn save(&self, project: &EditProject) -> io::Result<()> {
         write(&self.path_for(&project.source.path)?, project)?;
         self.prune();
+        prune_project_stills(&self.folder, &[]);
         Ok(())
     }
 

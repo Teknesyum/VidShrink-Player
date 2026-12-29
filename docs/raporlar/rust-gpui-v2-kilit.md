@@ -283,7 +283,7 @@ Zaman çizelgesi, efektler, önizleme, dışa aktarma ve proje dosyası `vidshri
 - Yapıştırma ve yerleştirme başarısızlıkta -1 yerine `None` döner; ses izi ve zorunlu tam kip nedenleri ayrı türdür.
 - Dosyanın satır sonu her sistemde `\n`. C# Windows'ta `\r\n` yazar, ikisi de okunur.
 - Otomatik kaydın dosya adı büyük harfe çevrilmiş yoldan çıkar. Eski Yunancanın alt-iotalı harflerinde (`ᾳ`) ad C#'takinden farklıdır; böyle bir kaynağın eski otomatik kaydı bulunmaz.
-- Kaydederken eski kare görüntüleri henüz silinmez, `StillClip` taşınınca eklenecek.
+- Kaydederken bir saatten eski ve hiçbir projede geçmeyen ara klipler silinir; okunamayan bir proje varsa hiçbiri silinmez.
 - Kesim listesi ve altyazı zamanlarında yalnız 0-9 rakamları okunur; C# başka alfabelerin rakamında hata veriyordu. Sonsuz ya da `NaN` hız taşıyan EDL satırı reddedilir.
 - C#'ın OTIO okuyucusu bazı bozuk dosyalarda istisna fırlatır; Rust çökmez, değer ya da boş sonuç döner.
 
@@ -291,4 +291,4 @@ Zaman çizelgesi, efektler, önizleme, dışa aktarma ve proje dosyası `vidshri
 
 **OTIO.** `edit::project::otio` düzenleme programları arasında taşınan OpenTimelineIO dosyasını yazar ve okur; okunan dosya doğrudan projeye döner. Karşılaştırma verisi `veri/otio.jsonl`.
 
-**Kalan:** sessizlik ve sahne kesimi, küçük görüntüler, vekil dosya, dışa aktarma koşucusu ve komut satırı.
+**Çekirdekte kalan:** kayıt bölümlerinin dosyaya yazılması ile anlatım kaydı, ikisi de kaydediciye bağlı. Dışa aktarma `edit_export`, toplu teslim `edit_batch`, komut satırı `teslim`, ses dalgası, sessizlik, vekil ve ara klipler `edit_media`, küçük görüntüler `thumbnails` içinde. Sıradaki iş arayüzün bunlara bağlanması.

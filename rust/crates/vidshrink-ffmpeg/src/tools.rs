@@ -2,7 +2,7 @@ use std::env;
 use std::ffi::OsStr;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -208,14 +208,10 @@ pub fn spawn(program: &Path, args: &[String], priority: EncodePriority) -> io::R
     Ok(child)
 }
 
-fn drain(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<Vec<u8>> {
-    thread::spawn(move || {
-        let mut all = Vec::new();
-        if let Some(mut pipe) = pipe {
-            let _ = pipe.read_to_end(&mut all);
-        }
-        all
-    })
+pub(crate) fn read_all(mut pipe: impl Read) -> Vec<u8> {
+    let mut all = Vec::new();
+    let _ = pipe.read_to_end(&mut all);
+    all
 }
 
 pub fn stop(child: &mut Child) {
@@ -229,10 +225,30 @@ pub fn run(
     timeout: Option<Duration>,
     cancel: &Cancel,
 ) -> Result<Captured, ToolError> {
+    let priority = EncodePriority::Normal;
+    let (code, stdout, stderr) = run_with(program, args, priority, timeout, cancel, read_all)?;
+    Ok(Captured {
+        code,
+        stdout,
+        stderr,
+    })
+}
+
+pub(crate) fn run_with<T: Default + Send + 'static>(
+    program: &Path,
+    args: &[String],
+    priority: EncodePriority,
+    timeout: Option<Duration>,
+    cancel: &Cancel,
+    read: impl FnOnce(ChildStdout) -> T + Send + 'static,
+) -> Result<(i32, T, Vec<u8>), ToolError> {
+    if cancel.is_canceled() {
+        return Err(ToolError::Canceled);
+    }
     let started = Instant::now();
-    let mut child = spawn(program, args, EncodePriority::Normal)?;
-    let stdout = drain(child.stdout.take());
-    let stderr = drain(child.stderr.take());
+    let mut child = spawn(program, args, priority)?;
+    let stdout = child.stdout.take().map(|p| thread::spawn(|| read(p)));
+    let stderr = child.stderr.take().map(|p| thread::spawn(|| read_all(p)));
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
@@ -247,9 +263,9 @@ pub fn run(
         }
         thread::sleep(POLL);
     };
-    Ok(Captured {
-        code: status.code().unwrap_or(-1),
-        stdout: stdout.join().unwrap_or_default(),
-        stderr: stderr.join().unwrap_or_default(),
-    })
+    Ok((
+        status.code().unwrap_or(-1),
+        stdout.and_then(|t| t.join().ok()).unwrap_or_default(),
+        stderr.and_then(|t| t.join().ok()).unwrap_or_default(),
+    ))
 }
