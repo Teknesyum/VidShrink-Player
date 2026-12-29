@@ -20,25 +20,24 @@ pub struct RemoteFile {
 
 impl RemoteFile {
     pub fn open(agent: &Agent, url: &str, failed: impl Fn(u16) -> SetupError) -> Result<Self> {
-        let response = agent
-            .get(url)
-            .header("Range", format!("bytes=-{TAIL}"))
-            .call()?;
-        let status = response.status().as_u16();
-        let range = response
-            .headers()
-            .get("Content-Range")
-            .and_then(|value| value.to_str().ok())
-            .and_then(parse_range);
-        let (206, Some((tail_start, length))) = (status, range) else {
-            return Err(failed(status));
+        let ask = |range: String| -> Result<(ureq::Body, u64, u64)> {
+            let response = agent.get(url).header("Range", range).call()?;
+            let status = response.status().as_u16();
+            let range = response
+                .headers()
+                .get("Content-Range")
+                .and_then(|value| value.to_str().ok())
+                .and_then(parse_range);
+            match (status, range) {
+                (206, Some((start, length))) => Ok((response.into_body(), start, length)),
+                _ => Err(failed(status)),
+            }
         };
+        let (_, _, length) = ask("bytes=0-0".to_owned())?;
+        let wanted = length.saturating_sub(TAIL);
+        let (body, tail_start, length) = ask(format!("bytes={wanted}-{}", length.max(1) - 1))?;
         let mut tail = Vec::new();
-        response
-            .into_body()
-            .into_reader()
-            .take(TAIL)
-            .read_to_end(&mut tail)?;
+        body.into_reader().take(TAIL).read_to_end(&mut tail)?;
         if tail_start + tail.len() as u64 != length {
             return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
         }

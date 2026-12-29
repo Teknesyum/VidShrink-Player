@@ -461,12 +461,13 @@ fn serve(body: Vec<u8>, requests: Arc<Mutex<Vec<String>>>) -> String {
                     .to_owned();
                 requests.lock().unwrap().push(range.clone());
                 let (start, end) = range.split_once('-').unwrap();
-                let (start, end) = if start.is_empty() {
-                    let tail: usize = end.parse().unwrap();
-                    (body.len().saturating_sub(tail), body.len() - 1)
-                } else {
-                    (start.parse().unwrap(), end.parse().unwrap())
-                };
+                if start.is_empty() {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 501 Not Implemented\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                    return;
+                }
+                let (start, end): (usize, usize) = (start.parse().unwrap(), end.parse().unwrap());
                 let _ = write!(
                     stream,
                     "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -518,7 +519,7 @@ fn uzak_arsivden_yalniz_istenen_dosya_okunur() {
         .read_to_end(&mut whole)
         .unwrap();
     assert!(whole == noise);
-    assert!(requests.lock().unwrap().len() <= 4, "{requests:?}");
+    assert!(requests.lock().unwrap().len() <= 5, "{requests:?}");
 
     let mut remote = RemoteFile::open(&agent(false), &url, failed).unwrap();
     for position in [5_000_000usize, 10, 2_000_000, body.len() - 5] {

@@ -245,7 +245,9 @@ function App-Boyu([string]$Kok) {
 
 function Yol-Yukseltme {
     $r = [ordered]@{ yol = 'yukseltme'; gecti = $false }
-    $eskiKurucu = Join-Path $Sonuc '..\eski-kurucu.exe'
+    $klasor = Join-Path $env:USERPROFILE 'Downloads'
+    New-Item -ItemType Directory -Force -Path $klasor | Out-Null
+    $eskiKurucu = Join-Path $klasor 'VidShrinkPlayer-Setup.exe'
     if ($Etiket) { $adres = "https://github.com/$depo/releases/download/$Etiket/VidShrinkPlayer-Setup.exe" }
     else { $adres = "https://github.com/$depo/releases/latest/download/VidShrinkPlayer-Setup.exe" }
     Yaz "yayindaki kurucu indiriliyor: $adres"
@@ -272,12 +274,11 @@ function Yol-Yukseltme {
     $r.yeniBoy = App-Boyu $kok
     $r.kalanlar = @(Get-ChildItem -LiteralPath (Join-Path $kok 'app') -Recurse -File -Force | ForEach-Object { $_.FullName.Substring($kok.Length + 5) })
     $r.bekleyen = Test-Path -LiteralPath (Join-Path $kok 'app\.bakim-hatasi')
-    $r.gecti = ($r.guncellemeCikisKodu -eq 0) -and ($r.surum -eq $BeklenenSurum) -and (Gecti $r.kurulum $r.acilis) -and
+    $r.gecti = ($r.eskiCikisKodu -eq 0) -and ($r.guncellemeCikisKodu -eq 0) -and ($r.surum -eq $BeklenenSurum) -and (Gecti $r.kurulum $r.acilis) -and
         ($r.yeniBoy.dosya -lt 20) -and -not $r.bekleyen
 
-    $kaldirici = Join-Path $Sonuc '..\kaldirici.exe'
-    Copy-Item -LiteralPath (Join-Path $kok 'Uninstall VidShrink Player.exe') -Destination $kaldirici -Force
-    $r.kaldirmaCikisKodu = Surec $kaldirici @('--console', '--uninstall') 'yukseltme-kaldirma' 5
+    Copy-Item -LiteralPath (Join-Path $kok 'Uninstall VidShrink Player.exe') -Destination $eskiKurucu -Force
+    $r.kaldirmaCikisKodu = Surec $eskiKurucu @('--console', '--uninstall') 'yukseltme-kaldirma' 5
     $r.kaldirmaSonrasiKokVar = Test-Path -LiteralPath $kok
     $r.gecti = $r.gecti -and ($r.kaldirmaCikisKodu -eq 0) -and -not $r.kaldirmaSonrasiKokVar
     return $r
