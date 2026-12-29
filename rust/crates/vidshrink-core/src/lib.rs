@@ -1,3 +1,4 @@
+pub mod edit;
 pub mod engine;
 pub mod json;
 pub mod media;
