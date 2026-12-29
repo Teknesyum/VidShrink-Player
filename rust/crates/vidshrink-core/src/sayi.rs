@@ -21,6 +21,9 @@ fn olcekli(x: f64, basamak: u32, islem: fn(f64) -> f64) -> f64 {
 }
 
 pub fn bicim(x: f64, kalip: &str) -> String {
+    if !x.is_finite() {
+        return sonsuz(x).to_owned();
+    }
     let (tam_kalip, ondalik_kalip) = kalip.split_once('.').unwrap_or((kalip, ""));
     let en_az_tam = tam_kalip.chars().filter(|c| *c == '0').count();
     let en_az_ondalik = ondalik_kalip.chars().filter(|c| *c == '0').count();
@@ -75,4 +78,28 @@ fn artir(basamaklar: &mut Vec<u8>) -> bool {
     }
     basamaklar.insert(0, 1);
     true
+}
+
+fn sonsuz(x: f64) -> &'static str {
+    if x.is_nan() {
+        "NaN"
+    } else if x > 0.0 {
+        "Infinity"
+    } else {
+        "-Infinity"
+    }
+}
+
+pub fn genel(x: f64) -> String {
+    if !x.is_finite() {
+        return sonsuz(x).to_owned();
+    }
+    let bilimsel = format!("{x:e}");
+    let (govde, us) = bilimsel.split_once('e').unwrap_or((&bilimsel, "0"));
+    let us: i32 = us.parse().unwrap_or(0);
+    if (-4..=16).contains(&us) {
+        return format!("{x}");
+    }
+    let isaret = if us < 0 { '-' } else { '+' };
+    format!("{govde}E{isaret}{:02}", us.unsigned_abs())
 }

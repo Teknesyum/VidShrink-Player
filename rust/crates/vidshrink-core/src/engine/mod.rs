@@ -17,6 +17,8 @@ pub mod layout;
 pub mod options;
 pub mod picking;
 pub mod plan;
+pub mod presets;
+pub mod queue;
 pub mod retry;
 pub mod sampling;
 pub mod scenes;
