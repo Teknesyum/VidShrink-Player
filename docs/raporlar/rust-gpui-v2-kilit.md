@@ -292,3 +292,37 @@ Zaman çizelgesi, efektler, önizleme, dışa aktarma ve proje dosyası `vidshri
 **OTIO.** `edit::project::otio` düzenleme programları arasında taşınan OpenTimelineIO dosyasını yazar ve okur; okunan dosya doğrudan projeye döner. Karşılaştırma verisi `veri/otio.jsonl`.
 
 **Çekirdekte kalan:** kayıt bölümlerinin dosyaya yazılması ile anlatım kaydı, ikisi de kaydediciye bağlı. Dışa aktarma `edit_export`, toplu teslim `edit_batch`, komut satırı `teslim`, ses dalgası, sessizlik, vekil ve ara klipler `edit_media`, küçük görüntüler `thumbnails` içinde. Sıradaki iş arayüzün bunlara bağlanması.
+
+## Altıncı tur (2026-12-29)
+
+### Biten
+
+- `ag/sekmeler` denetlendi. Bölme commit'i yalnız taşıma; Dönüştür sekmesi doğrulamayı ve ffmpeg argümanını çekirdekten alıyor.
+- `codex/oturum`un ilk işi (aygıt listesi) denetlendi. Kayıt oturumu, anında tekrar ve bölümler henüz itilmedi.
+- Düzenleyicinin çekirdeği, dışa aktarması ve dosya işleri tamamlandı.
+
+### İş bölümü
+
+| | Claude | Antigravity | Codex |
+|---|---|---|---|
+| **Dal** | `claude/tur6` | `ag/duzenleyici` | `codex/oturum` (sürüyor) |
+| **1. iş** | Aşama 7'nin bölünmesi | Düzenleyici sekmesi gerçek çekirdekle | Kayıt oturumu |
+| **2. iş** | Güncelleme çekirdeği | Dönüştür'e kuyruk ve ön ayar | Anında tekrar ve bölümler |
+
+### Antigravity: `ag/duzenleyici`
+
+1. **Düzenleyici sekmesi.** Uygulama eski `timeline::Timeline` yerine `edit::EditTimeline` kullanır. İlk sürüm:
+   - Dosya aç. Kaynağın otomatik kaydı varsa `EditProjectStore::load` ile sürdürülür.
+   - Önizleme libmpv'de `edit::preview`in verdiği `edl://` adresiyle oynar. Çizelge ile önizleme zamanı `to_edl` ve `to_timeline` ile çevrilir.
+   - Şerit: böl, sil, kırp, taşı, geri al, yinele. Küçük görüntüler `thumbnails::ThumbnailQueue`, ses dalgası `edit_media::load_peaks` ile gelir; ikisi de arayüz iş parçacığını bekletmez.
+   - Dışa aktar: `Runner::prepare_edit` ve `export_edit`, ilerleme ve iptalle. Çağrı sırası `vidshrink-cli`nin `teslim` komutundakiyle aynıdır.
+   - Son değişiklikten `AUTOSAVE_DELAY` sonra otomatik kayıt.
+   - Efekt, geçiş, metin ve müzik bu sürümde yok.
+   - Bitti ölçüsü: gerçek dosya açılır, iki yerden bölünür, ortası silinir, önizlemede kesim yeri doğru oynar, dışa aktarılan dosyanın süresi çizelgeyle bir kare içinde aynıdır. İptal yarım dosya bırakmaz. Uygulama yeniden açılınca kesimler yerindedir.
+2. **Dönüştür'e kuyruk ve ön ayar.** `JobPump`, `EncoderSlots::shared()`, `QueueJournal` ve `preset_files`. Birinci iş itildikten sonra, ayrı commit.
+
+`vidshrink-core/src/timeline.rs` dosyasını Claude siler. Çekirdekte eksik görülen şey orada düzenlenmez, istenir. Üst çubuğa iğne düğmesi ve hızlı araç eklenmez.
+
+### Codex: `codex/oturum`
+
+Beşinci turdaki 2. ve 3. iş aynen geçerli. Aygıt listesi `rust/v2`'de; dal önce `rust/v2` ile birleştirilir, sonra sürdürülür. `CaptureDevices::list` ve `modes_of` komutu dışarıdan alıyor; oturum işi bunu `vidshrink_ffmpeg::tools::run` ile gerçek ffmpeg'e bağlar ve bu makinedeki aygıtları bir kez listeler.
