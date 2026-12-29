@@ -7,6 +7,7 @@ use std::{fs, thread};
 
 use sha2::{Digest, Sha256};
 use vidshrink_core::edit::project::{EXTENSION, EditProject};
+use vidshrink_core::metin::upper;
 
 use crate::preset_files::read_text;
 
@@ -80,20 +81,7 @@ pub fn file_name(full_source: &str, ignore_case: bool) -> String {
     name
 }
 
-fn upper(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            let mut all = c.to_uppercase();
-            match (c, all.next(), all.next()) {
-                ('ı', ..) => c,
-                (_, Some(one), None) => one,
-                _ => c,
-            }
-        })
-        .collect()
-}
-
-fn same_path(a: &str, b: &str) -> bool {
+pub fn same_path(a: &str, b: &str) -> bool {
     let (Ok(a), Ok(b)) = (absolute(a), absolute(b)) else {
         return false;
     };

@@ -1,11 +1,14 @@
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf, absolute};
 use std::process::ExitCode;
+use std::time::Instant;
 
 use vidshrink_cli::convert::{self, ConvertRequest};
+use vidshrink_cli::edit::{self, EditRequest};
 use vidshrink_cli::{
     CropMode, Request, USAGE, carried_output, exit, exit_code, parse, unique_output,
 };
+use vidshrink_core::edit::export::EditExportSettings;
 use vidshrink_core::engine::calculator;
 use vidshrink_core::engine::conversion;
 use vidshrink_core::engine::crop;
@@ -17,6 +20,10 @@ use vidshrink_ffmpeg::attempts::{EncodeError, EncodeJob};
 use vidshrink_ffmpeg::capabilities::Capabilities;
 use vidshrink_ffmpeg::command::EncodeProgress;
 use vidshrink_ffmpeg::convert::writes_folder;
+use vidshrink_ffmpeg::edit_batch::{
+    EditDeliveryError, check_output, check_reverse, default_output, open_project,
+};
+use vidshrink_ffmpeg::edit_export::EditExport;
 use vidshrink_ffmpeg::measure::{MeasureStage, Meter, scene_seconds};
 use vidshrink_ffmpeg::probe_media;
 use vidshrink_ffmpeg::runner::Runner;
@@ -29,6 +36,7 @@ const SPACE_BUFFER_MB: f64 = 200.0;
 enum Job {
     Shrink(Request),
     Convert(Box<ConvertRequest>),
+    Edit(EditRequest),
 }
 
 fn read(args: &[String]) -> Result<Job, String> {
@@ -36,6 +44,7 @@ fn read(args: &[String]) -> Result<Job, String> {
         Some("donustur" | "convert") => {
             convert::parse(&args[1..]).map(|r| Job::Convert(Box::new(r)))
         }
+        Some("teslim" | "export") => edit::parse(&args[1..]).map(Job::Edit),
         _ => parse(args).map(Job::Shrink),
     }
 }
@@ -64,6 +73,7 @@ fn main() -> ExitCode {
     let outcome = match &request {
         Job::Shrink(request) => shrink(request, &cancel),
         Job::Convert(request) => convert_file(request, &cancel),
+        Job::Edit(request) => deliver(request, &cancel),
     };
     let code = outcome.unwrap_or_else(|message| {
         if cancel.is_canceled() {
@@ -176,6 +186,105 @@ fn convert_file(request: &ConvertRequest, cancel: &Cancel) -> Result<u8, String>
         output.display(),
         bicim(megabytes(bytes), "0.##")
     );
+    Ok(exit::IN_BAND)
+}
+
+fn delivery_message(error: EditDeliveryError) -> String {
+    match error {
+        EditDeliveryError::Unreadable(path) => {
+            format!("okunabilir bir düzenleyici projesi değil: {path}")
+        }
+        EditDeliveryError::Empty(path) => format!("projede teslim edilecek parça yok: {path}"),
+        EditDeliveryError::Stale(path) => {
+            format!("projenin bir kaynağı kaydedildikten sonra değişmiş ya da kaybolmuş: {path}")
+        }
+        EditDeliveryError::ReverseLimit {
+            clips,
+            limit_seconds,
+        } => format!(
+            "ters klip {clips} bellek sınırından ({}) uzun; kısaltın",
+            edit::clock(limit_seconds)
+        ),
+        EditDeliveryError::SameOutput(_) => SAME_OUTPUT.to_owned(),
+        EditDeliveryError::Export(error) => error.to_string(),
+    }
+}
+
+fn deliver(request: &EditRequest, cancel: &Cancel) -> Result<u8, String> {
+    let project = absolute(&request.input).map_err(|e| e.to_string())?;
+    if !project.is_file() {
+        return Err(format!("dosya bulunamadı: {}", project.display()));
+    }
+    let project = project.to_string_lossy().into_owned();
+    let mut job = open_project(&project).map_err(delivery_message)?;
+    job.mode = request.mode.unwrap_or(job.mode);
+    let output = match &request.output {
+        Some(path) => absolute(path)
+            .map_err(|e| e.to_string())?
+            .to_string_lossy()
+            .into_owned(),
+        None => default_output(&job),
+    };
+    if let Err(error) = check_output(&job, &project, &output) {
+        eprintln!("{}", delivery_message(error));
+        return Ok(exit::USAGE);
+    }
+    let output = Path::new(&output);
+    if let Some(folder) = output.parent() {
+        std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+    }
+    let tools = Tools::locate(None).map_err(|e| e.to_string())?;
+    let capabilities = Capabilities::load(&tools, cancel).map_err(|e| e.to_string())?;
+    let runner = Runner {
+        tools: &tools,
+        capabilities: &capabilities,
+        cancel,
+    };
+    let settings = EditExportSettings::default();
+    let export = EditExport {
+        drop_metadata: request.drop_metadata,
+        ..EditExport::of(&job, &settings)
+    };
+    let plan = runner
+        .prepare_edit(&export, output)
+        .map_err(|e| e.to_string())?;
+    check_reverse(&plan).map_err(delivery_message)?;
+    let terminal = std::io::stderr().is_terminal() && !request.json;
+    let mut report = |progress: &EncodeProgress| {
+        if terminal {
+            show(progress);
+        }
+    };
+    let started = Instant::now();
+    let outcome = runner.export_edit(&plan, Some(&mut report));
+    let elapsed = started.elapsed();
+    if terminal {
+        eprint!("\r\x1b[K");
+    }
+    if matches!(&outcome, Err(error) if error.is_canceled()) {
+        return Err("iptal edildi".into());
+    }
+    let success = outcome.is_ok();
+    let output_mb = std::fs::metadata(&plan.output_path)
+        .ok()
+        .filter(|_| success)
+        .map(|file| megabytes(file.len()));
+    if request.json {
+        println!(
+            "{}",
+            edit::result_json(&project, &job, &plan, output_mb, success, elapsed)
+        );
+    }
+    outcome.map_err(|e| e.to_string())?;
+    if !request.json {
+        println!(
+            "{} ({} MB, kip {}, {})",
+            plan.output_path,
+            bicim(output_mb.unwrap_or_default(), "0.0"),
+            edit::mode_name(plan.effective),
+            edit::elapsed_text(elapsed)
+        );
+    }
     Ok(exit::IN_BAND)
 }
 

@@ -7,11 +7,13 @@ use vidshrink_core::engine::streams::{OutputContainer, container_of, extension_o
 use vidshrink_ffmpeg::attempts::EncodeResult;
 
 pub mod convert;
+pub mod edit;
 
 pub const USAGE: &str = "\
 Kullanım:
   vidshrink kucult <dosya> --hedef <MB> [seçenekler]
   vidshrink donustur <dosya> [seçenekler]
+  vidshrink teslim <proje> [seçenekler]
 
 kucult:
 
@@ -40,6 +42,12 @@ donustur:
   --onar, --repair        bozuk dosyayı yeniden paketle
   --ek-arguman, --extra-args  ffmpeg'e eklenecek seçenekler
   --cikti, --output, -o   çıktı dosyası (png ve jpg'de klasör)
+
+teslim (düzenleyici projesini videoya yazar):
+  --kip, --mode           hizli, akilli ya da tam (varsayılan projedeki kip)
+  --meta-yok, --no-metadata   etiketleri taşıma
+  --json                  sonucu JSON olarak yaz
+  --cikti, --output, -o   çıktı dosyası (varsayılan kaynağın yanı)
 
 Çıkış kodları: 0 hedefte, 1 hata, 2 hedefin altında kaldı, 3 hedefi aştı,
 64 yanlış kullanım, 130 iptal
