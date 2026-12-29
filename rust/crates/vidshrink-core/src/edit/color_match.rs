@@ -156,7 +156,7 @@ pub fn levels(gain: f64, lift: f64) -> Levels {
     Levels {
         in_min: yuvarla(in_min, 4),
         in_max: yuvarla(in_max, 4),
-        out_min: yuvarla(low.clamp(0.0, 1.0), 4),
+        out_min: yuvarla(if low > 1.0 { 1.0 } else { low }, 4),
         out_max: yuvarla(high.clamp(0.0, 1.0), 4),
     }
 }

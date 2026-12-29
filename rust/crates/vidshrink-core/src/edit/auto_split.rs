@@ -1,4 +1,4 @@
-use super::{EditError, scene_split::MIN_PIECE_TICKS, seconds, ticks};
+use super::{EditError, TICKS_PER_SECOND, scene_split::MIN_PIECE_TICKS, seconds, ticks};
 use crate::media::MEGABAYT;
 
 pub const MAX_PARTS: i64 = 1000;
@@ -25,6 +25,9 @@ impl AutoSplit {
         }
         match self {
             Self::Count(count) => by_count(duration, count),
+            Self::Duration(length) if length * TICKS_PER_SECOND as f64 >= i64::MAX as f64 => {
+                Err(EditError::MinPiece)
+            }
             Self::Duration(length) => by_step(duration, ticks(length)),
             Self::Size {
                 megabytes,
@@ -48,7 +51,7 @@ fn size_step(duration: i64, megabytes: f64, source_bytes: i64) -> Result<i64, Ed
     }
     let bytes_per_second = source_bytes as f64 / seconds(duration);
     let length = megabytes * MEGABAYT / bytes_per_second;
-    if !length.is_finite() || length * super::TICKS_PER_SECOND as f64 > (i64::MAX / 2) as f64 {
+    if !length.is_finite() || length * TICKS_PER_SECOND as f64 > (i64::MAX / 2) as f64 {
         return Ok(duration);
     }
     Ok(ticks(length))

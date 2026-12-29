@@ -59,7 +59,7 @@ internal static partial class Program
         {
             var bos = BosKur(r);
             var sure = Sec(r, 40, 40, 0, -1, double.NaN, Ondalik(r, .1, 60));
-            var o = new SilenceCutOptions { MinSeconds = Sec(r, .5, .5, .2, 3), PaddingStartSeconds = Sec(r, .1, 0, 1.5), PaddingEndSeconds = Sec(r, .1, 0, .7) };
+            var o = new SilenceCutOptions { MinSeconds = Sec(r, .5, 0, .2, 3), PaddingStartSeconds = Sec(r, .1, 0, 1.5), PaddingEndSeconds = Sec(r, .1, 0, .7) };
             var plan = SilenceCut.Plan(bos, sure, o);
             var tik = SilenceCut.ToTicks(bos);
             var eylem = Enumerable.Range(0, r.Next(tik.Count + 2)).Select(_ => (IdleAction)r.Next(3)).ToArray();
@@ -121,7 +121,7 @@ internal static partial class Program
         for (var i = 0; i < 400; i++)
         {
             var (sure, kip) = (Sec(r, 0L, -1L, 240_000L, 1 + r.NextInt64(90_000_000), 1 + r.NextInt64(90_000_000), 1 + r.NextInt64(90_000_000)), (AutoSplitMode)r.Next(3));
-            var deger = Sec(r, 1, 2, 3, 7, 1000, 1001, 0, -1, double.NaN, double.PositiveInfinity, 1e9, 1e-300, Ondalik(r, 0, 90), Ondalik(r, 0, 90), Ondalik(r, 0, 90), r.Next(1, 40), r.Next(1, 40));
+            var deger = Sec(r, 1, 2, 3, 7, 1000, 1001, 0, -1, double.NaN, double.PositiveInfinity, 1e300, 1e-300, Ondalik(r, 0, 90), Ondalik(r, 0, 90), Ondalik(r, 0, 90), r.Next(1, 40), r.Next(1, 40));
             var bayt = Sec(r, 0L, -1L, 1L, r.NextInt64(1, 900_000_000), r.NextInt64(1, 900_000_000), r.NextInt64(1, 900_000_000));
             yaz(new { tur = "bolme", sure, kip = (int)kip, deger = SayiYaz(deger), bayt, s = new[] { Ya(() => AutoSplit.Boundaries(sure, kip, deger, bayt)) } });
         }
@@ -195,7 +195,7 @@ internal static partial class Program
         var yuzler = new[] { "Arial (TrueType)", "Arial Bold (TrueType)", "ARIAL Kalın İtalik (TrueType)", "Arial Narrow (TrueType)", "Cambria & Cambria Math (TrueType)", "Cambria Bold", "Segoe UI Italic (OpenType) x", " (TrueType)", "Arial  Bold (x)", "İnce İTALİK (x)", "Arialx" };
         for (var i = 0; i < 120; i++)
         {
-            var aile = Enumerable.Range(0, r.Next(4)).Select(_ => Sec(r, " Arial ", "arial", "Cambria Math", "cambria", "Segoe UI", "İnce", "", "Arial Narrow")).ToArray();
+            var aile = Enumerable.Range(0, r.Next(4)).Select(_ => Sec(r, " Arial ", "arial", "Cambria Math", "cambria", "Segoe UI", "İnce", "", "Arial Narrow", "(TrueType)")).ToArray();
             var kurulu = Enumerable.Range(0, r.Next(9)).Select(_ => new KeyValuePair<string, string>(Sec(r, yuzler), Sec(r, "a.ttf", "A.TTF", "b.ttf", "c.ttc", "d.otf"))).ToArray();
             yaz(new { tur = "yazitipi", aile, kurulu = kurulu.Select(k => new[] { k.Key, k.Value }), s = new object[] { TextFonts.FilesFor(aile, kurulu) } });
         }
@@ -234,20 +234,14 @@ internal static partial class Program
             yaz(new { tur = "kucukresim", yol, tik, boy, s = new[] { yol.Length == 0 || boy <= 0 ? "hata" : Ya(() => FfmpegThumbnailSource.Arguments(yol, tik, boy)) } });
     }
 
-    private static EditClip EksiSifirsiz(EditClip c)
-    {
-        var e = c.Effects with { LutMix = 100 };
-        foreach (var p in EtkiAlanlari)
-            if (p.GetValue(e) is 0.0) p.SetValue(e, 0.0);
-        return c with { Effects = e };
-    }
+    private static EditClip TamLut(EditClip c) => c with { Effects = c.Effects with { LutMix = 100 } };
 
     private static void OnKlipSatirlari(Random r, Action<object> yaz)
     {
         for (var i = 0; i < 600; i++)
         {
             var parcalar = Enumerable.Range(0, r.Next(1, 6)).Select(_ => r.Next(3) > 0 ? HafifParca(r, new[] { 700_000L, 500_000L, 300_000L })
-                : EksiSifirsiz(ParcaKur(r))).ToArray();
+                : TamLut(ParcaKur(r))).ToArray();
             var katlar = Enumerable.Range(0, r.Next(5)).Select(_ => KatKur(r, false)).ToArray();
             var t = new EditTimeline(parcalar, null, null, null, default, katlar);
             var bilgiler = Enumerable.Range(0, 3).Select(k => AktarmaBilgisi(r, $"C:/k{k}.mp4")).ToArray();

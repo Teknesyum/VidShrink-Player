@@ -35,7 +35,7 @@ internal static partial class Program
         foreach (var p in EtkiAlanlari)
         {
             var d = p.GetValue(e);
-            if (Equals(d, p.GetValue(ClipEffects.None))) continue;
+            if (Equals(d, p.GetValue(ClipEffects.None)) && !(d is double sifir && sifir == 0 && double.IsNegative(sifir))) continue;
             o[p.Name] = d switch { double x => SayiYaz(x), string s => s, IEnumerable iz => IzYaz(iz), _ => d };
         }
         return o;

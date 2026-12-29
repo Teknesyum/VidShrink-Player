@@ -212,8 +212,11 @@ macro_rules! etki_alanlari {
         pub fn etki_yaz(e: &ClipEffects) -> Value {
             let bos = ClipEffects::default();
             let mut o = Map::new();
-            $(if e.$($yol).+$([$no])? != bos.$($yol).+$([$no])? {
-                o.insert($ad.to_owned(), yazim::$oku(&e.$($yol).+$([$no])?));
+            $({
+                let v = yazim::$oku(&e.$($yol).+$([$no])?);
+                if e.$($yol).+$([$no])? != bos.$($yol).+$([$no])? || v.as_f64().is_some_and(|v| v == 0.0 && v.is_sign_negative()) {
+                    o.insert($ad.to_owned(), v);
+                }
             })+
             Value::Object(o)
         }
