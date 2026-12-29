@@ -94,3 +94,25 @@ Tüm koşularda `ui_probes` (`["15s:sekme-ayarlar-oynatici", "30s:ust-cubuk-ac",
 ### Gerçek Yüksek Bit Hızlı HDR `4K60` Kaynak Taraması
 
 `%USERPROFILE%\Videos` ve `%USERPROFILE%\Downloads` klasörlerinde `ffprobe` ile `3840x2160`, `smpte2084` / `arib-std-b67` taraması yapıldı; sonuç **`0` dosya**. Bu makinede dönüştürülmemiş gerçek yüksek bit hızlı HDR `4K60` kaynak bulunmuyor; kural gereği dönüştürülmüş klip kullanılmadı.
+
+## Beşinci Tur Güncellemesi — 72 Saniyelik `1080p60` Klip ile Tam 60 Saniye Ölçümü (`ag/sekmeler`)
+
+Üçüncü turdaki `h264_1080p60.mp4` klibi `35.0 sn` sürdüğü için 60 saniyelik ölçüm penceresini doldurmuyordu (`2101` kare). Beşinci turda aynı kaynak dosya (`VidShrink/.calisma/oynatici-motor/h264_1080p60.mp4`, `1920x1080`, `60/1 fps`, `h264`, `13.22 Mb/s`) yeniden kodlama yapılmadan kayıpsız akış kopyasıyla (`ffmpeg -y -stream_loop 2 -i h264_1080p60.mp4 -t 72 -c copy`) `72.042708 sn` uzunluğa getirildi (`SHA-256: 0F82189CA18BC966728B886A1199D71D0331CA8BDDAD3E77CB46A09757F23701`) ve `ag/sekmeler` yayın ikilisiyle (`--seconds 60 --hwdec no`) ölçüldü.
+
+| Alan | Değer |
+| --- | ---: |
+| Klip süresi / ölçüm penceresi | `72.04 sn` / `60.00 sn` |
+| Çözünürlük / kare hızı / bit hızı | `1920x1080` / `60/1 fps` (`59.96` ölç.) / `13.19 Mb/s` |
+| `frames_rendered` (`libmpv`, yalnız yeni kare) | `3578` |
+| `ui_frames_uploaded` (yalnız yeni kare) | `3578` |
+| `ui_redraws_uploaded` (yeniden çizim) | `0` |
+| `overwritten_frames` | `0` |
+| `undelivered_percent` (`1 - yüklenen / üretilen`) | **`%0.0000`** (`< %0.1`, **GEÇTİ**) |
+| `vo_dropped_frames` (`0..10s` / `10..60s`) | `1` (`1` / `0`), `decoder_dropped_frames = 0` |
+| `av_offset_seconds` | `0.0293 s` |
+| `alpha_all_opaque` | `true` |
+| `memory_t10 → end` (`Δ` / Tepe) | `259.07 → 252.02 MB` (`-7.06 MB` / `260.09 MB`) |
+| `frame_dt` p50 / p95 / p99 / max | `5.550` / `5.787` / `5.881` / `7.486 ms` |
+| `render_fn` p50 / p95 / p99 / max | `0.023` / `0.068` / `0.142` / `0.890 ms` |
+| `ui_probes` | `["15s:sekme-ayarlar-oynatici", "30s:ust-cubuk-ac", "45s:ust-cubuk-gizle"]` |
+| `last_error` | `null` |

@@ -193,6 +193,7 @@ pub enum SleepOwner {
     Player,
     Comparison,
     Shrink,
+    Convert,
 }
 
 pub trait SleepProvider: Send {

@@ -2,6 +2,7 @@
 
 mod app;
 mod bench;
+mod convert;
 mod gestures;
 mod playlist;
 mod shrink;

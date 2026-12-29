@@ -1,0 +1,433 @@
+use super::*;
+
+impl VidShrinkApp {
+    pub(super) fn apply_active_theme(&self, window: &Window) {
+        if self.bench.is_some() {
+            return;
+        }
+        let sys_light = match window.appearance() {
+            WindowAppearance::Light | WindowAppearance::VibrantLight => Some(true),
+            WindowAppearance::Dark | WindowAppearance::VibrantDark => Some(false),
+        };
+        let picked = pick_palette_name(
+            &self.settings.theme_name,
+            self.settings.theme_chosen_by_user,
+            self.settings.theme_follow_system,
+            sys_light,
+            system_high_contrast(),
+        );
+        use_palette(picked);
+    }
+
+    pub(super) fn toggle_media_controls(&mut self, cx: &mut Context<Self>) {
+        self.settings.media_controls = !self.settings.media_controls;
+        self.persist_settings();
+        self.show_osd(if self.settings.media_controls {
+            "Ortam tuşları (SMTC) açık — yeniden başlatmada etkinleşir."
+        } else {
+            "Ortam tuşları (SMTC) kapalı — yeniden başlatmada etkinleşir."
+        });
+        cx.notify();
+    }
+
+    pub(super) fn toggle_auto_resume(&mut self, cx: &mut Context<Self>) {
+        self.settings.auto_resume = !self.settings.auto_resume;
+        self.persist_settings();
+        self.show_osd(if self.settings.auto_resume {
+            "Kaldığı yerden devam: Açık"
+        } else {
+            "Kaldığı yerden devam: Kapalı"
+        });
+        cx.notify();
+    }
+
+    pub(super) fn set_ui_scale(&mut self, scale: f32, cx: &mut Context<Self>) {
+        let clamped = scale.clamp(0.85, 1.50);
+        self.settings.ui_scale = clamped;
+        self.persist_settings();
+        self.show_osd(format!("Arayüz ölçeği kaydedildi: %{:.0}", clamped * 100.0));
+        cx.notify();
+    }
+
+    pub(super) fn reset_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings = AppSettings::default();
+        self.hwdec = HardwareDecoding::No;
+        self.cached_tone_mapping = true;
+        self.reduced_motion = system_reduced_motion();
+        self.volume = self.settings.volume;
+        self.muted = false;
+        self.stereo_downmix = false;
+        self.silence_skip = false;
+        self.sub_scale = 1.0;
+        self.chrome.set_reduced_motion(self.reduced_motion);
+        self.inspector.set_reduced_motion(self.reduced_motion);
+        self.player_drawer.set_reduced_motion(self.reduced_motion);
+        if let Some(engine) = &self.mpv_engine {
+            let _ = engine.set_hardware_decoding(self.hwdec);
+            engine.set_tone_mapping(true);
+            let _ = engine.set_volume(self.volume);
+            let _ = engine.set_muted(false);
+            let _ = engine.set_subtitle_scale(1.0);
+        }
+        self.persist_settings();
+        self.show_osd("Ayarlar varsayılana sıfırlandı.");
+        cx.notify();
+    }
+
+    pub(super) fn open_data_dir(&self) {
+        let _ = std::fs::create_dir_all(&self.storage_dir);
+        #[cfg(target_os = "windows")]
+        {
+            let _ = std::process::Command::new("explorer.exe")
+                .arg(&self.storage_dir)
+                .spawn();
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = std::process::Command::new("open")
+                .arg(&self.storage_dir)
+                .spawn();
+        }
+        #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+        {
+            let _ = std::process::Command::new("xdg-open")
+                .arg(&self.storage_dir)
+                .spawn();
+        }
+    }
+
+    pub(super) fn toggle_reduced_motion(&mut self, cx: &mut Context<Self>) {
+        self.reduced_motion = !self.reduced_motion;
+        self.settings.reduced_motion = Some(self.reduced_motion);
+        self.persist_settings();
+        self.inspector.set_reduced_motion(self.reduced_motion);
+        self.player_drawer.set_reduced_motion(self.reduced_motion);
+        self.chrome.set_reduced_motion(self.reduced_motion);
+        self.show_osd(if self.reduced_motion {
+            "İndirgenmiş hareket: Açık"
+        } else {
+            "İndirgenmiş hareket: Kapalı"
+        });
+        cx.notify();
+    }
+
+    pub(super) fn render_settings_tab(&self, cx: &mut Context<Self>) -> AnyElement {
+        let pal = palette();
+        let hw_mode = if self.hwdec == HardwareDecoding::No {
+            "Yazılım"
+        } else {
+            "Otomatik Kopya"
+        };
+        let rows = [
+            ("libmpv Durumu", self.mpv_status.as_str()),
+            (
+                "Vulkan Ton Eşleme Aygıtı",
+                if self.vulkan_available { "Var" } else { "Yok" },
+            ),
+            ("ffmpeg", self.ffmpeg_status.as_str()),
+            ("ffprobe", self.ffprobe_status.as_str()),
+            ("Veri Klasörü", self.storage_dir.to_str().unwrap_or("—")),
+            (
+                "Aktif Oynatma Odağı",
+                self.focus.owner().map(SurfaceId::label).unwrap_or("Boş"),
+            ),
+        ];
+
+        let mut list = div().flex().flex_col().gap(px(tema::SPACE_2));
+        for (k, v) in rows {
+            list = list.child(
+                div()
+                    .p(px(tema::SPACE_3))
+                    .rounded(px(tema::RADIUS))
+                    .bg(pal.panel.to_hsla())
+                    .border_1()
+                    .border_color(pal.border_default.to_hsla())
+                    .flex()
+                    .flex_row()
+                    .justify_between()
+                    .gap(px(tema::SPACE_3))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(pal.text_label.to_hsla())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(k),
+                    )
+                    .child(
+                        div()
+                            .min_w(px(0.0))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_color(pal.text_body.to_hsla())
+                            .child(SharedString::from(v.to_string())),
+                    ),
+            );
+        }
+
+        let controls = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap(px(tema::SPACE_2))
+            .child(action_button(
+                "set-hwdec",
+                if self.hwdec == HardwareDecoding::No {
+                    "Donanım Çözme: Yazılım"
+                } else {
+                    "Donanım Çözme: Otomatik Kopya"
+                },
+                false,
+                cx.listener(|this, _, _, cx| this.toggle_hwdec(cx)),
+            ))
+            .child(action_button(
+                "set-hdr",
+                if self.cached_tone_mapping {
+                    "HDR Ton Eşleme: Açık"
+                } else {
+                    "HDR Ton Eşleme: Kapalı"
+                },
+                false,
+                cx.listener(|this, _, _, cx| this.toggle_tone_mapping(cx)),
+            ))
+            .child(action_button(
+                "set-motion",
+                if self.reduced_motion {
+                    "İndirgenmiş Hareket: Açık"
+                } else {
+                    "İndirgenmiş Hareket: Kapalı"
+                },
+                false,
+                cx.listener(|this, _, _, cx| this.toggle_reduced_motion(cx)),
+            ))
+            .child(action_button(
+                "set-media-ctrl",
+                if self.settings.media_controls {
+                    "Ortam Tuşları (SMTC): Açık"
+                } else {
+                    "Ortam Tuşları (SMTC): Kapalı"
+                },
+                false,
+                cx.listener(|this, _, _, cx| this.toggle_media_controls(cx)),
+            ))
+            .child(action_button(
+                "set-resume",
+                if self.settings.auto_resume {
+                    "Otomatik Devam: Açık"
+                } else {
+                    "Otomatik Devam: Kapalı"
+                },
+                false,
+                cx.listener(|this, _, _, cx| this.toggle_auto_resume(cx)),
+            ))
+            .child(action_button(
+                "set-open-data",
+                "Veri Klasörünü Aç",
+                false,
+                cx.listener(|this, _, _, _cx| this.open_data_dir()),
+            ))
+            .child(action_button(
+                "set-reset-all",
+                "Varsayılana Sıfırla",
+                false,
+                cx.listener(|this, _, _, cx| this.reset_settings(cx)),
+            ));
+
+        let scale_row = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(tema::SPACE_2))
+            .child(
+                div()
+                    .text_size(sp(tema::FONT_SIZE_1 - 1.0))
+                    .text_color(pal.text_label.to_hsla())
+                    .child("Arayüz Ölçeği:"),
+            )
+            .child(action_button(
+                "scale-100",
+                if (self.settings.ui_scale - 1.0).abs() < 0.02 {
+                    "%100 ✓"
+                } else {
+                    "%100"
+                },
+                false,
+                cx.listener(|this, _, _, cx| this.set_ui_scale(1.0, cx)),
+            ))
+            .child(action_button(
+                "scale-115",
+                if (self.settings.ui_scale - 1.15).abs() < 0.02 {
+                    "%115 ✓"
+                } else {
+                    "%115"
+                },
+                false,
+                cx.listener(|this, _, _, cx| this.set_ui_scale(1.15, cx)),
+            ))
+            .child(action_button(
+                "scale-125",
+                if (self.settings.ui_scale - 1.25).abs() < 0.02 {
+                    "%125 ✓"
+                } else {
+                    "%125"
+                },
+                false,
+                cx.listener(|this, _, _, cx| this.set_ui_scale(1.25, cx)),
+            ))
+            .child(action_button(
+                "scale-150",
+                if (self.settings.ui_scale - 1.50).abs() < 0.02 {
+                    "%150 ✓"
+                } else {
+                    "%150"
+                },
+                false,
+                cx.listener(|this, _, _, cx| this.set_ui_scale(1.50, cx)),
+            ));
+
+        let cur_pal = palette();
+        let all_palettes = palettes();
+        let mut dark_chips = div().flex().flex_row().flex_wrap().gap(px(tema::SPACE_1));
+        let mut light_chips = div().flex().flex_row().flex_wrap().gap(px(tema::SPACE_1));
+        for p in all_palettes {
+            let selected = cur_pal.name == p.name;
+            let name = p.name;
+            let title = if selected {
+                format!("{} ✓", p.title)
+            } else {
+                p.title.to_string()
+            };
+            let chip = div()
+                .id(SharedString::from(format!("theme-{name}")))
+                .role(Role::Button)
+                .aria_label(SharedString::from(format!("Tema: {}", p.title)))
+                .aria_selected(selected)
+                .cursor_pointer()
+                .px(px(tema::SPACE_2 + 2.0))
+                .py(px(tema::SPACE_1))
+                .rounded(px(tema::RADIUS))
+                .bg(p.surface.to_hsla())
+                .border_1()
+                .border_color(if selected {
+                    cur_pal.renk_1.to_hsla()
+                } else {
+                    p.border_decorative.to_hsla()
+                })
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(tema::SPACE_1))
+                .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                .text_color(p.text_body.to_hsla())
+                .on_click(cx.listener(move |this, _, _window, cx| {
+                    this.settings.theme_name = name.to_string();
+                    this.settings.theme_chosen_by_user = true;
+                    this.settings.theme_follow_system = false;
+                    use_palette(name);
+                    this.persist_settings();
+                    this.show_osd(format!("Tema: {name}"));
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .w(px(10.0))
+                        .h(px(10.0))
+                        .rounded(px(5.0))
+                        .bg(p.renk_1.to_hsla()),
+                )
+                .child(SharedString::from(title));
+            if p.light {
+                light_chips = light_chips.child(chip);
+            } else {
+                dark_chips = dark_chips.child(chip);
+            }
+        }
+
+        let theme_section = div()
+            .p(px(tema::SPACE_3))
+            .rounded(px(tema::RADIUS))
+            .bg(pal.panel.to_hsla())
+            .border_1()
+            .border_color(pal.border_default.to_hsla())
+            .flex()
+            .flex_col()
+            .gap(px(tema::SPACE_2))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .justify_between()
+                    .items_center()
+                    .gap(px(tema::SPACE_2))
+                    .child(
+                        div()
+                            .text_size(sp(tema::FONT_SIZE_2))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text_label.to_hsla())
+                            .child(SharedString::from(format!(
+                                "Temalar ({} · Etkin: {})",
+                                all_palettes.len(),
+                                cur_pal.title
+                            ))),
+                    )
+                    .child(action_button(
+                        "theme-follow-sys",
+                        if self.settings.theme_follow_system {
+                            "Sistem Temasını İzle: Açık ✓"
+                        } else {
+                            "Sistem Temasını İzle: Kapalı"
+                        },
+                        self.settings.theme_follow_system,
+                        cx.listener(|this, _, window, cx| {
+                            this.settings.theme_follow_system = !this.settings.theme_follow_system;
+                            this.apply_active_theme(window);
+                            this.persist_settings();
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .child(
+                div()
+                    .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                    .text_color(pal.text_muted.to_hsla())
+                    .child("Koyu Temalar"),
+            )
+            .child(dark_chips)
+            .child(
+                div()
+                    .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                    .text_color(pal.text_muted.to_hsla())
+                    .child("Açık Temalar"),
+            )
+            .child(light_chips);
+
+        div()
+            .id("settings-scroll")
+            .flex_1()
+            .overflow_y_scroll()
+            .p(px(tema::SPACE_4))
+            .flex()
+            .flex_col()
+            .gap(px(tema::SPACE_3))
+            .child(
+                div()
+                    .text_size(sp(tema::FONT_SIZE_3))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(pal.renk_1.to_hsla())
+                    .child("Ayarlar ve Sistem Durumu"),
+            )
+            .child(
+                div()
+                    .text_size(sp(tema::FONT_SIZE_1 - 1.0))
+                    .text_color(pal.text_muted.to_hsla())
+                    .child(SharedString::from(format!("Etkin çözücü: {hw_mode}"))),
+            )
+            .child(controls)
+            .child(scale_row)
+            .child(theme_section)
+            .child(list)
+            .into_any_element()
+    }
+}
