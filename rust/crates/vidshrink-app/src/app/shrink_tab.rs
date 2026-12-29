@@ -114,14 +114,20 @@ impl VidShrinkApp {
         target_mb: f64,
         cx: &mut Context<Self>,
     ) {
+        if let Some(prev) = self.manual_trim_cancel.take() {
+            prev.cancel();
+        }
+        let cancel = Cancel::default();
+        self.manual_trim_cancel = Some(cancel.clone());
         self.show_osd("Kayıpsız sondan kırpma başlatıldı...");
         cx.notify();
         let task = cx
             .background_executor()
-            .spawn(async move { trim_output_manual(&source, target_mb, TrimSide::End) });
+            .spawn(async move { trim_output_manual(&source, target_mb, TrimSide::End, &cancel) });
         cx.spawn(async move |this, cx| {
             let res = task.await;
             let _ = this.update(cx, |app, cx| {
+                app.manual_trim_cancel = None;
                 match res {
                     Ok((out_path, mb)) => {
                         app.show_osd(format!(
@@ -139,6 +145,14 @@ impl VidShrinkApp {
             });
         })
         .detach();
+    }
+
+    pub(super) fn cancel_manual_trim(&mut self, cx: &mut Context<Self>) {
+        if let Some(cancel) = self.manual_trim_cancel.take() {
+            cancel.cancel();
+            self.show_osd("Kayıpsız kırpma iptal ediliyor...");
+            cx.notify();
+        }
     }
 
     pub(super) fn start_shrink(&mut self, cx: &mut Context<Self>) {
@@ -1295,14 +1309,23 @@ impl VidShrinkApp {
                             }),
                         ));
                     if show_trim {
-                        action_row = action_row.child(action_button(
-                            "btn-shrink-manual-trim",
-                            "Sondan Kayıpsız Kırp",
-                            false,
-                            cx.listener(move |this, _, _, cx| {
-                                this.run_manual_trim(p_trim.clone(), target_mb, cx);
-                            }),
-                        ));
+                        if self.manual_trim_cancel.is_some() {
+                            action_row = action_row.child(action_button(
+                                "btn-shrink-trim-cancel",
+                                "Kırpmayı İptal Et",
+                                true,
+                                cx.listener(|this, _, _, cx| this.cancel_manual_trim(cx)),
+                            ));
+                        } else {
+                            action_row = action_row.child(action_button(
+                                "btn-shrink-manual-trim",
+                                "Sondan Kayıpsız Kırp",
+                                false,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.run_manual_trim(p_trim.clone(), target_mb, cx);
+                                }),
+                            ));
+                        }
                     }
                     box_el = box_el.child(action_row);
                 }
@@ -1604,9 +1627,10 @@ impl VidShrinkApp {
                                     true,
                                     cx.listener(|this, _, _, cx| this.toggle_compare_play(cx)),
                                 ))
-                                .child(action_button(
+                                .child(action_button_aria(
                                     "btn-cmp-step-back",
                                     "◀|",
+                                    "Karşılaştırmada bir kare geri",
                                     false,
                                     cx.listener(|this, _, _, _cx| {
                                         if let Some(ref cmp) = this.compare {
@@ -1614,9 +1638,10 @@ impl VidShrinkApp {
                                         }
                                     }),
                                 ))
-                                .child(action_button(
+                                .child(action_button_aria(
                                     "btn-cmp-step-fwd",
                                     "|▶",
+                                    "Karşılaştırmada bir kare ileri",
                                     false,
                                     cx.listener(|this, _, _, _cx| {
                                         if let Some(ref cmp) = this.compare {

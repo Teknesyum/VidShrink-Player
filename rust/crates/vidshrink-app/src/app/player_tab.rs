@@ -983,9 +983,10 @@ impl VidShrinkApp {
                                     true,
                                     cx.listener(|this, _, _, cx| this.toggle_player_play(cx)),
                                 ))
-                                .child(action_button(
+                                .child(action_button_aria(
                                     "btn-player-step-back",
                                     "◀|",
+                                    "Bir kare geri",
                                     false,
                                     cx.listener(|this, _, _, _cx| {
                                         if let Some(e) = &this.mpv_engine {
@@ -993,9 +994,10 @@ impl VidShrinkApp {
                                         }
                                     }),
                                 ))
-                                .child(action_button(
+                                .child(action_button_aria(
                                     "btn-player-step-fwd",
                                     "|▶",
+                                    "Bir kare ileri",
                                     false,
                                     cx.listener(|this, _, _, _cx| {
                                         if let Some(e) = &this.mpv_engine {
@@ -1167,9 +1169,10 @@ impl VidShrinkApp {
                                     false,
                                     cx.listener(|this, _, _, cx| this.toggle_mute(cx)),
                                 ))
-                                .child(action_button(
+                                .child(action_button_aria(
                                     "btn-vol-down",
                                     "−",
+                                    "Sesi azalt",
                                     false,
                                     cx.listener(|this, _, _, cx| this.adjust_volume(-5.0, cx)),
                                 ))
@@ -1179,9 +1182,10 @@ impl VidShrinkApp {
                                         .text_color(pal.text_body.to_hsla())
                                         .child(SharedString::from(format!("{vol:.0}%"))),
                                 )
-                                .child(action_button(
+                                .child(action_button_aria(
                                     "btn-vol-up",
                                     "+",
+                                    "Sesi artır",
                                     false,
                                     cx.listener(|this, _, _, cx| this.adjust_volume(5.0, cx)),
                                 ))

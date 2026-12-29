@@ -694,15 +694,19 @@ pub fn trim_output_manual(
     input: &Path,
     target_mb: f64,
     side: TrimSide,
+    cancel: &Cancel,
 ) -> Result<(PathBuf, f64), String> {
+    if cancel.is_canceled() {
+        return Err("Kırpma iptal edildi.".to_string());
+    }
     let tools = Tools::locate(None).map_err(|e| e.to_string())?;
     let ext = input.extension().and_then(|e| e.to_str()).unwrap_or("mp4");
     let output = unique_output_path_in(input, input.parent(), ext);
     let target_bytes = (target_mb * 1024.0 * 1024.0).max(1.0) as u64;
-    let cancel = Cancel::default();
-    match trimmer::trim(&tools, input, &output, target_bytes, side, &cancel) {
+    match trimmer::trim(&tools, input, &output, target_bytes, side, cancel) {
         Ok(Some((_plan, bytes))) => Ok((output, megabytes(bytes))),
         Ok(None) => Err("Kayıpsız kırpma hedef boyuta sığdıramadı.".to_string()),
+        Err(EncodeError::Canceled) => Err("Kırpma iptal edildi.".to_string()),
         Err(err) => Err(err.to_string()),
     }
 }
@@ -1280,5 +1284,14 @@ mod tests {
         assert_eq!(ui_entry.decided.plan, cli_decided.plan);
         assert_eq!(ui_entry.scene_seconds, cli_scene_secs);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn trim_output_manual_respects_cancel() {
+        let cancel = Cancel::default();
+        cancel.cancel();
+        let err = trim_output_manual(Path::new("nonexistent.mp4"), 1.0, TrimSide::End, &cancel)
+            .expect_err("canceled trim must fail cleanly");
+        assert!(err.contains("iptal"));
     }
 }

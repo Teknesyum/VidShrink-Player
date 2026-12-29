@@ -40,7 +40,7 @@ use vidshrink_core::engine::strategy::SpeedMode;
 use vidshrink_core::engine::streams::OutputContainer;
 use vidshrink_core::{EditTime, EditTimeline, PlaybackFocus, SurfaceId};
 use vidshrink_ffmpeg::attempts::OvershootChoice;
-use vidshrink_ffmpeg::tools::Tools;
+use vidshrink_ffmpeg::tools::{Cancel, Tools};
 use vidshrink_mpv::{
     AspectRatioOverride, AudioOutputConfig, HardwareDecoding, MpvEngine, MpvOptions, PictureAdjust,
     PlaybackTrackKind, SeekPrecision, SilenceSkipConfig, SoundAdjust, has_vulkan_device,
@@ -244,6 +244,7 @@ pub struct VidShrinkApp {
     shrink_preview: Option<ShrinkPreview>,
     shrink_preview_error: Option<String>,
     shrink_last_overshoot: Option<PendingOvershoot>,
+    manual_trim_cancel: Option<Cancel>,
     shrink_size_editing: bool,
     shrink_size_text: String,
     convert_input: Option<PathBuf>,
@@ -412,6 +413,7 @@ impl VidShrinkApp {
             shrink_preview: None,
             shrink_preview_error: None,
             shrink_last_overshoot: None,
+            manual_trim_cancel: None,
             shrink_size_editing: false,
             shrink_size_text: format!("{:.0}", settings.shrink_target_mb),
             convert_input: None,
@@ -1677,6 +1679,29 @@ fn slider_step_row(
     on_inc: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
     let pal = palette();
+    let (inc_id, dec_aria, inc_aria) = match id_prefix {
+        "pic-br" => ("pic-br-inc", "Parlaklığı azalt", "Parlaklığı artır"),
+        "pic-ct" => ("pic-ct-inc", "Kontrastı azalt", "Kontrastı artır"),
+        "pic-sat" => ("pic-sat-inc", "Doygunluğu azalt", "Doygunluğu artır"),
+        "pic-sh" => ("pic-sh-inc", "Keskinliği azalt", "Keskinliği artır"),
+        "pic-crop" => ("pic-crop-inc", "Kırpmayı azalt", "Kırpmayı artır"),
+        "snd-delay" => (
+            "snd-delay-inc",
+            "Ses gecikmesini azalt",
+            "Ses gecikmesini artır",
+        ),
+        "sub-delay" => (
+            "sub-delay-inc",
+            "Altyazı gecikmesini azalt",
+            "Altyazı gecikmesini artır",
+        ),
+        "sub-scale" => (
+            "sub-scale-inc",
+            "Altyazı boyutunu küçült",
+            "Altyazı boyutunu büyüt",
+        ),
+        _ => ("step-inc", "Değeri azalt", "Değeri artır"),
+    };
     div()
         .flex()
         .flex_row()
@@ -1694,23 +1719,8 @@ fn slider_step_row(
                 .flex()
                 .flex_row()
                 .gap(px(tema::SPACE_1))
-                .child(action_button(id_prefix, "−", false, on_dec))
-                .child(action_button(
-                    match id_prefix {
-                        "pic-br" => "pic-br-inc",
-                        "pic-ct" => "pic-ct-inc",
-                        "pic-sat" => "pic-sat-inc",
-                        "pic-sh" => "pic-sh-inc",
-                        "pic-crop" => "pic-crop-inc",
-                        "snd-delay" => "snd-delay-inc",
-                        "sub-delay" => "sub-delay-inc",
-                        "sub-scale" => "sub-scale-inc",
-                        _ => "step-inc",
-                    },
-                    "+",
-                    false,
-                    on_inc,
-                )),
+                .child(action_button_aria(id_prefix, "−", dec_aria, false, on_dec))
+                .child(action_button_aria(inc_id, "+", inc_aria, false, on_inc)),
         )
         .into_any_element()
 }
