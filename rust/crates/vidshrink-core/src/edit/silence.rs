@@ -78,7 +78,7 @@ impl SilenceCutOptions {
     pub fn same_scan(&self, other: &Self) -> bool {
         self.silence == other.silence
             && self.black == other.black
-            && self.threshold_db == other.threshold_db
+            && self.threshold_db.total_cmp(&other.threshold_db).is_eq()
             && self.audio_track == other.audio_track
     }
 }
