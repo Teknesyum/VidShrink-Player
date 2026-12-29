@@ -134,6 +134,6 @@ fn span(at: i64) -> Ticks {
     Ticks::from_seconds(seconds(at))
 }
 
-fn titled(format: &str, number: i32) -> String {
+pub(crate) fn titled(format: &str, number: i32) -> String {
     format.replace("{0}", &number.to_string())
 }

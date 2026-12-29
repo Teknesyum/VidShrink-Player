@@ -1,39 +1,44 @@
 use super::{CURRENT_VERSION, EditProject, SourceStamp};
 use crate::edit::export::tracks::AudioSelection;
 use crate::edit::{
-    ClipEffects, EditAudioClip, EditAudioKind, EditClip, EditMarker, EditMusic, EditTrack,
-    Keyframe, TextLayer, TextMotion, VideoLayer,
+    ClipEffects, ClipTransition, EditAudioClip, EditAudioKind, EditClip, EditMarker, EditMusic,
+    EditTrack, Keyframe, TextLayer, TextMotion, VideoLayer,
 };
 use crate::json::Json;
 
 #[derive(Default)]
-struct Object(Vec<(String, Json)>);
+pub(super) struct Object(Vec<(String, Json)>);
 
 impl Object {
-    fn put(mut self, key: &str, value: impl Into<Json>) -> Self {
+    pub(super) fn put(mut self, key: &str, value: impl Into<Json>) -> Self {
         self.0.push((key.to_owned(), value.into()));
         self
     }
 
-    fn put_some(self, key: &str, value: Option<impl Into<Json>>) -> Self {
+    pub(super) fn put_some(self, key: &str, value: Option<impl Into<Json>>) -> Self {
         match value {
             Some(value) => self.put(key, value),
             None => self,
         }
     }
 
-    fn put_true(self, key: &str, value: bool) -> Self {
+    pub(super) fn put_true(self, key: &str, value: bool) -> Self {
         self.put_some(key, value.then_some(true))
     }
 
-    fn put_list<T>(self, key: &str, items: &[T], write: impl Fn(&T) -> Object) -> Self {
+    pub(super) fn put_list<T>(self, key: &str, items: &[T], write: impl Fn(&T) -> Object) -> Self {
         self.put(
             key,
             Json::Arr(items.iter().map(|i| write(i).into()).collect()),
         )
     }
 
-    fn put_filled<T>(self, key: &str, items: &[T], write: impl Fn(&T) -> Object) -> Self {
+    pub(super) fn put_filled<T>(
+        self,
+        key: &str,
+        items: &[T],
+        write: impl Fn(&T) -> Object,
+    ) -> Self {
         if items.is_empty() {
             self
         } else {
@@ -41,7 +46,7 @@ impl Object {
         }
     }
 
-    fn when(self, wanted: bool, add: impl FnOnce(Self) -> Self) -> Self {
+    pub(super) fn when(self, wanted: bool, add: impl FnOnce(Self) -> Self) -> Self {
         if wanted { add(self) } else { self }
     }
 }
@@ -120,7 +125,7 @@ fn stamp(stamp: &SourceStamp) -> Object {
         .put("modifiedUtcTicks", stamp.modified_utc_ticks)
 }
 
-fn marker(marker: &EditMarker) -> Object {
+pub(super) fn marker(marker: &EditMarker) -> Object {
     Object::default()
         .put("time", marker.time())
         .put_some("name", marker.name())
@@ -167,11 +172,6 @@ fn layer(layer: &VideoLayer) -> Object {
 }
 
 fn clip(clip: &EditClip) -> Object {
-    let transition = clip.transition.as_ref().map(|t| {
-        Object::default()
-            .put("kind", t.kind().key())
-            .put("duration", t.duration())
-    });
     Object::default()
         .put("start", clip.source_start())
         .put("end", clip.source_end())
@@ -181,13 +181,19 @@ fn clip(clip: &EditClip) -> Object {
         .put_some("label", clip.label())
         .put_some("group", clip.group)
         .put_true("smooth", clip.smooth)
-        .put_some("transition", transition)
+        .put_some("transition", clip.transition.as_ref().map(transition))
         .when(!clip.effects.is_neutral(), |o| {
             o.put("effects", effects(&clip.effects))
         })
 }
 
-fn effects(e: &ClipEffects) -> Object {
+pub(super) fn transition(transition: &ClipTransition) -> Object {
+    Object::default()
+        .put("kind", transition.kind().key())
+        .put("duration", transition.duration())
+}
+
+pub(super) fn effects(e: &ClipEffects) -> Object {
     Object::default()
         .put("cropLeft", e.crop_left)
         .put("cropTop", e.crop_top)
@@ -287,7 +293,7 @@ fn keyed(key: &impl Keyframe, values: impl FnOnce(Object) -> Object) -> Object {
     values(Object::default().put("offset", key.offset())).put("ease", key.ease().key())
 }
 
-fn text(t: &TextLayer) -> Object {
+pub(super) fn text(t: &TextLayer) -> Object {
     Object::default()
         .put("text", t.text.as_str())
         .put("start", t.start)

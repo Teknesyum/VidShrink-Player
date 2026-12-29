@@ -284,5 +284,10 @@ Zaman çizelgesi, efektler, önizleme, dışa aktarma ve proje dosyası `vidshri
 - Dosyanın satır sonu her sistemde `\n`. C# Windows'ta `\r\n` yazar, ikisi de okunur.
 - Otomatik kaydın dosya adı büyük harfe çevrilmiş yoldan çıkar. Eski Yunancanın alt-iotalı harflerinde (`ᾳ`) ad C#'takinden farklıdır; böyle bir kaynağın eski otomatik kaydı bulunmaz.
 - Kaydederken eski kare görüntüleri henüz silinmez, `StillClip` taşınınca eklenecek.
+- Kesim listesi ve altyazı zamanlarında yalnız 0-9 rakamları okunur; C# başka alfabelerin rakamında hata veriyordu. Sonsuz ya da `NaN` hız taşıyan EDL satırı reddedilir.
 
-**Kalan:** dosya biçimleri (OTIO, FCPXML, kesim listesi, altyazı), sessizlik ve sahne kesimi, küçük görüntüler, vekil dosya, dışa aktarma koşucusu ve komut satırı.
+**Dosya biçimleri.** `edit::cut_list` CSV, EDL, YouTube bölümü ve FCPXML yazar; CSV, EDL ve CUE okur. `edit::subtitle` SRT, VTT ve ASS okur, SRT ve ASS yazar. `edit::timecode` kare zaman kodunu yazar ve okur. Karşılaştırma verisi `veri/bicim.jsonl`.
+
+**OTIO.** `edit::project::otio` düzenleme programları arasında taşınan OpenTimelineIO dosyasını yazar ve okur; okunan dosya doğrudan projeye döner. Karşılaştırma verisi `veri/otio.jsonl`.
+
+**Kalan:** sessizlik ve sahne kesimi, küçük görüntüler, vekil dosya, dışa aktarma koşucusu ve komut satırı.

@@ -2,6 +2,7 @@ pub mod ass;
 pub mod audio;
 pub mod clip;
 pub mod color_match;
+pub mod cut_list;
 pub mod effects;
 pub mod export;
 pub mod filters;
@@ -18,7 +19,9 @@ pub mod preview;
 pub mod project;
 pub mod ramp;
 pub mod scene_split;
+pub mod subtitle;
 pub mod text;
+pub mod timecode;
 pub mod timeline;
 pub mod track;
 pub mod transition;
@@ -115,6 +118,10 @@ pub enum EditError {
     SourceStamps,
     #[error("every clip needs its own output and work folder")]
     TargetCount,
+    #[error("frame rate must be between 1 and 240")]
+    FrameRate,
+    #[error("this format cannot be written")]
+    ReadOnlyFormat,
 }
 
 pub fn seconds(ticks: i64) -> f64 {

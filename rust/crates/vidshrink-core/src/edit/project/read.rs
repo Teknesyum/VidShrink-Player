@@ -85,7 +85,7 @@ impl EditProject {
     }
 }
 
-trait Read<'a>: Sized {
+pub(super) trait Read<'a>: Sized {
     fn read(value: &'a Json) -> Option<Self>;
 }
 
@@ -150,32 +150,32 @@ impl Read<'_> for ClipSpeed {
 }
 
 #[derive(Clone, Copy)]
-struct Item<'a>(&'a Json);
+pub(super) struct Item<'a>(pub(super) &'a Json);
 
 impl<'a> Item<'a> {
-    fn new(value: &'a Json) -> Option<Self> {
+    pub(super) fn new(value: &'a Json) -> Option<Self> {
         value.members().map(|_| Self(value))
     }
 
-    fn need<T: Read<'a>>(self, key: &str) -> Option<T> {
+    pub(super) fn need<T: Read<'a>>(self, key: &str) -> Option<T> {
         T::read(self.0.get(key)?)
     }
 
-    fn or<T: Read<'a>>(self, key: &str, absent: T) -> Option<T> {
+    pub(super) fn or<T: Read<'a>>(self, key: &str, absent: T) -> Option<T> {
         self.0.get(key).map_or(Some(absent), T::read)
     }
 
-    fn list<T>(self, key: &str, read: impl Fn(Item) -> Option<T>) -> Option<Vec<T>> {
+    pub(super) fn list<T>(self, key: &str, read: impl Fn(Item) -> Option<T>) -> Option<Vec<T>> {
         self.0
             .get(key)
             .map_or_else(|| Some(Vec::new()), |v| list(v, read))
     }
 
-    fn child(self, key: &str) -> Option<Self> {
+    pub(super) fn child(self, key: &str) -> Option<Self> {
         self.0.get(key).and_then(Self::new)
     }
 
-    fn text(self, key: &str) -> Option<&'a str> {
+    pub(super) fn text(self, key: &str) -> Option<&'a str> {
         self.0.get(key).and_then(Json::as_str)
     }
 
@@ -184,7 +184,7 @@ impl<'a> Item<'a> {
     }
 }
 
-fn list<T>(value: &Json, read: impl Fn(Item) -> Option<T>) -> Option<Vec<T>> {
+pub(super) fn list<T>(value: &Json, read: impl Fn(Item) -> Option<T>) -> Option<Vec<T>> {
     value.items()?.iter().map(|v| read(Item::new(v)?)).collect()
 }
 
@@ -212,7 +212,7 @@ fn extra(item: Item) -> Option<ExtraSource> {
     })
 }
 
-fn marker(item: Item) -> Option<EditMarker> {
+pub(super) fn marker(item: Item) -> Option<EditMarker> {
     EditMarker::new(item.need("time")?, item.or("name", None)?).ok()
 }
 
@@ -311,12 +311,12 @@ fn optional<'a, T: Read<'a>>(item: Item<'a>, key: &str) -> Option<Option<T>> {
     }
 }
 
-fn transition(item: Item) -> Option<ClipTransition> {
+pub(super) fn transition(item: Item) -> Option<ClipTransition> {
     let kind = TransitionKind::from_key(item.text("kind")?)?;
     ClipTransition::new(kind, item.need("duration")?).ok()
 }
 
-fn effects(e: Item) -> Option<ClipEffects> {
+pub(super) fn effects(e: Item) -> Option<ClipEffects> {
     let plain = ClipEffects::default();
     let mut read = ClipEffects {
         crop_left: e.need("cropLeft")?,
@@ -427,7 +427,7 @@ fn ease(key: Option<&str>) -> Ease {
     key.map(Ease::from_key).unwrap_or_default()
 }
 
-fn text(item: Item) -> Option<TextLayer> {
+pub(super) fn text(item: Item) -> Option<TextLayer> {
     let words = item.need::<Option<&str>>("text")?.unwrap_or_default();
     let layer = TextLayer::new(words, item.need("start")?, item.need("end")?).ok()?;
     let keyframes = list(item.0.get("keyframes")?, |k| {
@@ -437,7 +437,7 @@ fn text(item: Item) -> Option<TextLayer> {
             y: k.need("y")?,
         })
     })?;
-    Some(TextLayer {
+    let layer = TextLayer {
         font_name: item
             .need::<Option<&str>>("font")?
             .unwrap_or(TextLayer::DEFAULT_FONT)
@@ -460,7 +460,9 @@ fn text(item: Item) -> Option<TextLayer> {
         motion_out_length: item.or("motionOutLength", 0)?,
         keyframes,
         ..layer
-    })
+    };
+    layer.validate().ok()?;
+    Some(layer)
 }
 
 fn motion(item: Item, key: &str) -> Option<TextMotion> {

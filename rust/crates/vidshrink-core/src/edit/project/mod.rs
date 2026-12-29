@@ -1,3 +1,4 @@
+pub mod otio;
 mod read;
 mod write;
 
