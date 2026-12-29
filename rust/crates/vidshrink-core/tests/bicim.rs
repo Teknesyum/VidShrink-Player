@@ -17,7 +17,7 @@ mod katman;
 use katman::*;
 
 const VERI: &str = "bicim";
-const KESIM_OKU: usize = 1070;
+const KESIM_OKU: usize = 1074;
 
 fn girdi_yaz(e: &CutListEntry) -> Value {
     json!([
@@ -118,7 +118,7 @@ fn kesim_listesi_okumasi_csharp_ile_ayni() {
 #[test]
 fn altyazi_okumasi_csharp_ile_ayni() {
     let mut fark = Fark::default();
-    for v in satirlar(VERI, "altyazioku", 756) {
+    for v in satirlar(VERI, "altyazioku", 763) {
         let g = &v["g"];
         let bicim = SubtitleFormat::ALL[i(&g[0]) as usize];
         let satir = subtitle::read(bicim, s(&g[1]));

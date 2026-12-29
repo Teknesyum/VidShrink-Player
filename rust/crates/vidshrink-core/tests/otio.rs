@@ -16,7 +16,7 @@ mod katman;
 use katman::*;
 
 const VERI: &str = "otio";
-const OKU: usize = 1045;
+const OKU: usize = 1065;
 
 fn isaret_oku(v: &Value) -> EditMarker {
     EditMarker::new(i(&v[0]), v[1].as_str()).unwrap()
@@ -33,7 +33,7 @@ fn damga(yol: &str) -> Option<SourceStamp> {
 #[test]
 fn otio_yazimi_csharp_ile_ayni() {
     let mut fark = Fark::default();
-    for v in satirlar(VERI, "otioyaz", 90) {
+    for v in satirlar(VERI, "otioyaz", 95) {
         let g = &v["g"];
         let t =
             EditTimeline::new(durum_oku(&g["d"]), g["sure"].as_i64(), liste(&g["ek"], i)).unwrap();

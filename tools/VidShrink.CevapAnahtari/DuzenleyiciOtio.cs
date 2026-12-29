@@ -95,6 +95,31 @@ internal static partial class Program
             for (var k = r.Next(1, 4); k > 0; k--) OtioBoz(r, kok);
             Oku(kok.ToJsonString(duz));
         }
+        const string kaynakAdi = "file:///C:/Videos/a%20b.mov", muzikAdi = "/ses/tema.wav";
+        foreach (var (eski, yeni) in new[]
+        {
+            ("\"name\":\"A001\"", "\"enabled\":false,\"name\":\"A001\""),
+            ("\"kind\":\"Video\",\"children\":[\n{\"OTIO_SCHEMA\":\"Clip.1\",\"name\":\"A001\"", "\"enabled\":false,\"kind\":\"Video\",\"children\":[\n{\"OTIO_SCHEMA\":\"Clip.1\",\"name\":\"A001\""),
+            ("\"enabled\":false,\"source_range\"", "\"enabled\":false,\"media_reference\":{\"OTIO_SCHEMA\":\"ExternalReference.1\",\"target_url\":\"/ses/kapali.wav\"},\"source_range\""),
+            ("\"kind\":\"Audio\",\"children\":[{\"OTIO_SCHEMA\":\"Gap.1\"", "\"enabled\":false,\"kind\":\"Audio\",\"children\":[{\"OTIO_SCHEMA\":\"Gap.1\""),
+            ("\"kind\":\"Audio\",\"children\":[{\"OTIO_SCHEMA\":\"Gap.1\"", "\"metadata\":{\"vidshrink\":{\"role\":\"music\"}},\"kind\":\"Audio\",\"children\":[{\"OTIO_SCHEMA\":\"Gap.1\""),
+            ("2.345", "1e30"), ("2.345", "-1e30"), ("2.345", "1e28"), ("2.345", "250"), ("2.345", "0.001")
+        })
+        {
+            var metin = OtioElle.Replace("\r\n", "\n");
+            if (!metin.Contains(eski)) throw new InvalidOperationException(eski);
+            metin = metin.Replace(eski, yeni);
+            Oku(metin);
+            Oku(metin.Replace(muzikAdi, kaynakAdi));
+        }
+        foreach (var (hiz, bas) in new[] { (0.5, 0L), (0.75, 0L), (240.5, 0L), (25d, 1L), (25d, 0L) })
+        {
+            var t = new EditTimeline(new[] { new EditClip(0, 480_000) }, 700_000L);
+            t.Restore(t.Clips.ToArray(), Array.Empty<TextLayer>(), MuzikKur(r).Placed(bas, -4.5), EditFrame.Source, Array.Empty<VideoLayer>(), Array.Empty<EditAudioClip>());
+            var yollar = new[] { BicimYollari[0] };
+            var b = new CutListContext(yollar, hiz) { HasAudio = true, Title = null };
+            Yaz(new { tur = "otioyaz", g = new { d = KurguDurumu(t), sure = t.SourceDuration, ek = Array.Empty<long>(), yollar, hiz = SayiYaz(b.Fps), b.HasAudio, b.Title, isaretler = Array.Empty<object>() }, s = Ya(() => Otio.Write(t, b, Array.Empty<EditMarker>()).Replace("\r\n", "\n")) });
+        }
         return adet;
     }
 }

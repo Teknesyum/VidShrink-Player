@@ -148,6 +148,9 @@ internal static partial class Program
         }
         var anlar = new[] { -5L, 0, 119, 120, 239_879, 239_880, 864_000_000, 87_000_000_000 };
         Yaz(new { tur = "srtzaman", anlar, s = anlar.Select(SubtitleFile.SrtTime) });
+        foreach (var satir in new[] { "100:02,5 --> 100:03,5\nüç hane", "00:00:01,000 --> 00:00:01,000\nboş aralık", "00:00:01.000 --> 00:00:02.000\n<00:00:01.00>iki <00:00:01.0000>dört" }) foreach (var k in new[] { 0, 1 }) AltyaziOku(k, satir);
+        AltyaziOku(2, "[Events]\nFormat: Text, Start, End\nDialogue: x,0:00:01.00,0:00:02.00");
+        foreach (var satir in new[] { "001 AX V C -00:00:01:00 00:00:02:00 0 0", "001 AX V 00:00:01:00 00:00:02:00 0 0", "001 AX V C 00:00:01:00 00:00:02:00 0 0\nM2 AX 1e6 0", "001 AX V C 00:00:01:00 00:00:02:00 0 0\nM2 AX 0.0001 0" }) KesimOku(1, satir, 25);
         return adet;
     }
 }
