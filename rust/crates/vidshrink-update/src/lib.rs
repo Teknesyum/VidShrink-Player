@@ -1,4 +1,4 @@
-mod files;
+pub mod files;
 #[cfg(windows)]
 pub mod gate;
 pub mod handover;

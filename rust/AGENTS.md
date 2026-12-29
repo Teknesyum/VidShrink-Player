@@ -7,9 +7,10 @@ Plan: `docs/raporlar/tam-rust-gecisi-analizi.md`, kararlar: `docs/raporlar/rust-
 - `vidshrink-ffmpeg`: ffprobe ve ffmpeg süreçleri. `core`'a bağlıdır, tersi yasak.
 - `vidshrink-update`: güncellemenin dosya tarafı (indirme, sahne, yerinde takas, geri alma, özet, ayar ve sağlık kaydı). `stage` ve `Install::apply` her düşüşü sağlık kaydına kendisi yazar. Yalnız `core`a bağlıdır; başlatıcı ffmpeg taşımasın diye ayrı.
 - `vidshrink-launcher`: `VidShrinkPlayer.exe`. Kapı, kilit ve klasör adları C# 0.0.3 ile ortaktır; değiştirilirse iki sürüm birbirini beklemez.
+- `vidshrink-setup`: `VidShrinkPlayer-Setup.exe`, kurucu ve kaldırıcı. Kuralları `core::setup`ta; testleri gerçek kuruluma dokunmaz.
 - `vidshrink-locales`: 42 dilin gömülü metni (`src/VidShrink.App/Locales`ten derlenir); başlık, sayı ve tarih kuralı `core::locale`de. `locale/cultures.jsonl` elle düzenlenmez: `VidShrink.CevapAnahtari <klasör> kultur`.
 - `vidshrink-cli`: `vidshrink kucult <dosya> --hedef <MB>`. Arayüzün çağrı sırası da buradaki `shrink` ile aynıdır.
-- `vidshrink-mpv`, `vidshrink-ui`, `vidshrink-app`: Antigravity. `core`, `ffmpeg`, `cli`, `update`, `launcher`, `locales`: Claude. `vidshrink-recorder`: Codex. Lider Claude; güncel iş bölümü kilit belgesinin son turunda.
+- `vidshrink-mpv`, `vidshrink-ui`, `vidshrink-app`: Antigravity. `core`, `ffmpeg`, `cli`, `update`, `launcher`, `locales`, `setup`: Claude. `vidshrink-recorder`: Codex. Lider Claude; güncel iş bölümü kilit belgesinin son turunda.
 - Çekirdekte `.round()` ve ham ondalık biçimleme yok: `core::sayi` kullanılır (C# `Math.Round` çifte yuvarlar).
 - Çekirdekte `.powf()` yok: `core::sayi::us` kullanılır (iyileştirici `2^x`i değiştirir, yayın derlemesi C#'tan son basamakta kayar).
 - Cevap anahtarı `crates/vidshrink-core/tests/veri/`. Elle düzenlenmez, `tools/VidShrink.CevapAnahtari` üretir.
