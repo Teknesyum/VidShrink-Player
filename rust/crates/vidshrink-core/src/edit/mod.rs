@@ -1,5 +1,7 @@
 pub mod ass;
 pub mod audio;
+pub mod audit;
+pub mod auto_split;
 pub mod clip;
 pub mod color_match;
 pub mod cut_list;
@@ -15,12 +17,22 @@ pub mod lut;
 pub mod marker;
 pub mod motion;
 pub mod music;
+pub mod peaks;
 pub mod preview;
+pub mod preview_clip;
 pub mod project;
+pub mod proxy;
 pub mod ramp;
+pub mod remux;
 pub mod scene_split;
+pub mod silence;
+pub mod slideshow;
+pub mod still;
+pub mod strip;
 pub mod subtitle;
 pub mod text;
+pub mod text_fonts;
+pub mod thumbnail;
 pub mod timecode;
 pub mod timeline;
 pub mod track;
@@ -120,6 +132,14 @@ pub enum EditError {
     TargetCount,
     #[error("frame rate must be between 1 and 240")]
     FrameRate,
+    #[error("silence cut options are out of range")]
+    SilenceOptions,
+    #[error("split value is out of range")]
+    SplitValue,
+    #[error("color must be #RRGGBB")]
+    Color,
+    #[error("the clip has no transition")]
+    NoTransition,
     #[error("this format cannot be written")]
     ReadOnlyFormat,
 }

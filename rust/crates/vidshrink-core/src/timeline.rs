@@ -47,6 +47,7 @@ impl ClipSpeed {
     pub const NORMAL: Self = Self(100);
     pub const MIN: Self = Self(1);
     pub const MAX: Self = Self(10_000);
+    pub const IDLE: Self = Self(400);
 
     pub fn from_hundredths(value: i64) -> Option<Self> {
         (Self::MIN.0..=Self::MAX.0)

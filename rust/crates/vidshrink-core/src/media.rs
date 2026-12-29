@@ -83,6 +83,15 @@ pub struct ImageSequence {
 }
 
 impl ImageSequence {
+    pub const EXTENSIONS: [&str; 7] = [".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp"];
+
+    pub fn is_image(path: &str) -> bool {
+        let found = crate::edit::export::paths::extension(path);
+        Self::EXTENSIONS
+            .iter()
+            .any(|e| e.eq_ignore_ascii_case(found))
+    }
+
     pub fn escape(text: &str) -> String {
         text.replace('%', "%%")
     }

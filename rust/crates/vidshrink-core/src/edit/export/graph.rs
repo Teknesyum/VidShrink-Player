@@ -187,7 +187,7 @@ pub(super) fn audio_trim(clip: &EditClip) -> String {
     )
 }
 
-pub(super) fn shape(info: &MediaInfo) -> SourceShape {
+pub(crate) fn shape(info: &MediaInfo) -> SourceShape {
     SourceShape {
         width: info.width,
         height: info.height,
@@ -228,7 +228,7 @@ pub(super) fn fps_of(info: &MediaInfo) -> f64 {
     if info.fps > 0.0 { info.fps } else { 30.0 }
 }
 
-pub(super) fn link(chain: String) -> String {
+pub(crate) fn link(chain: String) -> String {
     if chain.is_empty() {
         chain
     } else {
