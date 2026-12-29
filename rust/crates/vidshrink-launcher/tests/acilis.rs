@@ -263,9 +263,31 @@ mod deneme {
     }
 
     fn bakim(kok: &Path) {
+        let app = kok.join("app");
+        for artik in ["eski.dll", "a.dll.old", "benim.txt"] {
+            fs::write(app.join(artik), "x").unwrap();
+        }
+        fs::write(kok.join("VidShrinkPlayer.exe.old"), "x").unwrap();
+        fs::write(
+            app.join("manifest.json"),
+            format!(
+                r#"{{"version":"0.9.0","files":[{}]}}"#,
+                satir("eski.dll", "x")
+            ),
+        )
+        .unwrap();
+        fs::write(
+            app.join("package-files.json"),
+            r#"["VidShrinkPlayer.App.exe","package-files.json"]"#,
+        )
+        .unwrap();
         assert!(baslat(kok, &["--bakim"]).status().unwrap().success());
         std::thread::sleep(Duration::from_millis(300));
-        assert!(!kok.join("app").join(KAYIT).exists());
+        assert!(!app.join(KAYIT).exists());
+        assert!(!app.join("eski.dll").exists());
+        assert!(!app.join("a.dll.old").exists());
+        assert!(!kok.join("VidShrinkPlayer.exe.old").exists());
+        assert!(app.join("benim.txt").exists());
     }
 
     fn geri_alinamayan(kok: &Path) {

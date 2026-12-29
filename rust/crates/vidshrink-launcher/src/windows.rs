@@ -194,6 +194,7 @@ fn maintain(install: &Install, previous: Option<&str>) {
     {
         let _ = write_marker(&marker, version);
     }
+    install.sweep_retired();
     let _ = remove_dropped(&install.app);
     let new = incoming(&install.base, LAUNCHER_EXECUTABLE);
     if matches!(pending_launcher(&install.base), Ok(Some(_))) && new.is_file() {
