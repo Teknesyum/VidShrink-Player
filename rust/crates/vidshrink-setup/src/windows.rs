@@ -3,14 +3,16 @@ use std::fs;
 use std::io::{self, BufRead, IsTerminal};
 use std::path::{Path, PathBuf, absolute};
 use std::ptr::null_mut;
+use std::sync::Arc;
 use std::time::Instant;
 
 use vidshrink_core::setup::identity::{FOLDER, NAME, SETUP};
+use vidshrink_core::setup::panel::REHEARSAL_VARIABLE;
 use vidshrink_core::setup::{
     Arguments, Bundle, ClassesRoot, Request, Texts, arguments, paths, uninstall as entry,
 };
 use vidshrink_setup::runner::unique;
-use vidshrink_setup::{Options, Result, install, system, uninstall};
+use vidshrink_setup::{Options, Result, install, panel, system, uninstall};
 use windows_sys::Win32::System::Console::{
     CONSOLE_SCREEN_BUFFER_INFO, FOREGROUND_BLUE, FOREGROUND_GREEN, FOREGROUND_INTENSITY,
     FOREGROUND_RED, GetConsoleProcessList, GetConsoleScreenBufferInfo, GetConsoleWindow,
@@ -48,8 +50,8 @@ pub fn main() -> i32 {
         hide_console();
     }
     let texts = Texts::new(&language);
-    match run(&args, texts, &process) {
-        Ok(()) => 0,
+    match run(&args, texts, &process, own_console) {
+        Ok(code) => code,
         Err(e) => {
             colored(&e.to_string(), RED);
             if !silent && own_console && console_visible() && io::stdin().is_terminal() {
@@ -61,15 +63,18 @@ pub fn main() -> i32 {
     }
 }
 
-fn run(args: &[String], texts: Texts, process: &Path) -> Result<()> {
+fn run(args: &[String], texts: Texts, process: &Path, own_console: bool) -> Result<i32> {
     let arguments = match arguments::parse(args, texts)? {
         Request::Help => {
             println!("{}", texts.get("setup.help"));
-            return Ok(());
+            return Ok(0);
         }
         Request::Run(arguments) => arguments,
     };
     let options = options(&arguments, texts, process)?;
+    if arguments::use_panel(args) {
+        return Ok(open_panel(options, own_console));
+    }
     let host = system::host(
         Box::new(|line| colored(line, CYAN)),
         Box::new(|_, _, _| {}),
@@ -90,7 +95,23 @@ fn run(args: &[String], texts: Texts, process: &Path) -> Result<()> {
     if arguments.timings {
         println!("sure toplam {}", clock.elapsed().as_millis());
     }
-    Ok(())
+    Ok(0)
+}
+
+fn open_panel(options: Options, own_console: bool) -> i32 {
+    let rehearsal = env::var(REHEARSAL_VARIABLE).is_ok_and(|value| !value.trim().is_empty());
+    let options = if rehearsal {
+        let scratch = env::temp_dir().join(format!("vidshrink-prova-{}", &unique()[..8]));
+        panel::rehearse(options, &scratch.to_string_lossy())
+    } else {
+        options
+    };
+    let texts = Texts::resolve(&options.language, &system::ui_language());
+    if own_console {
+        hide_console();
+    }
+    let create = move |log, step| system::host(log, step, texts, rehearsal);
+    panel::run(options, rehearsal, texts, Arc::new(create))
 }
 
 fn options(arguments: &Arguments, texts: Texts, process: &Path) -> Result<Options> {

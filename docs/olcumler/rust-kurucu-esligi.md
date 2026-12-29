@@ -14,3 +14,16 @@
 - C#'ın kurduğunu Rust kaldırdı; geriye kalan klasör ve kayıtlar Rust'ın kendi kurulumunu kaldırdığındakiyle aynı.
 - Üstüne yeniden kurma geçti.
 - Denenmeyen: varsayılan kayıt kökü, Windows 11 sağ tık paketi (`Add-AppxPackage`), temiz bir makine, `--add-to-path`, çevrimdışı arşiv. Kabuk paketi yolu yalnız sahte `Host` ile sınanabilir durumda.
+
+## Grafik Panel
+
+2026-12-29, aynı makine, %100 ölçek. İki kurucu da prova kipinde (`VIDSHRINK_SETUP_PROVA=1`) açıldı, Enter ile kuruldu, pencere görüntüsü `PrintWindow` ile alındı.
+
+| Durum | Sonuç |
+| --- | --- |
+| Hazır, kuruluyor, bitti, yarıda kaldı | yerleşim, renk ve metin gözle aynı |
+| Olmayan yayın (`--tag v9.9.9`) | günlük metni aynı, çıkış kodu ikisinde de 1 |
+| Kurulum sürerken pencereyi kapatma | ikisinde de kapanmadı |
+
+- Görünen iki fark: Rust exe'sinde simge henüz yok (7.7'de eklenir); `%TEMP%` kısa adla verilmişse Rust yolu öyle gösterir, C# uzun ada çevirir.
+- Denenmeyen: %100'den büyük ölçek ve ekranlar arası taşıma, klasör seçme penceresi, "Uygulamayı Aç" ve "Günlüğü Aç" düğmeleri, fareyle kullanım.

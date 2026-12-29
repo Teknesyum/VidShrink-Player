@@ -6,6 +6,7 @@ pub mod host;
 pub mod legacy;
 pub mod locked;
 pub mod options;
+pub mod panel;
 pub mod process;
 pub mod registry;
 pub mod remote;
