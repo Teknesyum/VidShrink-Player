@@ -224,7 +224,7 @@ Dal henüz birleşmedi. Kodda bakılanlar:
 ### Antigravity: `ag/sekmeler`
 
 1. **Bölme.** Oynatıcı, Küçült, Düzenleyici ve Ayarlar kendi dosyasına çıkar; `app.rs` pencere, sekme seçimi ve ortak durumla kalır. Ayrı commit, yalnız taşıma, davranış değişikliği yok.
-2. **Dönüştür sekmesi.** Çağrı sırası `vidshrink-cli/src/main.rs` içindeki dönüştürme komutuyla aynıdır; arayüz ffmpeg argümanı üretmez. İlk sürüm tek dosya: seç, kap ve kodek, başlat, ilerleme, iptal, sonuç. Kuyruk ve ön ayar, çekirdeği `rust/v2`'ye girince eklenir. Bitti ölçüsü: aynı seçeneklerle arayüzün planı komut satırınınkiyle aynı, iptal yarım dosya bırakmıyor.
+2. **Dönüştür sekmesi.** Çağrı sırası `vidshrink-cli/src/main.rs` içindeki dönüştürme komutuyla aynıdır; arayüz ffmpeg argümanı üretmez. İlk sürüm tek dosya: seç, kap ve kodek, başlat, ilerleme, iptal, sonuç. Kuyruk ve ön ayar bu turda eklenmez; çekirdekleri hazır, arayüzü sonraki turda. Bitti ölçüsü: aynı seçeneklerle arayüzün planı komut satırınınkiyle aynı, iptal yarım dosya bırakmıyor.
 3. **Küçük düzeltmeler.** `−`, `+`, `◀|`, `|▶` düğmelerine açıklayıcı ad; `trim_output_manual` için iptal.
 4. **Ölçüm.** 1080p60 kapısı en az 70 saniyelik kliple yinelenir. Rapor klibin süresini ve üretilen kare sayısını yazar.
 
@@ -237,3 +237,24 @@ Dal henüz birleşmedi. Kodda bakılanlar:
 3. **Anında tekrar ve bölümler.** `ReplayBuffer.cs`, `ReplayRecorder.cs`, `RecorderChapters.cs`. İlk iki iş itildikten sonra.
 
 Süreç yardımcıları `vidshrink-ffmpeg/src/tools.rs` içinde (`Tools`, `Cancel`, `spawn`, `run`, `stop`). Eksik olan orada düzenlenmez, istenir. Bitti ölçüsü: birkaç saniyelik gerçek kayıtta başlat, duraklat, sürdür, bitir oynayan bir dosya veriyor, iptal arkada dosya ve süreç bırakmıyor.
+
+### Claude: kuyruk ve ön ayarlar
+
+Çekirdek `engine/presets` ve `engine/queue`; dosya ve iş parçacığı tarafı `vidshrink-ffmpeg` içinde `preset_files`, `queue`, `journal`. Cevap anahtarı `onayar.jsonl`, 3446 satır, hepsi C# ile aynı.
+
+- `JobPump` hem küçültme hem dönüştürme kuyruğunu taşır; sıralı kuyruk sınırı 1 olan pompadır. Olaylar iş parçacığından gelir, arayüz kendi iş parçacığına aktarır.
+- `EncoderSlots::shared()` donanım kodlayıcısını aynı anda iki işle sınırlar.
+- `QueueJournal` açık işleri `<klasör>/<süreç no>.json` dosyasına yazar; `take_orphans` ölmüş sürecin işlerini bir kez verir.
+- `core::sayi::bicim` sonsuz ve NaN için artık C# ile aynı yazıyı verir (Codex'in isteği).
+
+C#'tan bilerek ayrılan yerler, cevap anahtarının dışında:
+
+- C#'ın çöktüğü girdiler (`source: null`, yazı tipinde `PictureWidth` ya da `AudioBitrate`, defterde yinelenen anahtar) burada olağan hata ya da boş sonuçtur.
+- Tanımsız sayısal seçenek ve sonlu olmayan kare hızı reddedilir.
+- Boş (`null`) çözünürlük ve kare hızı "kaynakla aynı", boş ses kodeği "yok" sayılır.
+- Ön ayar adındaki boyut yalnız ASCII rakamla okunur.
+- Sıradaki iş sıra numarasıyla değil kendisiyle taşınır ve silinir; arada başlayan iş yanlış satırı vurdurmaz.
+- Pompa bırakılınca koşan işler iptal edilir.
+- Ön ayar dosyası geçici adla yazılıp yerine konur; yarım dosya kalmaz.
+
+İzlenen klasör (`WatchFolder.cs`) bu aşamada taşınmadı.
