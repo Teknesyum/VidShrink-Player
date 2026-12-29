@@ -5034,6 +5034,7 @@ dependencies = [
  "vidshrink-core",
  "vidshrink-ffmpeg",
  "vidshrink-mpv",
+ "vidshrink-resource",
  "vidshrink-ui",
 ]
 
@@ -5046,6 +5047,7 @@ dependencies = [
  "serde_json",
  "vidshrink-core",
  "vidshrink-ffmpeg",
+ "vidshrink-resource",
 ]
 
 [[package]]
@@ -5077,6 +5079,7 @@ version = "0.1.0"
 dependencies = [
  "sha2",
  "vidshrink-core",
+ "vidshrink-resource",
  "vidshrink-update",
  "windows-sys 0.61.2",
  "zip",
@@ -5110,6 +5113,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "vidshrink-resource"
+version = "0.1.0"
+dependencies = [
+ "embed-resource",
+]
+
+[[package]]
 name = "vidshrink-setup"
 version = "0.1.0"
 dependencies = [
@@ -5117,6 +5127,7 @@ dependencies = [
  "thiserror",
  "ureq",
  "vidshrink-core",
+ "vidshrink-resource",
  "vidshrink-update",
  "windows 0.62.2",
  "windows-sys 0.61.2",

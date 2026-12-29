@@ -12,6 +12,7 @@ members = [
     "crates/vidshrink-launcher",
     "crates/vidshrink-locales",
     "crates/vidshrink-setup",
+    "crates/vidshrink-resource",
 ]
 
 [workspace.package]
@@ -36,6 +37,7 @@ vidshrink-core = { path = "crates/vidshrink-core" }
 vidshrink-ffmpeg = { path = "crates/vidshrink-ffmpeg" }
 vidshrink-update = { path = "crates/vidshrink-update" }
 vidshrink-mpv = { path = "crates/vidshrink-mpv" }
+vidshrink-resource = { path = "crates/vidshrink-resource" }
 vidshrink-ui = { path = "crates/vidshrink-ui" }
 
 [profile.dev.package]

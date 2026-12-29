@@ -19,3 +19,6 @@ vidshrink-core.workspace = true
 vidshrink-ffmpeg.workspace = true
 vidshrink-mpv.workspace = true
 vidshrink-ui.workspace = true
+
+[build-dependencies]
+vidshrink-resource.workspace = true
