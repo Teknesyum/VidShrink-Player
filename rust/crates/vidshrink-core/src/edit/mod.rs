@@ -1,16 +1,20 @@
+pub mod ass;
 pub mod audio;
 pub mod clip;
 pub mod color_match;
 pub mod effects;
+pub mod export;
 pub mod filters;
 pub mod frame;
 pub mod grade;
 pub mod keyframes;
 pub mod layer;
+pub mod look;
 pub mod lut;
 pub mod marker;
 pub mod motion;
 pub mod music;
+pub mod preview;
 pub mod ramp;
 pub mod scene_split;
 pub mod text;
@@ -96,6 +100,18 @@ pub enum EditError {
     TextMotion,
     #[error("text keyframes must be inside the layer, increasing and unique")]
     TextKeyframes,
+    #[error("frame size must be positive")]
+    FrameSize,
+    #[error("the timeline has no clips")]
+    EmptyTimeline,
+    #[error("a clip points at a missing source")]
+    MissingSource,
+    #[error("the source has no audio")]
+    NoAudio,
+    #[error("the export step has no filter graph")]
+    MissingGraph,
+    #[error("every clip needs its own output and work folder")]
+    TargetCount,
 }
 
 pub fn seconds(ticks: i64) -> f64 {

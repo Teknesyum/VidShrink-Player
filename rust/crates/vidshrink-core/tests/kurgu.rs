@@ -1,27 +1,19 @@
 use serde_json::{Value, json};
 use vidshrink_core::edit::{
-    ClipTransition, EditAudioClip, EditAudioKind, EditClip, EditError, EditFrame, EditMarker,
-    EditMusic, EditState, EditTimeline, EditTrack, EditTrackState, TextKeyframe, TextLayer,
-    TextMotion, VideoLayer, scene_split,
+    ClipTransition, EditAudioClip, EditClip, EditError, EditMarker, EditMusic, EditTimeline,
+    EditTrack, EditTrackState, VideoLayer, scene_split,
 };
 
 #[path = "ortak/parca.rs"]
 mod parca;
 use parca::*;
+#[path = "ortak/yazi.rs"]
+mod yazi;
+use yazi::*;
 
-const TURLER: [EditAudioKind; 2] = [EditAudioKind::Detached, EditAudioKind::Narration];
-
-fn d(v: &Value) -> bool {
-    v.as_bool().unwrap()
-}
-
-fn sayi(v: f64) -> Value {
-    yazim::sayi(&v)
-}
-
-fn liste<T>(v: &Value, oku: impl Fn(&Value) -> T) -> Vec<T> {
-    v.as_array().unwrap().iter().map(oku).collect()
-}
+#[path = "ortak/katman.rs"]
+mod katman;
+use katman::*;
 
 fn siralar(v: &Value) -> Vec<usize> {
     liste(v, |x| i(x) as usize)
@@ -29,174 +21,6 @@ fn siralar(v: &Value) -> Vec<usize> {
 
 fn uzunlar(v: &Value) -> Vec<i64> {
     liste(v, i)
-}
-
-fn ya<T, E>(r: Result<T, E>, yaz: impl Fn(T) -> Value) -> Value {
-    r.map_or_else(|_| json!("hata"), yaz)
-}
-
-fn hareket(v: &Value) -> TextMotion {
-    TextMotion::ALL[i(v) as usize]
-}
-
-fn hareket_no(m: TextMotion) -> usize {
-    TextMotion::ALL.iter().position(|x| *x == m).unwrap()
-}
-
-fn yazi_oku(v: &Value) -> TextLayer {
-    let mut t = TextLayer::new(s(&v[0]), 0, 1).unwrap();
-    t.start = i(&v[1]);
-    t.end = i(&v[2]);
-    t.font_name = s(&v[3]).to_owned();
-    t.size = f(&v[4]);
-    t.color = i(&v[5]) as u32;
-    t.bold = d(&v[6]);
-    t.italic = d(&v[7]);
-    t.fade_in = i(&v[8]);
-    t.fade_out = i(&v[9]);
-    t.outline = (!v[10].is_null()).then(|| f(&v[10]));
-    t.shadow = f(&v[11]);
-    t.boxed = d(&v[12]);
-    t.keyframes = liste(&v[13], |k| TextKeyframe {
-        offset: i(&k[0]),
-        x: f(&k[1]),
-        y: f(&k[2]),
-    });
-    t.motion_in = hareket(&v[14]);
-    t.motion_out = hareket(&v[15]);
-    t.motion_in_length = i(&v[16]);
-    t.motion_out_length = i(&v[17]);
-    t
-}
-
-fn nokta_yaz(t: &TextLayer) -> Value {
-    t.keyframes
-        .iter()
-        .map(|k| json!([k.offset, sayi(k.x), sayi(k.y)]))
-        .collect()
-}
-
-fn yazi_yaz(t: &TextLayer) -> Value {
-    json!([
-        t.text,
-        t.start,
-        t.end,
-        t.font_name,
-        sayi(t.size),
-        t.color,
-        t.bold,
-        t.italic,
-        t.fade_in,
-        t.fade_out,
-        t.outline.map(sayi),
-        sayi(t.shadow),
-        t.boxed,
-        nokta_yaz(t),
-        hareket_no(t.motion_in),
-        hareket_no(t.motion_out),
-        t.motion_in_length,
-        t.motion_out_length
-    ])
-}
-
-fn kat_oku(v: &Value) -> VideoLayer {
-    let mut l = VideoLayer::new(s(&v[0]), i(&v[1]), 0).unwrap();
-    l.start = i(&v[2]);
-    l.source_start = i(&v[3]);
-    l.source_end = i(&v[4]);
-    l.scale = f(&v[5]);
-    l.x = f(&v[6]);
-    l.y = f(&v[7]);
-    l.chroma_key = d(&v[8]);
-    l
-}
-
-fn kat_yaz(l: &VideoLayer) -> Value {
-    json!([
-        l.path(),
-        l.duration(),
-        l.start,
-        l.source_start,
-        l.source_end,
-        sayi(l.scale),
-        sayi(l.x),
-        sayi(l.y),
-        l.chroma_key
-    ])
-}
-
-fn muzik_oku(v: &Value) -> Option<EditMusic> {
-    (!v.is_null()).then(|| {
-        EditMusic::new(s(&v[0]), i(&v[1]), i(&v[2]), f(&v[3]))
-            .unwrap()
-            .with_duck(d(&v[4]), f(&v[5]), n(&v[6]))
-            .unwrap()
-    })
-}
-
-fn muzik_yaz(m: &EditMusic) -> Value {
-    json!([
-        m.path(),
-        m.duration(),
-        m.start(),
-        m.level_db(),
-        m.duck(),
-        m.duck_db(),
-        m.duck_release_ms()
-    ])
-}
-
-fn ses_oku(v: &Value) -> EditAudioClip {
-    EditAudioClip::new(
-        s(&v[0]),
-        i(&v[1]),
-        (i(&v[2]), i(&v[3])),
-        i(&v[4]),
-        f(&v[5]),
-        TURLER[i(&v[6]) as usize],
-    )
-    .unwrap()
-}
-
-fn ses_yaz(a: &EditAudioClip) -> Value {
-    json!([
-        a.path(),
-        a.duration(),
-        a.source_start(),
-        a.source_end(),
-        a.start(),
-        a.level_db(),
-        TURLER.iter().position(|t| *t == a.kind()).unwrap()
-    ])
-}
-
-fn kare(v: &Value) -> EditFrame {
-    EditFrame {
-        num: n(&v[0]),
-        den: n(&v[1]),
-    }
-}
-
-fn durum_oku(v: &Value) -> EditState {
-    EditState {
-        clips: liste(&v["c"], parca_oku),
-        texts: liste(&v["t"], yazi_oku),
-        frame: kare(&v["f"]),
-        music: muzik_oku(&v["m"]),
-        layers: liste(&v["l"], kat_oku),
-        audio: liste(&v["a"], ses_oku),
-    }
-}
-
-fn durum_yaz(e: &EditState) -> Value {
-    json!({
-        "c": parcalar(&e.clips),
-        "t": e.texts.iter().map(yazi_yaz).collect::<Value>(),
-        "f": [e.frame.num, e.frame.den],
-        "m": e.music.as_ref().map(muzik_yaz),
-        "l": e.layers.iter().map(kat_yaz).collect::<Value>(),
-        "a": e.audio.iter().map(ses_yaz).collect::<Value>(),
-    })
 }
 
 fn gecis_oku(v: &Value) -> Option<ClipTransition> {
