@@ -90,6 +90,6 @@ fn file(entry: &Json) -> Result<ManifestFile, ManifestError> {
     })
 }
 
-fn stays_inside(path: &str) -> bool {
+pub fn stays_inside(path: &str) -> bool {
     !path.contains(':') && path.split('/').all(|p| !matches!(p, "" | "." | ".."))
 }

@@ -16,6 +16,7 @@ use vidshrink_update::launch::{
     APP_EXECUTABLE, COMMIT_ARGUMENT, INSTALL_ON_EXIT_ARGUMENT, LAUNCHER_EXECUTABLE,
     MAINTENANCE_ARGUMENT, UPDATE_NOW_ARGUMENT, has_pending, start_app, tools_folder,
 };
+use vidshrink_update::leftovers::remove_dropped;
 use vidshrink_update::lock::SHARED_MUTEX;
 use vidshrink_update::run::{Job, MANUAL, Ran, update};
 use vidshrink_update::store::{APP_VERSION_MARKER, read_marker, write_marker};
@@ -193,6 +194,7 @@ fn maintain(install: &Install, previous: Option<&str>) {
     {
         let _ = write_marker(&marker, version);
     }
+    let _ = remove_dropped(&install.app);
     let new = incoming(&install.base, LAUNCHER_EXECUTABLE);
     if matches!(pending_launcher(&install.base), Ok(Some(_))) && new.is_file() {
         let _ = Command::new(new)

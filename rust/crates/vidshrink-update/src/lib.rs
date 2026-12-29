@@ -6,6 +6,7 @@ pub mod hashing;
 pub mod install;
 #[cfg(windows)]
 pub mod launch;
+pub mod leftovers;
 pub mod lock;
 #[cfg(windows)]
 mod mutex;
