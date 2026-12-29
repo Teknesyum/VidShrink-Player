@@ -7,6 +7,7 @@ pub mod naming;
 pub mod playback_focus;
 pub mod sayi;
 pub mod timeline;
+pub mod update;
 
 pub use media::MediaInfo;
 pub use playback_focus::{FocusClaim, PlaybackFocus, SurfaceId};

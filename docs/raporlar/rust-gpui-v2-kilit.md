@@ -341,4 +341,6 @@ Rust sürümü 0.0.3'ün güncelleyicisiyle kurulacak. Bu yüzden 0.0.3'ün okud
 | 7.6 | Arayüz metinlerinin anahtarlara bağlanması, dil seçici, güncelleme bildirimi | Antigravity | `MainWindow.Guncelleme` | Kodda gömülü arayüz metni kalmıyor |
 | 7.7 | Yayın hattı ve 0.0.3'ten geçiş denemesi | Claude | `release.yml` | Deneme yayınıyla gerçek kurulum 0.0.3'ten Rust sürümüne geçiyor |
 
+7.1 bitti: hesap `vidshrink-core::update`, dosya tarafı `vidshrink-update`. C#'tan bilerek ayrılan iki yer: manifestteki kurulum klasörü dışına çıkan yol reddedilir; ayar dosyasında yanlış türdeki alan yalnız kendisi varsayılana döner (C# bütün okumayı düşürür). Eski `VidShrink` klasöründen `VidShrink Player` klasörüne veri göçü (`LegacyMigration`) 7.4'ün işidir.
+
 Sıra 7.1, 7.2, 7.3, 7.5, 7.4, 7.7. 7.6, 7.5 bitince başlar. 7.7'den önce sürüm yayımlanmaz.

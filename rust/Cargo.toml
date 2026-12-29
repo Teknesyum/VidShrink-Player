@@ -8,6 +8,7 @@ members = [
     "crates/vidshrink-ui",
     "crates/vidshrink-app",
     "crates/vidshrink-recorder",
+    "crates/vidshrink-update",
 ]
 
 [workspace.package]
