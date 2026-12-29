@@ -203,3 +203,37 @@ Dal henüz birleşmedi. Kodda bakılanlar:
 - Komut satırı eşliği testi gerçek ölçüm yapıyor ve planın tamamını karşılaştırıyor. Eşlik 6 saniyelik üretilmiş tek klipte sınandı.
 - Sayaç yalnız yeni kareyi sayıyor, sıfıra çekme kalktı.
 - Raporun özetindeki "60 sn" yanlış: klip 35 saniye sürüyor, ölçülen 2101 kare. Kayıp %0,0952, eşik %0,1; bir kare daha kaybolsa kapı geçilmezdi. Hüküm için 60 saniyeyi dolduran bir klip gerekir.
+
+## Beşinci tur (2026-12-29)
+
+### Biten
+
+- `ag/tema-olcum` ve `codex/kaydedici` denetlendi, `claude/tur4` üstünde çakışmasız birleşti. Birleşmiş ağaçta fmt, clippy ve bütün Rust testleri yeşil.
+- Kaydedicinin cevap anahtarını Claude C#'tan yeniden üretti: 970 satır, depodakiyle aynı. Koddaki iki `expect`in önünde denetim var.
+- Claude'un tekrar koşmadıkları: Anlatıcı denemesi, 1080p60 ölçümü, masaüstü kısayolu.
+
+### İş bölümü
+
+| | Claude | Antigravity | Codex |
+|---|---|---|---|
+| **Dal** | `claude/tur4` ve sonrası | `ag/sekmeler` | `codex/oturum` |
+| **1. iş** | Kuyruk ve ön ayar dosyaları | `app.rs`'i sekme dosyalarına böl | Aygıt listesi |
+| **2. iş** | Düzenleyici çekirdeği | Dönüştür sekmesi | Kayıt oturumu |
+| **3. iş** | Aşama 7'nin bölünmesi | Küçük düzeltmeler ve 1080p60 ölçümünün yinelenmesi | Anında tekrar ve kayıt bölümleri |
+
+### Antigravity: `ag/sekmeler`
+
+1. **Bölme.** Oynatıcı, Küçült, Düzenleyici ve Ayarlar kendi dosyasına çıkar; `app.rs` pencere, sekme seçimi ve ortak durumla kalır. Ayrı commit, yalnız taşıma, davranış değişikliği yok.
+2. **Dönüştür sekmesi.** Çağrı sırası `vidshrink-cli/src/main.rs` içindeki dönüştürme komutuyla aynıdır; arayüz ffmpeg argümanı üretmez. İlk sürüm tek dosya: seç, kap ve kodek, başlat, ilerleme, iptal, sonuç. Kuyruk ve ön ayar, çekirdeği `rust/v2`'ye girince eklenir. Bitti ölçüsü: aynı seçeneklerle arayüzün planı komut satırınınkiyle aynı, iptal yarım dosya bırakmıyor.
+3. **Küçük düzeltmeler.** `−`, `+`, `◀|`, `|▶` düğmelerine açıklayıcı ad; `trim_output_manual` için iptal.
+4. **Ölçüm.** 1080p60 kapısı en az 70 saniyelik kliple yinelenir. Rapor klibin süresini ve üretilen kare sayısını yazar.
+
+Üst çubuğa iğne düğmesi ve hızlı araç eklenmez. Düzenleyici ve Kaydedici sekmesi bu turda değil.
+
+### Codex: `codex/oturum`
+
+1. **Aygıt listesi.** `CaptureDevices.cs`: ffmpeg çıktısını ayrıştıran kısım süreçten ayrı durur ve cevap anahtarıyla karşılaştırılır.
+2. **Kayıt oturumu.** `RecorderSession.cs`: başlat, duraklat, sürdür, bitir, iptal, yarım kalan kaydı kurtar. Duraklatma parçayı düzgün kapatır, sürdürme yeni parça açar, bitirme yeniden kodlamadan birleştirir. Hiçbir çağrı süresiz beklemez, ffmpeg'in hata çıktısı sürekli boşaltılır, uygulama kapanınca arkada ffmpeg kalmaz.
+3. **Anında tekrar ve bölümler.** `ReplayBuffer.cs`, `ReplayRecorder.cs`, `RecorderChapters.cs`. İlk iki iş itildikten sonra.
+
+Süreç yardımcıları `vidshrink-ffmpeg/src/tools.rs` içinde (`Tools`, `Cancel`, `spawn`, `run`, `stop`). Eksik olan orada düzenlenmez, istenir. Bitti ölçüsü: birkaç saniyelik gerçek kayıtta başlat, duraklat, sürdür, bitir oynayan bir dosya veriyor, iptal arkada dosya ve süreç bırakmıyor.
