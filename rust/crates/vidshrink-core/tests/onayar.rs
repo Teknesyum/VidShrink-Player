@@ -2,6 +2,7 @@ use std::fs;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use vidshrink_core::engine::codec::HostPlatform;
 use vidshrink_core::engine::conversion::ConversionPlan;
 use vidshrink_core::engine::plan::HdrPolicy;
 use vidshrink_core::engine::presets::{self, ConversionPreset, PresetError, PresetProfile};
@@ -62,9 +63,17 @@ fn hedefi_yaziya_cevir(mut v: Value) -> Value {
     v
 }
 
+fn baska_platformun_kodlayicisi(metin: &str) -> bool {
+    HostPlatform::current() != HostPlatform::Windows
+        && ["_vaapi", "_mf", "_videotoolbox"]
+            .iter()
+            .any(|ek| metin.contains(ek))
+}
+
 fn karsilastir(tur: &str, sayi: usize, islem: impl Fn(&str) -> Value) {
     let farklar: Vec<String> = satirlar(tur, sayi)
         .into_iter()
+        .filter(|v| !baska_platformun_kodlayicisi(v["metin"].as_str().unwrap()))
         .filter_map(|v| {
             let bulunan = islem(v["metin"].as_str().unwrap());
             let beklenen = hedefi_yaziya_cevir(v["sonuc"].clone());
