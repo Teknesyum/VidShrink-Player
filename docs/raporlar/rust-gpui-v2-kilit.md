@@ -343,4 +343,8 @@ Rust sürümü 0.0.3'ün güncelleyicisiyle kurulacak. Bu yüzden 0.0.3'ün okud
 
 7.1 bitti: hesap `vidshrink-core::update`, dosya tarafı `vidshrink-update`. C#'tan bilerek ayrılan iki yer: manifestteki kurulum klasörü dışına çıkan yol reddedilir; ayar dosyasında yanlış türdeki alan yalnız kendisi varsayılana döner (C# bütün okumayı düşürür). Eski `VidShrink` klasöründen `VidShrink Player` klasörüne veri göçü (`LegacyMigration`) 7.4'ün işidir.
 
+7.2 bitti: `vidshrink-update` içinde `stage` (indir ve hazırla), `Install::apply` (takas) ve `recover` (yarım kalanı geri al). Uygulama, başlatıcı ve sürüm işaretleri tek takasın adımlarıdır; günlük dosyası silinince yeni sürüm kesinleşir, daha önce kesilirse eski sürüme dönülür. `recover` hem başlatıcının ilk işi olmalı (7.3) hem her `stage` çağrısının başında koşar. Kesinti, süreç ölümü olarak denendi; elektrik kesintisi denenmedi.
+
+C#'tan bilerek ayrılan yerler: paket yayında yoksa dosya dosya indirme yoluna düşülmez, hata sayılır; ulaşılamayan manifest de sağlık kaydına düşüş yazılır; başlatıcı ayrı günlükle değil aynı takasla değişir; sağ tık menüsü dosyası kullanımdaysa yana alınıp yenilenir, o da olmazsa kurulum düşmez ve dosya `shell_pending` ile bildirilir. Koşan süreçleri bekleme ve C# kurulumunun kilidiyle anlaşma 7.3'ün işidir.
+
 Sıra 7.1, 7.2, 7.3, 7.5, 7.4, 7.7. 7.6, 7.5 bitince başlar. 7.7'den önce sürüm yayımlanmaz.

@@ -5,7 +5,7 @@ Plan: `docs/raporlar/tam-rust-gecisi-analizi.md`, kararlar: `docs/raporlar/rust-
 - Entegrasyon dalı `rust/v2`, tabanı 0.0.3. İş `claude/<iş>`, `ag/<iş>` ya da `codex/<iş>` dalında, ayrı worktree'de yapılır; birleştirmeyi Claude yapar.
 - `vidshrink-core`: dosya, süreç, ağ, saat ve ortam değişkeni okumaz. Gerekirse değer parametreyle gelir.
 - `vidshrink-ffmpeg`: ffprobe ve ffmpeg süreçleri. `core`'a bağlıdır, tersi yasak.
-- `vidshrink-update`: güncellemenin dosya tarafı (özet, fark, ayar ve sağlık kaydı). Yalnız `core`a bağlıdır; başlatıcı ffmpeg taşımasın diye ayrı.
+- `vidshrink-update`: güncellemenin dosya tarafı (indirme, sahne, yerinde takas, geri alma, özet, ayar ve sağlık kaydı). `stage` ve `Install::apply` her düşüşü sağlık kaydına kendisi yazar. Yalnız `core`a bağlıdır; başlatıcı ffmpeg taşımasın diye ayrı.
 - `vidshrink-cli`: `vidshrink kucult <dosya> --hedef <MB>`. Arayüzün çağrı sırası da buradaki `shrink` ile aynıdır.
 - `vidshrink-mpv`, `vidshrink-ui`, `vidshrink-app`: Antigravity. `core`, `ffmpeg`, `cli`, `update`: Claude. `vidshrink-recorder`: Codex. Lider Claude; güncel iş bölümü kilit belgesinin son turunda.
 - Çekirdekte `.round()` ve ham ondalık biçimleme yok: `core::sayi` kullanılır (C# `Math.Round` çifte yuvarlar).

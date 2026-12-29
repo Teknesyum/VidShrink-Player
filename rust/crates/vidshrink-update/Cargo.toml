@@ -6,4 +6,7 @@ license.workspace = true
 
 [dependencies]
 sha2.workspace = true
+thiserror.workspace = true
 vidshrink-core.workspace = true
+ureq = { version = "3.6.1", default-features = false, features = ["native-tls"] }
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
