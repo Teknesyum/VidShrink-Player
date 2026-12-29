@@ -4878,6 +4878,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "vidshrink-recorder"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "vidshrink-core",
+]
+
+[[package]]
 name = "vidshrink-ui"
 version = "0.1.0"
 dependencies = [
