@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
-use super::fields::{self, Field, Named, named, read_item, root_items};
-use super::{PresetError, PresetFileError, file_text, object};
+use super::fields::{Field, Named, named, read_item};
+use super::{PresetError, items_of_kind, kind_text, object, replaced};
 use crate::engine::conversion::{ConversionPlan, ConversionQualityMode};
 use crate::engine::conversion_support::audio_codec_for_audio_container;
 use crate::engine::intermediate;
@@ -179,29 +179,16 @@ impl ConversionPreset {
 }
 
 pub fn parse_conversion(text: &str) -> Result<Vec<ConversionPreset>, PresetError> {
-    let root = fields::document(text)?;
-    let items = root_items(&root)?;
-    if root.get("kind").and_then(Json::as_str) != Some(CONVERSION_KIND) {
-        return Err(PresetError::new(PresetFileError::NotPresetFile, "kind"));
-    }
-    fields::check_schema(&root)?;
-    items
-        .iter()
-        .enumerate()
-        .map(|(i, item)| {
-            let mut preset = ConversionPreset::default();
-            read_item(item, i, |f| preset.set(f))?;
-            preset.validate(i)?;
-            Ok(preset)
-        })
-        .collect()
+    items_of_kind(text, CONVERSION_KIND, |item, i| {
+        let mut preset = ConversionPreset::default();
+        read_item(item, i, |f| preset.set(f))?;
+        preset.validate(i)?;
+        Ok(preset)
+    })
 }
 
 pub fn serialize_conversion(presets: &[ConversionPreset]) -> String {
-    file_text(
-        CONVERSION_KIND,
-        presets.iter().map(ConversionPreset::json).collect(),
-    )
+    kind_text(CONVERSION_KIND, presets, ConversionPreset::json)
 }
 
 pub fn save_conversion(
@@ -209,8 +196,5 @@ pub fn save_conversion(
     preset: ConversionPreset,
 ) -> Result<Vec<ConversionPreset>, PresetError> {
     preset.validate(0)?;
-    let mut list = existing;
-    list.retain(|p| p.id.to_lowercase() != preset.id.to_lowercase());
-    list.push(preset);
-    Ok(list)
+    Ok(replaced(existing, preset, |p| &p.id))
 }

@@ -2,6 +2,7 @@ pub mod edit;
 pub mod engine;
 pub mod json;
 pub mod media;
+pub mod naming;
 pub mod playback_focus;
 pub mod sayi;
 pub mod timeline;

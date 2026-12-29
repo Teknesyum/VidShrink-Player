@@ -258,3 +258,12 @@ C#'tan bilerek ayrılan yerler, cevap anahtarının dışında:
 - Ön ayar dosyası geçici adla yazılıp yerine konur; yarım dosya kalmaz.
 
 İzlenen klasör (`WatchFolder.cs`) bu aşamada taşınmadı.
+
+### Claude: çıktı adları ve düzenleyici ön ayarları
+
+Çekirdek `naming` ve `engine/presets/editing`. Cevap anahtarı `adlar.jsonl`, 2748 satır, hepsi C# ile aynı.
+
+- `naming` üç desen taşır: `SHRINK` (küçültme), `PART` (düzenleyici parçaları), `RECORDING` (kayıt). Kayıt adını `naming::recording` verir; kaydedici kendi adlandırmasını yazmaz.
+- Dosyanın var olup olmadığı ve tarih dışarıdan verilir, çekirdek diske ve saate bakmaz.
+- `parse_editing`, `serialize_editing`, `save_editing` ve `built_in_editing` ön ayarları verir; dosya adı `EDITING_USER_FILE`.
+- C#'tan bilerek ayrılan yerler: kontrol karakteri her sistemde yasaktır, sıfır parça istenince boş liste döner.

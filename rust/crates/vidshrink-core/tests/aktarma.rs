@@ -1,14 +1,16 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
-use vidshrink_core::edit::EditTimeline;
 use vidshrink_core::edit::export::codec::{self, SmartCutPacket};
 use vidshrink_core::edit::export::{
     self, AudioSelection, EditExportSettings, ExportList, ExportMode, ExportPlan, ExportRequest,
     ExportSource, ExportStep, ExportTarget, MergeDecision, SmartCutPoint, chapters, merge,
     settings, tracks,
 };
-use vidshrink_core::media::MediaInfo;
+use vidshrink_core::edit::{
+    ClipSpeed, EditClip, EditState, EditTimeline, TICKS_PER_SECOND, TextLayer,
+};
+use vidshrink_core::media::{ChapterMark, MediaInfo};
 
 #[path = "ortak/parca.rs"]
 mod parca;
@@ -285,4 +287,150 @@ fn aktarma_yardimcilari_csharp_ile_ayni() {
             ],
         );
     }
+}
+
+fn bolum(start_seconds: f64, end_seconds: f64) -> ChapterMark {
+    ChapterMark {
+        number: 1,
+        start_seconds,
+        end_seconds,
+        title: None,
+    }
+}
+
+fn iki_klip(texts: Vec<TextLayer>) -> EditTimeline {
+    let klip = |a, b| EditClip::new(a * SANIYE, b * SANIYE, ClipSpeed::default(), false).unwrap();
+    let durum = EditState {
+        clips: vec![klip(0, 10), klip(20, 30)],
+        texts,
+        ..EditState::default()
+    };
+    EditTimeline::new(durum, None, Vec::new()).unwrap()
+}
+
+const SANIYE: i64 = TICKS_PER_SECOND;
+
+#[test]
+fn baslangictan_once_biten_bolum_duser() {
+    let b = [bolum(0.0, 5.0), bolum(5.0, 10.0), bolum(8.0, 14.0)];
+    assert_eq!(chapters::relative(&b, 10.0), [bolum(0.0, 4.0)]);
+}
+
+#[test]
+fn bolumler_gecis_payi_kadar_kayar() {
+    let b = BTreeMap::from([(0, vec![bolum(2.0, 8.0), bolum(22.0, 28.0)])]);
+    let c = chapters::shifted(&iki_klip(Vec::new()), &b, "{0}", &[1.0, 3.0]).unwrap();
+    let yer: Vec<_> = c.iter().map(|b| (b.start.0, b.end.0)).collect();
+    assert_eq!(
+        yer,
+        [(3, 9), (16, 22)].map(|(a, b)| (a * 10_000_000, b * 10_000_000))
+    );
+}
+
+#[test]
+fn gecmeli_goruntude_yalniz_mpeg2_akilli_kesilir() {
+    let coz = |kodek: &str, gecmeli| {
+        let info = MediaInfo {
+            video_codec: kodek.to_owned(),
+            pixel_format: Some("yuv420p".to_owned()),
+            bit_depth: 8,
+            is_interlaced: gecmeli,
+            ..MediaInfo::default()
+        };
+        codec::resolve(&info, None).is_some()
+    };
+    assert_eq!(
+        [
+            coz("h264", false),
+            coz("h264", true),
+            coz("mpeg2video", true)
+        ],
+        [true, false, true]
+    );
+}
+
+#[test]
+fn tam_pay_kadar_yakin_paket_temiz_kesim_degil() {
+    let paket = |time, key| SmartCutPacket { time, key };
+    let kesim = |a, b| {
+        let p = [paket(a, false), paket(0.0, true), paket(b, false)];
+        codec::clean_cuts(&p, 0.0).len()
+    };
+    assert_eq!(
+        [kesim(-1.0, 1.0), kesim(-1e-6, 1.0), kesim(-1.0, 1e-6)],
+        [1, 0, 0]
+    );
+}
+
+#[test]
+fn sinirda_biten_yazi_komsu_parcayi_bozmaz() {
+    let yazi = TextLayer::new("x", 2 * SANIYE, 10 * SANIYE).unwrap();
+    let kaynaklar = BTreeMap::from([(
+        0,
+        ExportSource {
+            info: MediaInfo {
+                width: 640,
+                height: 360,
+                fps: 25.0,
+                duration_seconds: 40.0,
+                video_codec: "h264".to_owned(),
+                ..MediaInfo::default()
+            },
+            keyframes: vec![0.0],
+            start_time: 0.0,
+            cuts: Vec::new(),
+        },
+    )]);
+    let ayar = EditExportSettings::default();
+    let lut = |yol: &str, _: i32| Some(yol.to_owned());
+    let istek = ExportRequest {
+        mode: ExportMode::Full,
+        memory_budget_bytes: 0,
+        settings: &ayar,
+        audio: AudioSelection::All,
+        drop_metadata: false,
+        clip_chapters: false,
+        chapter_title: "{0}",
+        has_encoder: None,
+        lut_for_mix: &lut,
+    };
+    let hedef = |output, work| ExportTarget { output, work };
+    let hedefler = [hedef("a-1.mp4", "C:/is/1"), hedef("a-2.mp4", "C:/is/2")];
+    let planlar =
+        export::build_segments(&iki_klip(vec![yazi]), &kaynaklar, &istek, &hedefler).unwrap();
+    assert_eq!(planlar.len(), 2);
+}
+
+#[test]
+fn vp9_profili_bit_derinligiyle_eslesir() {
+    let coz = |bicim: &str, derinlik, profil: &str| {
+        let info = MediaInfo {
+            video_codec: "vp9".to_owned(),
+            pixel_format: Some(bicim.to_owned()),
+            bit_depth: derinlik,
+            video_profile: Some(profil.to_owned()),
+            ..MediaInfo::default()
+        };
+        codec::resolve(&info, None).is_some()
+    };
+    assert!(coz("yuv420p", 8, "Profile 0"));
+    assert!(coz("yuv420p10le", 10, "Profile 2"));
+    assert!(!coz("yuv420p", 8, "Profile 2"));
+    assert!(!coz("yuv420p10le", 10, "Profile 0"));
+}
+
+#[test]
+fn mpeg2_bit_hizi_tam_esikte_kullanilir() {
+    let coz = |total_bitrate_bps| {
+        let info = MediaInfo {
+            video_codec: "mpeg2video".to_owned(),
+            pixel_format: Some("yuv420p".to_owned()),
+            bit_depth: 8,
+            total_bitrate_bps,
+            ..MediaInfo::default()
+        };
+        codec::resolve(&info, None).unwrap().video_args
+    };
+    assert!(coz(200_000).contains(&"200000".to_owned()));
+    assert!(coz(199_999).contains(&"-q:v".to_owned()));
 }

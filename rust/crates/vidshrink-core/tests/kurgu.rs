@@ -1,7 +1,9 @@
 use serde_json::{Value, json};
 use vidshrink_core::edit::{
-    ClipTransition, EditAudioClip, EditClip, EditError, EditMarker, EditMusic, EditTimeline,
-    EditTrack, EditTrackState, VideoLayer, scene_split,
+    ClipEffects, ClipTransition, EditAudioClip, EditAudioKind, EditClip, EditError, EditMarker,
+    EditMusic, EditState, EditTimeline, EditTrack, EditTrackState, TextLayer, VideoLayer,
+    filters::{self, SourceShape},
+    scene_split,
 };
 
 #[path = "ortak/parca.rs"]
@@ -351,4 +353,41 @@ fn isaret_ve_iz_csharp_ile_ayni() {
             json!(EditTrack::from_name(&iz.name().to_lowercase()).is_none()),
         );
     }
+}
+
+#[test]
+fn sifir_uzunluk_ve_eksi_baslangic_reddedilir() {
+    let kur = |ana, ek: &[i64]| EditTimeline::new(EditState::default(), ana, ek.to_vec()).err();
+    assert_eq!(kur(Some(0), &[]), Some(EditError::Duration));
+    assert_eq!(kur(Some(5), &[7, 0]), Some(EditError::Duration));
+    assert_eq!(kur(Some(5), &[7]), None);
+    let ses = EditAudioClip::new("a.wav", 0, (0, 1), 0, 0.0, EditAudioKind::Detached);
+    assert_eq!(ses.err(), Some(EditError::Duration));
+    assert_eq!(TextLayer::new("x", -1, 5).err(), Some(EditError::TextRange));
+}
+
+#[test]
+fn kenara_itilen_ince_goruntu_tuvalde_kalir() {
+    let yan = SourceShape {
+        width: 1920,
+        height: 4,
+        par_num: 1,
+        par_den: 1,
+    };
+    let dik = SourceShape {
+        width: 4,
+        height: 1080,
+        ..yan
+    };
+    let etki = |x, y| ClipEffects {
+        scale: 0.1,
+        offset_x: x,
+        offset_y: y,
+        ..ClipEffects::default()
+    };
+    let tuval = Some((1920, 1080));
+    let alt = filters::geometry(&etki(0.0, 0.5), &yan, tuval, "t");
+    assert!(alt.contains("pad=1920:1080:864:1078"), "{alt}");
+    let sag = filters::geometry(&etki(0.5, 0.0), &dik, tuval, "t");
+    assert!(sag.contains("pad=1920:1080:1918:486"), "{sag}");
 }

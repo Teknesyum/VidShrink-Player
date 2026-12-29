@@ -9,12 +9,17 @@ use crate::json::Json;
 use crate::sayi::genel;
 
 mod conversion;
+mod editing;
 mod fields;
 mod handbrake;
 
 pub use conversion::{
     CONVERSION_KIND, CONVERSION_USER_FILE, CUSTOM, ConversionPreset, NO_AUDIO, SOURCE,
     parse_conversion, save_conversion, serialize_conversion,
+};
+pub use editing::{
+    EDITING_KIND, EDITING_USER_FILE, EditExportPreset, built_in_editing, parse_editing,
+    save_editing, serialize_editing,
 };
 pub use handbrake::{FieldNote, NoteOutcome, NoteReason, Translation, translate};
 
@@ -282,11 +287,14 @@ fn object<const N: usize>(members: [(&str, Option<Json>); N]) -> Json {
     )
 }
 
-fn file_text(kind: &str, presets: Vec<Json>) -> String {
+fn kind_text<T>(kind: &str, presets: &[T], json: impl Fn(&T) -> Json) -> String {
     object([
         ("schema", Some(Json::Num(SCHEMA_VERSION.to_string()))),
         ("kind", Some(Json::Str(kind.to_owned()))),
-        ("presets", Some(Json::Arr(presets))),
+        (
+            "presets",
+            Some(Json::Arr(presets.iter().map(json).collect())),
+        ),
     ])
     .to_indented()
 }
@@ -340,10 +348,32 @@ pub fn parse(text: &str) -> Result<Vec<PresetProfile>, PresetError> {
 }
 
 pub fn serialize(profiles: &[PresetProfile]) -> String {
-    file_text(
-        FILE_KIND,
-        profiles.iter().map(PresetProfile::json).collect(),
-    )
+    kind_text(FILE_KIND, profiles, PresetProfile::json)
+}
+
+fn items_of_kind<T>(
+    text: &str,
+    kind: &str,
+    read: impl Fn(&Json, usize) -> Result<T, PresetError>,
+) -> Result<Vec<T>, PresetError> {
+    let root = fields::document(text)?;
+    let items = root_items(&root)?;
+    if root.get("kind").and_then(Json::as_str) != Some(kind) {
+        return Err(PresetError::new(PresetFileError::NotPresetFile, "kind"));
+    }
+    fields::check_schema(&root)?;
+    items
+        .iter()
+        .enumerate()
+        .map(|(i, item)| read(item, i))
+        .collect()
+}
+
+fn replaced<T>(mut list: Vec<T>, item: T, id: impl Fn(&T) -> &str) -> Vec<T> {
+    let key = id(&item).to_lowercase();
+    list.retain(|p| id(p).to_lowercase() != key);
+    list.push(item);
+    list
 }
 
 #[allow(clippy::expect_used)]
@@ -389,10 +419,7 @@ pub fn save(
         chip: None,
         ..profile
     };
-    let mut list = existing;
-    list.retain(|p| p.id.to_lowercase() != stored.id.to_lowercase());
-    list.push(stored);
-    Ok(list)
+    Ok(replaced(existing, stored, |p| &p.id))
 }
 
 pub fn delivered_container(container: Option<OutputContainer>) -> Option<OutputContainer> {
