@@ -361,4 +361,14 @@ C#'tan bilerek ayrılan yerler: düşen kurulum, çalışan eski kurulumu libmpv
 
 Arayüz (7.6) açılışta bir kez `vidshrink_setup::legacy::on_start(uygulama klasörü)` çağırır; eski `VidShrink` verisi böyle taşınır. Henüz bağlı değildir.
 
+7.7'nin paket tarafı bitti: `tools/rust-paket` 0.0.3 güncelleyicisinin okuduğu adlarla paketi üretir, exe'ler simge ve sürüm bilgisini `vidshrink-resource`tan alır, VC çalışma zamanı exe'lerin içindedir. Güncelleme arşivi 9,5 MB (0.0.3: 83,2 MB), kurucu 2,1 MB (0.0.3: 11,8 MB).
+
+Kurulum kopyasında denendi: 0.0.3'ün başlatıcısı Rust paketini kurdu, Rust başlatıcısı bir sonraki Rust paketini kurdu; exe'ler paketle bayt bayt aynı, ayarlar yerinde.
+
+C#'tan bilerek ayrılan yer: başlatıcı, yeni paketin listesinde (`app/package-files.json`) olmayan eski paket dosyalarını siler. Yalnız eski manifestin ya da önceki listenin tanıdığı dosya silinir; kullanıcının koyduğu dosya kalır. `.old` yedekleri de aynı bakımda silinir. Kopyada klasör 654 dosyadan 14'e indi.
+
+`rust-paket.yml` paketi GitHub'da derler; x64 ve ARM64 Windows'ta temiz kurulumu ve yayındaki C# sürümünden geçişi dener. Çevrimdışı arşiv için yeni kod gerekmez: `release.yml` içindeki `offline` işi yalnız yayın dosyalarını okur, adlar aynı olduğu için Rust paketiyle de aynen kullanılır (Rust paketiyle henüz koşulmadı).
+
+Bu denemenin yakaladığı iki kurucu hatası düzeltildi: GitHub'ın yayın deposu `bytes=-N` aralığına 501 döndüğü için FFmpeg inmiyordu (artık önce boy okunur, sonra kesin aralık istenir); ARM64 Windows'ta öykünmeyle koşan kurucu makineyi x64 sanıyordu (artık `IsWow64Process2`ye sorar). Yayındaki 0.0.3'ten geçiş Windows Server 2022, 2025 ve Windows 11 ARM64'te geçti: 651 dosya ve 177 MB, 9 dosya ve 21,5 MB'a indi (x64, `tools` hariç).
+
 Sıra 7.1, 7.2, 7.3, 7.5, 7.4, 7.7. 7.6, 7.5 bitince başlar. 7.7'den önce sürüm yayımlanmaz.

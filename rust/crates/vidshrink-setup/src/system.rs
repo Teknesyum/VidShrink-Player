@@ -14,8 +14,10 @@ use vidshrink_core::update::architecture::decide;
 use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
 use windows_sys::Win32::Globalization::{GetUserDefaultLocaleName, GetUserDefaultUILanguage};
 use windows_sys::Win32::System::Com::CoTaskMemFree;
-use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
-use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+use windows_sys::Win32::System::SystemInformation::{
+    IMAGE_FILE_MACHINE_AMD64, IMAGE_FILE_MACHINE_ARM64, IMAGE_FILE_MACHINE_I386, OSVERSIONINFOW,
+};
+use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, GetCurrentProcess, IsWow64Process2};
 use windows_sys::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_LocalAppData, FOLDERID_Programs, FOLDERID_RoamingAppData,
     SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify, SHGetKnownFolderPath, ShellExecuteW,
@@ -206,11 +208,25 @@ impl ShellPackage for PowerShellPackage {
     }
 }
 
+fn native_machine() -> Option<&'static str> {
+    let (mut process, mut native) = (0, 0);
+    // SAFETY: Sözde süreç tutamacı kapatılmaz, iki çıktı da yerel değişkenlere yazılır.
+    let read = unsafe { IsWow64Process2(GetCurrentProcess(), &mut process, &mut native) };
+    match native {
+        _ if read == 0 => None,
+        IMAGE_FILE_MACHINE_ARM64 => Some("arm64"),
+        IMAGE_FILE_MACHINE_AMD64 => Some("x64"),
+        IMAGE_FILE_MACHINE_I386 => Some("x86"),
+        _ => None,
+    }
+}
+
 pub fn host(log: Box<Log>, step: Box<Step>, texts: Texts, rehearsal: bool) -> Result<Host> {
     let process = env::current_exe()?;
     let machine = ["PROCESSOR_ARCHITEW6432", "PROCESSOR_ARCHITECTURE"].map(|n| env::var(n).ok());
     let architecture = decide(
         &[
+            native_machine(),
             machine[0].as_deref(),
             machine[1].as_deref(),
             Some(env::consts::ARCH),
@@ -241,4 +257,17 @@ pub fn host(log: Box<Log>, step: Box<Step>, texts: Texts, rehearsal: bool) -> Re
         programs: required(&FOLDERID_Programs)?,
         holder_wait: locked::HOLDER_WAIT,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn makinenin_kendi_mimarisi_okunur() {
+        let expected = if cfg!(target_arch = "aarch64") {
+            &["arm64"][..]
+        } else {
+            &["x64", "arm64"][..]
+        };
+        assert!(expected.contains(&super::native_machine().unwrap()));
+    }
 }
