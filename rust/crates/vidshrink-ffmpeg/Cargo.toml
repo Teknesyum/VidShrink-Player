@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 serde_json = { workspace = true, features = ["preserve_order"] }
+sha2.workspace = true
 thiserror.workspace = true
 vidshrink-core.workspace = true
 

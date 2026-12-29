@@ -10,6 +10,22 @@ pub enum AudioSelection {
 
 impl AudioSelection {
     pub const FIRST: Self = Self::Track(0);
+
+    pub fn from_number(number: i32) -> Self {
+        match number {
+            -2 => Self::All,
+            -1 => Self::None,
+            n => usize::try_from(n).map_or(Self::FIRST, Self::Track),
+        }
+    }
+
+    pub fn number(self) -> i64 {
+        match self {
+            Self::All => -2,
+            Self::None => -1,
+            Self::Track(n) => n as i64,
+        }
+    }
 }
 
 pub fn streams(info: &MediaInfo) -> Vec<&SourceStream> {

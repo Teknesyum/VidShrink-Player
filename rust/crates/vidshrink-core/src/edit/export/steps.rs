@@ -263,3 +263,22 @@ pub(super) fn encode(
     args.extend(strings(["-f", "mpegts", target]));
     ExportStep::new(args, length)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::join;
+
+    #[test]
+    fn klasor_ve_ad_tek_ayracla_birlesir() {
+        for (klasor, beklenen) in [
+            ("", "a"),
+            ("/", "/a"),
+            ("/k", "/k/a"),
+            ("/k/", "/k/a"),
+            (r"C:\k", r"C:\k\a"),
+            (r"C:\k\", r"C:\k\a"),
+        ] {
+            assert_eq!(join(klasor, "a"), beklenen, "{klasor}");
+        }
+    }
+}

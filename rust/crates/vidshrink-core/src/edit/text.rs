@@ -43,6 +43,23 @@ pub struct TextLayer {
 }
 
 impl TextMotion {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Bottom => "bottom",
+            Self::Top => "top",
+            Self::Typewriter => "typewriter",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|m| m.key().eq_ignore_ascii_case(key))
+    }
+
     pub const ALL: [Self; 6] = [
         Self::None,
         Self::Left,

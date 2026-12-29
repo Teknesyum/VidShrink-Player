@@ -15,6 +15,7 @@ pub mod marker;
 pub mod motion;
 pub mod music;
 pub mod preview;
+pub mod project;
 pub mod ramp;
 pub mod scene_split;
 pub mod text;
@@ -110,6 +111,8 @@ pub enum EditError {
     NoAudio,
     #[error("the export step has no filter graph")]
     MissingGraph,
+    #[error("every extra source needs its own stamp")]
+    SourceStamps,
     #[error("every clip needs its own output and work folder")]
     TargetCount,
 }

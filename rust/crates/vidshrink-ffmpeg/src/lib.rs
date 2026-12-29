@@ -2,6 +2,7 @@ pub mod attempts;
 pub mod capabilities;
 pub mod command;
 pub mod convert;
+pub mod edit_projects;
 pub mod ffprobe;
 pub mod journal;
 pub mod measure;

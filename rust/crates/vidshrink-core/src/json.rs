@@ -122,6 +122,36 @@ impl Json {
     }
 }
 
+macro_rules! from_integer {
+    ($($kind:ty),+) => {
+        $(impl From<$kind> for Json {
+            fn from(value: $kind) -> Self {
+                Json::Num(value.to_string())
+            }
+        })+
+    };
+}
+
+from_integer!(i32, i64, u32, usize);
+
+impl From<f64> for Json {
+    fn from(value: f64) -> Self {
+        Json::Num(crate::sayi::genel(value))
+    }
+}
+
+impl From<bool> for Json {
+    fn from(value: bool) -> Self {
+        Json::Bool(value)
+    }
+}
+
+impl From<&str> for Json {
+    fn from(value: &str) -> Self {
+        Json::Str(value.to_owned())
+    }
+}
+
 fn next_line(out: &mut String, comma: bool, depth: usize) {
     if comma {
         out.push(',');

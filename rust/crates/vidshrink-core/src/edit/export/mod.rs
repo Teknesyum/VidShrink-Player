@@ -48,6 +48,22 @@ pub enum ExportMode {
     Full,
 }
 
+impl ExportMode {
+    pub const ALL: [Self; 3] = [Self::Fast, Self::Smart, Self::Full];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Fast => "Fast",
+            Self::Smart => "Smart",
+            Self::Full => "Full",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.name() == name)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportList {
     pub path: String,

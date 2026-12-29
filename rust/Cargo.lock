@@ -4863,6 +4863,7 @@ name = "vidshrink-ffmpeg"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+ "sha2",
  "thiserror",
  "vidshrink-core",
  "windows-sys 0.61.2",

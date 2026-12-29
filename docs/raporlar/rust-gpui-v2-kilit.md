@@ -267,3 +267,22 @@ C#'tan bilerek ayrılan yerler, cevap anahtarının dışında:
 - Dosyanın var olup olmadığı ve tarih dışarıdan verilir, çekirdek diske ve saate bakmaz.
 - `parse_editing`, `serialize_editing`, `save_editing` ve `built_in_editing` ön ayarları verir; dosya adı `EDITING_USER_FILE`.
 - C#'tan bilerek ayrılan yerler: kontrol karakteri her sistemde yasaktır, sıfır parça istenince boş liste döner.
+
+### Claude: düzenleyici çekirdeği
+
+Zaman çizelgesi, efektler, önizleme, dışa aktarma ve proje dosyası `vidshrink-core::edit` altında. Diske yazma ve otomatik kayıt `vidshrink-ffmpeg::edit_projects` içinde. Proje dosyası C# sürümüyle aynı biçimde: 160 proje aynı metinle yazılıyor, 5376 bozulmuş dosya aynı biçimde okunuyor ya da reddediliyor.
+
+**Arayüz için.** `EditProject::from_timeline` projeyi kurar, `EditProjectStore::save` ve `load` kaynağa göre kaydeder ve açar, `to_job` dışa aktarmaya hazır işi verir. Kaynak dosya değiştiyse `ProjectJobError::Stale` hangi dosya olduğunu söyler. Otomatik kayıt son değişiklikten `AUTOSAVE_DELAY` (1 sn) sonra yapılır.
+
+**Eski `src/timeline.rs`** yalnız uygulama onu kullandığı için duruyor. Düzenleyici sekmesi `edit::EditTimeline`'a geçince silinir.
+
+**C#'tan bilerek ayrılanlar:**
+
+- Hız `ClipSpeed` ile yüzde bir adımlıdır; dosyaya `1.50` değil `1.5` yazılır, değer aynıdır.
+- `kind` ve `exportMode` alanında sayı ya da virgüllü ad bilinmeyen sayılır. C# bunları kabul ediyordu, kendisi hiç yazmıyordu.
+- Yapıştırma ve yerleştirme başarısızlıkta -1 yerine `None` döner; ses izi ve zorunlu tam kip nedenleri ayrı türdür.
+- Dosyanın satır sonu her sistemde `\n`. C# Windows'ta `\r\n` yazar, ikisi de okunur.
+- Otomatik kaydın dosya adı büyük harfe çevrilmiş yoldan çıkar. Eski Yunancanın alt-iotalı harflerinde (`ᾳ`) ad C#'takinden farklıdır; böyle bir kaynağın eski otomatik kaydı bulunmaz.
+- Kaydederken eski kare görüntüleri henüz silinmez, `StillClip` taşınınca eklenecek.
+
+**Kalan:** dosya biçimleri (OTIO, FCPXML, kesim listesi, altyazı), sessizlik ve sahne kesimi, küçük görüntüler, vekil dosya, dışa aktarma koşucusu ve komut satırı.

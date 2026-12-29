@@ -272,3 +272,18 @@ fn whole_frames(info: &MediaInfo, span: f64, round: impl Fn(f64) -> f64) -> f64 
         span
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{SmartCutPoint, body};
+
+    #[test]
+    fn govde_hem_sure_hem_paket_ilerleyince_vardir() {
+        let nokta = |time, packet| SmartCutPoint { time, packet };
+        let dene = |b| body(&[nokta(1.0, 5), b], &[], (0.0, 9.0), 0.0);
+        assert!(dene(nokta(2.0, 6)).is_some());
+        for b in [nokta(1.0, 6), nokta(2.0, 5), nokta(2.0, 4)] {
+            assert_eq!(dene(b), None);
+        }
+    }
+}
