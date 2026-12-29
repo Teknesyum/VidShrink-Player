@@ -3,6 +3,7 @@
 pub mod error;
 pub mod fetch;
 pub mod host;
+pub mod legacy;
 pub mod locked;
 pub mod options;
 pub mod process;

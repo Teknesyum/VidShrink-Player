@@ -69,6 +69,10 @@ pub fn roaming_app_data() -> Result<PathBuf> {
     required(&FOLDERID_RoamingAppData)
 }
 
+pub fn shortcut_folders() -> (Option<PathBuf>, Option<PathBuf>) {
+    (known(&FOLDERID_Desktop), known(&FOLDERID_Programs))
+}
+
 pub fn ui_language() -> String {
     let mut buffer = [0u16; LOCALE_CHARS];
     // SAFETY: tampon bildirilen boydadır.

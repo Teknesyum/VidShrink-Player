@@ -58,36 +58,47 @@ impl Holder for Process {
     }
 }
 
-pub fn holders(root: &str) -> Vec<Box<dyn Holder>> {
-    let inside = format!("{}\\", root.trim_end_matches('\\'));
+fn each(mut visit: impl FnMut(&str, u32)) {
     // SAFETY: çağrı işaretçi almaz.
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snapshot == INVALID_HANDLE_VALUE {
-        return Vec::new();
+        return;
     }
     let snapshot = Handle(snapshot);
     // SAFETY: yapı sıfırdan geçerlidir.
     let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
     entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
-    let mut found: Vec<Box<dyn Holder>> = Vec::new();
     // SAFETY: yapının boyu verildi, görüntü tutamacı canlıdır.
     let mut more = unsafe { Process32FirstW(snapshot.0, &mut entry) } != 0;
     while more {
         let name = entry.szExeFile.split(|&c| c == 0).next().unwrap_or(&[]);
-        let name = String::from_utf16_lossy(name);
-        if NAMES.iter().any(|n| same_text(n, &name))
-            && let Some(handle) = open(entry.th32ProcessID)
+        visit(&String::from_utf16_lossy(name), entry.th32ProcessID);
+        // SAFETY: yukarıdakiyle aynı.
+        more = unsafe { Process32NextW(snapshot.0, &mut entry) } != 0;
+    }
+}
+
+pub fn running(names: &[&str]) -> bool {
+    let mut found = false;
+    each(|name, _| found |= names.iter().any(|n| same_text(n, name)));
+    found
+}
+
+pub fn holders(root: &str) -> Vec<Box<dyn Holder>> {
+    let inside = format!("{}\\", root.trim_end_matches('\\'));
+    let mut found: Vec<Box<dyn Holder>> = Vec::new();
+    each(|name, id| {
+        if NAMES.iter().any(|n| same_text(n, name))
+            && let Some(handle) = open(id)
             && image(&handle).is_some_and(|image| starts_with(&image, &inside))
         {
             found.push(Box::new(Process {
                 handle,
                 name: name[..name.len() - ".exe".len()].to_owned(),
-                id: entry.th32ProcessID,
+                id,
             }));
         }
-        // SAFETY: yukarıdakiyle aynı.
-        more = unsafe { Process32NextW(snapshot.0, &mut entry) } != 0;
-    }
+    });
     found
 }
 
