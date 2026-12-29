@@ -1,6 +1,7 @@
 pub mod arguments;
 pub mod audio;
 pub mod auto_plan;
+pub mod devices;
 pub mod geometry;
 pub mod hdr;
 
