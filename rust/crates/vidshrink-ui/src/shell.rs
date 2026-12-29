@@ -1,7 +1,7 @@
 use crate::yay::{Yay, YayAyarlari};
 use crate::{palette, system_reduced_motion, tema};
 use gpui::{
-    AnyElement, FontWeight, MouseMoveEvent, SharedString, Window, WindowControlArea, div,
+    AnyElement, FontWeight, MouseMoveEvent, Role, SharedString, Window, WindowControlArea, div,
     prelude::*, px,
 };
 
@@ -164,6 +164,9 @@ pub fn render_title_bar<V: 'static>(
         let handler = on_select_tab.clone();
         let mut btn = div()
             .id(SharedString::from(format!("tab-{}", tab.label())))
+            .role(Role::Tab)
+            .aria_label(tab.label())
+            .aria_selected(is_active)
             .px(px(tema::SPACE_2 + tema::SPACE_1 * 0.5))
             .py(px(tema::SPACE_1))
             .rounded(px(tema::RADIUS))
@@ -263,6 +266,8 @@ pub fn render_title_bar<V: 'static>(
     let control_w = tema::TARGET_MIN + tema::SPACE_4;
     let mut min_btn = div()
         .id("win-min")
+        .role(Role::Button)
+        .aria_label("Küçült")
         .w(px(control_w))
         .h_full()
         .flex()
@@ -276,6 +281,12 @@ pub fn render_title_bar<V: 'static>(
         );
     let mut max_btn = div()
         .id("win-max")
+        .role(Role::Button)
+        .aria_label(if props.is_maximized {
+            "Pencere Boyutuna Döndür"
+        } else {
+            "Ekranı Kapla"
+        })
         .w(px(control_w))
         .h_full()
         .flex()
@@ -318,6 +329,8 @@ pub fn render_title_bar<V: 'static>(
         });
     let mut close_btn = div()
         .id("win-close")
+        .role(Role::Button)
+        .aria_label("Kapat")
         .w(px(control_w + tema::SPACE_1 * 0.5))
         .h_full()
         .flex()

@@ -4,14 +4,17 @@ use crate::gestures::{
 };
 use crate::playlist::{collect_media_paths, find_folder_neighbor};
 use crate::shrink::{
-    ProbeCache, ShrinkBatchHandle, ShrinkCodec, ShrinkOutcome, ShrinkPreview,
-    ShrinkProgressSnapshot, ShrinkQueueItem, ShrinkStatus, ShrinkUiOptions, parse_size_mb,
+    MeasuredPlanEntry, PendingOvershoot, PreviewMeasureHandle, ProbeCache, ShrinkBatchHandle,
+    ShrinkCodec, ShrinkCropMode, ShrinkOutcome, ShrinkPreview, ShrinkProgressSnapshot,
+    ShrinkQueueItem, ShrinkStatus, ShrinkUiOptions, parse_size_mb, trim_output_manual,
 };
 use crate::storage::{AppSettings, PlaybackHistory, PlayerQueueStore, app_data_dir, now_unix_ms};
 use gpui::{
-    AnyElement, ClickEvent, ExternalPaths, FocusHandle, FontWeight, ImageSource, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PathPromptOptions,
-    Render, RenderImage, ScrollDelta, ScrollEvent, SharedString, Window, div, img, prelude::*, px,
+    AnyElement, Bounds, ClickEvent, ClipboardItem, ElementInputHandler, EntityInputHandler,
+    ExternalPaths, FocusHandle, FontWeight, ImageSource, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ObjectFit, PathPromptOptions, Pixels, Render, RenderImage, Role,
+    ScrollDelta, ScrollEvent, SharedString, UTF16Selection, Window, WindowAppearance, canvas, div,
+    img, prelude::*, px,
 };
 use image::{Frame, RgbaImage};
 use smallvec::smallvec;
@@ -20,10 +23,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use vidshrink_core::engine::filters::{DeinterlaceMode, DenoiseFilter, SharpenMode, TransposeMode};
 use vidshrink_core::engine::options::FillPolicy;
-use vidshrink_core::engine::plan::{AudioChannelOverride, EncoderPathOverride, HdrPolicy, Intent};
+use vidshrink_core::engine::plan::{
+    AudioChannelOverride, EncodePriority, EncoderPathOverride, HdrPolicy, Intent,
+};
+use vidshrink_core::engine::retry::TrimSide;
 use vidshrink_core::engine::strategy::SpeedMode;
 use vidshrink_core::engine::streams::OutputContainer;
 use vidshrink_core::{EditTime, EditTimeline, PlaybackFocus, SurfaceId};
+use vidshrink_ffmpeg::attempts::OvershootChoice;
 use vidshrink_ffmpeg::tools::Tools;
 use vidshrink_mpv::{
     AspectRatioOverride, AudioOutputConfig, HardwareDecoding, MpvEngine, MpvOptions, PictureAdjust,
@@ -31,9 +38,9 @@ use vidshrink_mpv::{
 };
 use vidshrink_ui::{
     drawer::InspectorDrawer,
-    palette,
+    palette, palettes, pick_palette_name,
     shell::{AppTab, ChromeAutoHide, ChromeAutoHideInput, TitleBarProps, render_title_bar},
-    system_reduced_motion, tema,
+    system_high_contrast, system_reduced_motion, tema, use_palette,
 };
 
 const TOP_REVEAL_ZONE_PX: f32 = 48.0;
@@ -49,6 +56,7 @@ struct PlayerSurfaceState {
     retired_image: Option<Arc<RenderImage>>,
     last_serial: u64,
     frames_uploaded: u64,
+    redraws_uploaded: u64,
 }
 
 impl PlayerSurfaceState {
@@ -58,6 +66,7 @@ impl PlayerSurfaceState {
         width: u32,
         height: u32,
         bgra: Vec<u8>,
+        is_new_frame: bool,
     ) -> (Option<f64>, Option<f64>) {
         let t_wrap = Instant::now();
         let Some(buffer) = RgbaImage::from_raw(width, height, bgra) else {
@@ -76,7 +85,11 @@ impl PlayerSurfaceState {
 
         self.retired_image = self.current_image.take();
         self.current_image = Some(next);
-        self.frames_uploaded = self.frames_uploaded.saturating_add(1);
+        if is_new_frame {
+            self.frames_uploaded = self.frames_uploaded.saturating_add(1);
+        } else {
+            self.redraws_uploaded = self.redraws_uploaded.saturating_add(1);
+        }
         (Some(wrap_ms), drop_ms)
     }
 
@@ -86,6 +99,22 @@ impl PlayerSurfaceState {
         }
         if let Some(curr) = self.current_image.take() {
             let _ = window.drop_image(curr);
+        }
+        self.last_serial = 0;
+    }
+
+    #[cfg(test)]
+    fn reset_for_device_recovery(&mut self, window: Option<&mut Window>) {
+        if let Some(w) = window {
+            if let Some(old) = self.retired_image.take() {
+                let _ = w.drop_image(old);
+            }
+            if let Some(curr) = self.current_image.take() {
+                let _ = w.drop_image(curr);
+            }
+        } else {
+            self.retired_image = None;
+            self.current_image = None;
         }
         self.last_serial = 0;
     }
@@ -200,8 +229,12 @@ pub struct VidShrinkApp {
     shrink_last_progress: Option<ShrinkProgressSnapshot>,
     shrink_last_outcome: Option<ShrinkOutcome>,
     shrink_probe_cache: Option<Arc<ProbeCache>>,
+    shrink_measure_handle: Option<PreviewMeasureHandle>,
+    shrink_measure_stage: Option<String>,
+    shrink_measured: Option<Arc<MeasuredPlanEntry>>,
     shrink_preview: Option<ShrinkPreview>,
     shrink_preview_error: Option<String>,
+    shrink_last_overshoot: Option<PendingOvershoot>,
     shrink_size_editing: bool,
     shrink_size_text: String,
     show_media_info: bool,
@@ -247,6 +280,8 @@ pub struct VidShrinkApp {
     last_history_save: Instant,
     history_filter: String,
     history_filter_editing: bool,
+    marked_ime_text: Option<String>,
+    kbd_focus_index: Option<usize>,
     app_started_at: Instant,
 }
 
@@ -354,8 +389,12 @@ impl VidShrinkApp {
             shrink_last_progress: None,
             shrink_last_outcome: None,
             shrink_probe_cache: None,
+            shrink_measure_handle: None,
+            shrink_measure_stage: None,
+            shrink_measured: None,
             shrink_preview: None,
             shrink_preview_error: None,
+            shrink_last_overshoot: None,
             shrink_size_editing: false,
             shrink_size_text: format!("{:.0}", settings.shrink_target_mb),
             show_media_info: false,
@@ -401,11 +440,32 @@ impl VidShrinkApp {
             last_history_save: now,
             history_filter: String::new(),
             history_filter_editing: false,
+            marked_ime_text: None,
+            kbd_focus_index: None,
             app_started_at: now,
         };
 
+        app.apply_active_theme(window);
         app.init_engine_async(cx);
         app
+    }
+
+    fn apply_active_theme(&self, window: &Window) {
+        if self.bench.is_some() {
+            return;
+        }
+        let sys_light = match window.appearance() {
+            WindowAppearance::Light | WindowAppearance::VibrantLight => Some(true),
+            WindowAppearance::Dark | WindowAppearance::VibrantDark => Some(false),
+        };
+        let picked = pick_palette_name(
+            &self.settings.theme_name,
+            self.settings.theme_chosen_by_user,
+            self.settings.theme_follow_system,
+            sys_light,
+            system_high_contrast(),
+        );
+        use_palette(picked);
     }
 
     fn init_engine_async(&mut self, cx: &mut Context<Self>) {
@@ -658,7 +718,11 @@ impl VidShrinkApp {
                         }
                         if let (Some(bench), Some(engine)) = (&mut app.bench, &app.mpv_engine) {
                             let stats = engine.stats();
-                            bench.mark_started(&stats, app.surface.frames_uploaded);
+                            bench.mark_started(
+                                &stats,
+                                app.surface.frames_uploaded,
+                                app.surface.redraws_uploaded,
+                            );
                         }
                     }
                     Err(err) => {
@@ -667,7 +731,11 @@ impl VidShrinkApp {
                             && let Some(ref engine) = app.mpv_engine
                         {
                             let stats = engine.stats();
-                            bench.write_report(&stats, app.surface.frames_uploaded);
+                            bench.write_report(
+                                &stats,
+                                app.surface.frames_uploaded,
+                                app.surface.redraws_uploaded,
+                            );
                             cx.quit();
                         }
                     }
@@ -780,6 +848,7 @@ impl VidShrinkApp {
             self.persist_history();
         }
         self.active_tab = tab;
+        self.kbd_focus_index = None;
         self.update_chrome_target();
         cx.notify();
     }
@@ -1375,8 +1444,66 @@ impl VidShrinkApp {
         });
     }
 
+    fn is_editing_text(&self) -> bool {
+        (self.active_tab == AppTab::Shrink && self.shrink_size_editing)
+            || self.player_prompt.is_some()
+            || self.history_filter_editing
+    }
+
+    fn active_text_mut(&mut self) -> Option<(&mut String, usize)> {
+        if self.active_tab == AppTab::Shrink && self.shrink_size_editing {
+            return Some((&mut self.shrink_size_text, 12));
+        }
+        if let Some(PlayerPrompt::GoToTime(s) | PlayerPrompt::OpenUrl(s)) = &mut self.player_prompt
+        {
+            return Some((s, 512));
+        }
+        if self.history_filter_editing {
+            return Some((&mut self.history_filter, 128));
+        }
+        None
+    }
+
+    fn active_text_ref(&self) -> Option<&str> {
+        if self.active_tab == AppTab::Shrink && self.shrink_size_editing {
+            return Some(&self.shrink_size_text);
+        }
+        if let Some(PlayerPrompt::GoToTime(s) | PlayerPrompt::OpenUrl(s)) = &self.player_prompt {
+            return Some(s);
+        }
+        if self.history_filter_editing {
+            return Some(&self.history_filter);
+        }
+        None
+    }
+
+    fn insert_text_into_active(&mut self, text: &str) -> bool {
+        let is_size = self.active_tab == AppTab::Shrink && self.shrink_size_editing;
+        let Some((target, max_chars)) = self.active_text_mut() else {
+            return false;
+        };
+        let mut changed = false;
+        for ch in text.chars() {
+            if ch.is_control() {
+                continue;
+            }
+            if is_size && !(ch.is_ascii_alphanumeric() || ch == '.' || ch == ',') {
+                continue;
+            }
+            if target.chars().count() >= max_chars {
+                break;
+            }
+            target.push(ch);
+            changed = true;
+        }
+        changed
+    }
+
     fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = ev.keystroke.key.as_str();
+        let ctrl = ev.keystroke.modifiers.control;
+        let alt = ev.keystroke.modifiers.alt;
+
         if self.active_tab == AppTab::Shrink && self.shrink_size_editing {
             match key {
                 "enter" => {
@@ -1388,37 +1515,30 @@ impl VidShrinkApp {
                         self.status_line = "Geçersiz boyut (örn: 25, 25MB, 1.5GB).".to_string();
                     }
                     self.shrink_size_editing = false;
+                    self.marked_ime_text = None;
                 }
                 "escape" => {
                     self.shrink_size_editing = false;
+                    self.marked_ime_text = None;
                 }
                 "backspace" => {
                     self.shrink_size_text.pop();
                 }
-                _ => {
-                    if let Some(ch) = ev.keystroke.key_char.as_deref()
-                        && ch.len() == 1
-                        && ch
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b',')
-                        && self.shrink_size_text.len() < 12
-                    {
-                        self.shrink_size_text.push_str(ch);
-                    }
-                }
+                _ => {}
             }
             cx.notify();
             return;
         }
 
-        let ctrl = ev.keystroke.modifiers.control;
-        let alt = ev.keystroke.modifiers.alt;
-
         if self.player_prompt.is_some() {
             match key {
-                "enter" => self.submit_player_prompt(cx),
+                "enter" => {
+                    self.marked_ime_text = None;
+                    self.submit_player_prompt(cx);
+                }
                 "escape" => {
                     self.player_prompt = None;
+                    self.marked_ime_text = None;
                     cx.notify();
                 }
                 "backspace" => {
@@ -1432,24 +1552,12 @@ impl VidShrinkApp {
                 "v" if ctrl => {
                     if let Some(clip) = cx.read_from_clipboard()
                         && let Some(text) = clip.text()
-                        && let Some(PlayerPrompt::GoToTime(s) | PlayerPrompt::OpenUrl(s)) =
-                            &mut self.player_prompt
                     {
-                        s.push_str(text.trim());
+                        self.insert_text_into_active(text.trim());
                     }
                     cx.notify();
                 }
-                _ => {
-                    if let Some(ch) = ev.keystroke.key_char.as_deref()
-                        && !ch.chars().any(char::is_control)
-                        && let Some(PlayerPrompt::GoToTime(s) | PlayerPrompt::OpenUrl(s)) =
-                            &mut self.player_prompt
-                        && s.len() < 512
-                    {
-                        s.push_str(ch);
-                        cx.notify();
-                    }
-                }
+                _ => {}
             }
             return;
         }
@@ -1458,18 +1566,19 @@ impl VidShrinkApp {
             match key {
                 "enter" | "escape" => {
                     self.history_filter_editing = false;
+                    self.marked_ime_text = None;
                 }
                 "backspace" => {
                     self.history_filter.pop();
                 }
-                _ => {
-                    if let Some(ch) = ev.keystroke.key_char.as_deref()
-                        && !ch.chars().any(char::is_control)
-                        && self.history_filter.len() < 128
+                "v" if ctrl => {
+                    if let Some(clip) = cx.read_from_clipboard()
+                        && let Some(text) = clip.text()
                     {
-                        self.history_filter.push_str(ch);
+                        self.insert_text_into_active(text.trim());
                     }
                 }
+                _ => {}
             }
             cx.notify();
             return;
@@ -1488,7 +1597,30 @@ impl VidShrinkApp {
         }
 
         if ctrl {
+            let shift = ev.keystroke.modifiers.shift;
             match key {
+                "1" | "2" | "3" | "4" | "5" | "6" => {
+                    if let Ok(idx) = key.parse::<usize>()
+                        && let Some(&target_tab) = AppTab::ALL.get(idx - 1)
+                    {
+                        self.switch_tab(target_tab, window, cx);
+                        return;
+                    }
+                }
+                "tab" => {
+                    let cur = AppTab::ALL
+                        .iter()
+                        .position(|t| *t == self.active_tab)
+                        .unwrap_or(0);
+                    let len = AppTab::ALL.len();
+                    let next = if shift {
+                        (cur + len - 1) % len
+                    } else {
+                        (cur + 1) % len
+                    };
+                    self.switch_tab(AppTab::ALL[next], window, cx);
+                    return;
+                }
                 "g" => {
                     self.player_prompt = Some(PlayerPrompt::GoToTime(String::new()));
                     cx.notify();
@@ -1518,6 +1650,120 @@ impl VidShrinkApp {
         if self.active_tab == AppTab::Shrink && key == "tab" && self.compare.is_some() {
             self.toggle_compare_source(cx);
             return;
+        }
+
+        if matches!(self.active_tab, AppTab::Shrink | AppTab::Settings) && !ctrl && !alt {
+            let labels: &[&str] = if self.active_tab == AppTab::Shrink {
+                &[
+                    "Dosya Ekle",
+                    "Hedef Boyut Yaz",
+                    "Kodek Değiştir",
+                    "Amaç Değiştir",
+                    "Hız Değiştir",
+                    "Ölçüm Aç/Kapat",
+                    "Küçültmeyi Başlat",
+                    "İptal Et",
+                ]
+            } else {
+                &[
+                    "Donanım Çözme",
+                    "HDR Ton Eşleme",
+                    "İndirgenmiş Hareket",
+                    "Ortam Tuşları",
+                    "Otomatik Devam",
+                    "Sistem Temasını İzle",
+                    "Sonraki Tema",
+                    "Varsayılana Sıfırla",
+                ]
+            };
+            if key == "tab" {
+                let len = labels.len();
+                let next = match (self.kbd_focus_index, ev.keystroke.modifiers.shift) {
+                    (None, false) => 0,
+                    (None, true) => len - 1,
+                    (Some(i), false) => (i + 1) % len,
+                    (Some(i), true) => (i + len - 1) % len,
+                };
+                self.kbd_focus_index = Some(next);
+                self.status_line = format!("Klavye odağı: {}", labels[next]);
+                cx.notify();
+                return;
+            }
+            if matches!(key, "enter" | "space")
+                && let Some(idx) = self.kbd_focus_index
+            {
+                if self.active_tab == AppTab::Shrink {
+                    match idx {
+                        0 => self.open_shrink_dialog(cx),
+                        1 => {
+                            self.shrink_size_editing = true;
+                            self.shrink_size_text = format!("{:.0}", self.shrink_options.target_mb);
+                        }
+                        2 => {
+                            let cur = ShrinkCodec::ALL
+                                .iter()
+                                .position(|c| *c == self.shrink_options.codec)
+                                .unwrap_or(0);
+                            let next = ShrinkCodec::ALL[(cur + 1) % ShrinkCodec::ALL.len()];
+                            self.shrink_options.codec = next;
+                            self.settings.shrink_codec = format!("{next:?}");
+                            self.persist_settings();
+                            self.refresh_shrink_preview();
+                        }
+                        3 => {
+                            self.shrink_options.intent = match self.shrink_options.intent {
+                                Intent::Sharing => Intent::Archive,
+                                Intent::Archive => Intent::SocialMedia,
+                                Intent::SocialMedia => Intent::Sharing,
+                            };
+                            self.refresh_shrink_preview();
+                        }
+                        4 => {
+                            self.shrink_options.speed_mode = match self.shrink_options.speed_mode {
+                                SpeedMode::Quality => SpeedMode::Fast,
+                                SpeedMode::Fast => SpeedMode::Quality,
+                            };
+                            self.refresh_shrink_preview();
+                        }
+                        5 => {
+                            self.shrink_options.measure = !self.shrink_options.measure;
+                            self.refresh_shrink_preview();
+                        }
+                        6 => self.start_shrink(cx),
+                        7 => self.cancel_shrink(cx),
+                        _ => {}
+                    }
+                } else {
+                    match idx {
+                        0 => self.toggle_hwdec(cx),
+                        1 => self.toggle_tone_mapping(cx),
+                        2 => self.toggle_reduced_motion(cx),
+                        3 => self.toggle_media_controls(cx),
+                        4 => self.toggle_auto_resume(cx),
+                        5 => {
+                            self.settings.theme_follow_system = !self.settings.theme_follow_system;
+                            self.apply_active_theme(window);
+                            self.persist_settings();
+                        }
+                        6 => {
+                            let list = palettes();
+                            let cur = palette().name;
+                            let pos = list.iter().position(|p| p.name == cur).unwrap_or(0);
+                            let next = &list[(pos + 1) % list.len()];
+                            self.settings.theme_name = next.name.to_string();
+                            self.settings.theme_chosen_by_user = true;
+                            self.settings.theme_follow_system = false;
+                            use_palette(next.name);
+                            self.persist_settings();
+                            self.show_osd(format!("Tema: {}", next.title));
+                        }
+                        7 => self.reset_settings(cx),
+                        _ => {}
+                    }
+                }
+                cx.notify();
+                return;
+            }
         }
 
         if self.active_tab == AppTab::Player {
@@ -1761,8 +2007,9 @@ impl VidShrinkApp {
                 .map(MpvEngine::stats)
                 .unwrap_or_default();
             let uploaded = self.surface.frames_uploaded;
+            let redraws = self.surface.redraws_uploaded;
             if let Some(ref mut bench) = self.bench {
-                bench.write_report(&stats, uploaded);
+                bench.write_report(&stats, uploaded, redraws);
             }
             self.surface.clear(window);
             if let Some(engine) = &self.mpv_engine {
@@ -1773,6 +2020,9 @@ impl VidShrinkApp {
     }
 
     fn render_player_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.bench.is_none() && self.settings.theme_follow_system {
+            self.apply_active_theme(window);
+        }
         let pal = palette();
         let playing = self.player_playing;
         let vol = self.volume;
@@ -1855,6 +2105,9 @@ impl VidShrinkApp {
         let controls_overlay = if show_bottom {
             let seek_track = div()
                 .id("player-seek-track")
+                .role(Role::Slider)
+                .aria_label("Oynatma konumu")
+                .aria_numeric_value(pos)
                 .relative()
                 .w_full()
                 .h(px(tema::SPACE_3))
@@ -3099,6 +3352,8 @@ impl VidShrinkApp {
                         .child(
                             div()
                                 .id("hist-filter-input")
+                                .role(Role::TextInput)
+                                .aria_label("Geçmişte ara")
                                 .cursor_pointer()
                                 .px(px(tema::SPACE_2))
                                 .py(px(tema::SPACE_1 * 0.5))
@@ -3667,8 +3922,127 @@ impl VidShrinkApp {
                 cx.listener(|this, _, _, cx| this.set_ui_scale(1.50, cx)),
             ));
 
+        let cur_pal = palette();
+        let all_palettes = palettes();
+        let mut dark_chips = div().flex().flex_row().flex_wrap().gap(px(tema::SPACE_1));
+        let mut light_chips = div().flex().flex_row().flex_wrap().gap(px(tema::SPACE_1));
+        for p in all_palettes {
+            let selected = cur_pal.name == p.name;
+            let name = p.name;
+            let title = if selected {
+                format!("{} ✓", p.title)
+            } else {
+                p.title.to_string()
+            };
+            let chip = div()
+                .id(SharedString::from(format!("theme-{name}")))
+                .role(Role::Button)
+                .aria_label(SharedString::from(format!("Tema: {}", p.title)))
+                .aria_selected(selected)
+                .cursor_pointer()
+                .px(px(tema::SPACE_2 + 2.0))
+                .py(px(tema::SPACE_1))
+                .rounded(px(tema::RADIUS))
+                .bg(p.surface.to_hsla())
+                .border_1()
+                .border_color(if selected {
+                    cur_pal.renk_1.to_hsla()
+                } else {
+                    p.border_decorative.to_hsla()
+                })
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(tema::SPACE_1))
+                .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                .text_color(p.text_body.to_hsla())
+                .on_click(cx.listener(move |this, _, _window, cx| {
+                    this.settings.theme_name = name.to_string();
+                    this.settings.theme_chosen_by_user = true;
+                    this.settings.theme_follow_system = false;
+                    use_palette(name);
+                    this.persist_settings();
+                    this.show_osd(format!("Tema: {name}"));
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .w(px(10.0))
+                        .h(px(10.0))
+                        .rounded(px(5.0))
+                        .bg(p.renk_1.to_hsla()),
+                )
+                .child(SharedString::from(title));
+            if p.light {
+                light_chips = light_chips.child(chip);
+            } else {
+                dark_chips = dark_chips.child(chip);
+            }
+        }
+
+        let theme_section = div()
+            .p(px(tema::SPACE_3))
+            .rounded(px(tema::RADIUS))
+            .bg(pal.panel.to_hsla())
+            .border_1()
+            .border_color(pal.border_default.to_hsla())
+            .flex()
+            .flex_col()
+            .gap(px(tema::SPACE_2))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .justify_between()
+                    .items_center()
+                    .gap(px(tema::SPACE_2))
+                    .child(
+                        div()
+                            .text_size(sp(tema::FONT_SIZE_2))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text_label.to_hsla())
+                            .child(SharedString::from(format!(
+                                "Temalar ({} · Etkin: {})",
+                                all_palettes.len(),
+                                cur_pal.title
+                            ))),
+                    )
+                    .child(action_button(
+                        "theme-follow-sys",
+                        if self.settings.theme_follow_system {
+                            "Sistem Temasını İzle: Açık ✓"
+                        } else {
+                            "Sistem Temasını İzle: Kapalı"
+                        },
+                        self.settings.theme_follow_system,
+                        cx.listener(|this, _, window, cx| {
+                            this.settings.theme_follow_system = !this.settings.theme_follow_system;
+                            this.apply_active_theme(window);
+                            this.persist_settings();
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .child(
+                div()
+                    .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                    .text_color(pal.text_muted.to_hsla())
+                    .child("Koyu Temalar"),
+            )
+            .child(dark_chips)
+            .child(
+                div()
+                    .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                    .text_color(pal.text_muted.to_hsla())
+                    .child("Açık Temalar"),
+            )
+            .child(light_chips);
+
         div()
+            .id("settings-scroll")
             .flex_1()
+            .overflow_y_scroll()
             .p(px(tema::SPACE_4))
             .flex()
             .flex_col()
@@ -3688,6 +4062,7 @@ impl VidShrinkApp {
             )
             .child(controls)
             .child(scale_row)
+            .child(theme_section)
             .child(list)
             .into_any_element()
     }
@@ -3733,24 +4108,28 @@ impl VidShrinkApp {
     }
 
     fn probe_shrink_preview(&mut self, input: PathBuf, cx: &mut Context<Self>) {
+        if let Some(prev) = self.shrink_measure_handle.take() {
+            prev.cancel();
+        }
+        self.shrink_measure_stage = Some("Dosya inceleniyor...".to_string());
+        self.shrink_measured = None;
+        self.shrink_preview = None;
+        self.shrink_preview_error = None;
         let opts = self.shrink_options.clone();
-        let task = cx.background_executor().spawn(async move {
-            let cache = ProbeCache::load(&input)?;
-            let preview = cache.preview(&opts)?;
-            Ok::<_, String>((Arc::new(cache), preview))
-        });
+        let task = cx
+            .background_executor()
+            .spawn(async move { ProbeCache::load(&input).map(Arc::new) });
         cx.spawn(async move |this, cx| {
             let res = task.await;
             let _ = this.update(cx, |app, cx| {
                 match res {
-                    Ok((cache, preview)) => {
-                        app.shrink_probe_cache = Some(cache);
-                        app.shrink_preview = Some(preview);
-                        app.shrink_preview_error = None;
+                    Ok(cache) => {
+                        app.shrink_probe_cache = Some(Arc::clone(&cache));
+                        app.shrink_measure_handle = Some(PreviewMeasureHandle::start(cache, opts));
                     }
                     Err(err) => {
                         app.shrink_probe_cache = None;
-                        app.shrink_preview = None;
+                        app.shrink_measure_stage = None;
                         app.shrink_preview_error = Some(err);
                     }
                 }
@@ -3761,18 +4140,66 @@ impl VidShrinkApp {
     }
 
     fn refresh_shrink_preview(&mut self) {
-        if let Some(ref cache) = self.shrink_probe_cache {
-            match cache.preview(&self.shrink_options) {
-                Ok(preview) => {
-                    self.shrink_preview = Some(preview);
-                    self.shrink_preview_error = None;
-                }
-                Err(err) => {
-                    self.shrink_preview = None;
-                    self.shrink_preview_error = Some(err);
-                }
-            }
+        if let Some(prev) = self.shrink_measure_handle.take() {
+            prev.cancel();
         }
+        self.shrink_measured = None;
+        if let Some(ref cache) = self.shrink_probe_cache {
+            self.shrink_measure_stage = Some("Ölçüm hazırlanıyor...".to_string());
+            self.shrink_preview_error = None;
+            self.shrink_measure_handle = Some(PreviewMeasureHandle::start(
+                Arc::clone(cache),
+                self.shrink_options.clone(),
+            ));
+        }
+    }
+
+    fn pick_shrink_output_dir(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Çıktı klasörünü seçin".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(dir) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |app, cx| {
+                    app.shrink_options.output_dir = Some(dir);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn run_manual_trim(&mut self, source: PathBuf, target_mb: f64, cx: &mut Context<Self>) {
+        self.show_osd("Kayıpsız sondan kırpma başlatıldı...");
+        cx.notify();
+        let task = cx
+            .background_executor()
+            .spawn(async move { trim_output_manual(&source, target_mb, TrimSide::End) });
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+            let _ = this.update(cx, |app, cx| {
+                match res {
+                    Ok((out_path, mb)) => {
+                        app.show_osd(format!(
+                            "Kırpma tamamlandı: {:.2} MB ({})",
+                            mb,
+                            out_path
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("çıktı")
+                        ));
+                    }
+                    Err(err) => app.show_osd(format!("Kırpma başarısız: {err}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn start_shrink(&mut self, cx: &mut Context<Self>) {
@@ -3784,12 +4211,18 @@ impl VidShrinkApp {
             cx.notify();
             return;
         }
+        if let Some(prev) = self.shrink_measure_handle.take() {
+            prev.cancel();
+            self.shrink_measure_stage = None;
+        }
         self.shrink_last_outcome = None;
         self.shrink_last_progress = None;
+        self.shrink_last_overshoot = None;
         self.shrink_last_items.clear();
         self.shrink_handle = Some(ShrinkBatchHandle::start(
             self.shrink_queue.clone(),
             self.shrink_options.clone(),
+            self.shrink_measured.clone(),
         ));
         self.status_line = format!(
             "Toplu küçültme başlatıldı ({} dosya)...",
@@ -3911,11 +4344,12 @@ impl VidShrinkApp {
 
     fn render_shrink_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let pal = palette();
-        let (running, _active_idx, items, progress, outcome) =
+        let (running, _active_idx, items, progress, outcome, overshoot) =
             if let Some(handle) = &self.shrink_handle {
                 let snap = handle.snapshot();
                 self.shrink_last_items = snap.2.clone();
                 self.shrink_last_progress = snap.3.clone();
+                self.shrink_last_overshoot = snap.5.clone();
                 if snap.4.is_some() {
                     self.shrink_last_outcome = snap.4.clone();
                 }
@@ -3927,6 +4361,7 @@ impl VidShrinkApp {
                     self.shrink_last_items.clone(),
                     self.shrink_last_progress.clone(),
                     self.shrink_last_outcome.clone(),
+                    self.shrink_last_overshoot.clone(),
                 )
             };
 
@@ -4377,9 +4812,134 @@ impl VidShrinkApp {
                         }),
                     )
                 }),
-            );
+            )
+            .child(action_button(
+                "flt-measure",
+                if o.measure {
+                    "Ölçüm: Açık ✓"
+                } else {
+                    "Ölçüm: Hızlı"
+                },
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.shrink_options.measure = !this.shrink_options.measure;
+                    this.refresh_shrink_preview();
+                    cx.notify();
+                }),
+            ))
+            .child(action_button(
+                "flt-resolve",
+                if o.auto_resolve_filters {
+                    "Oto Süzgeç ✓"
+                } else {
+                    "Oto Süzgeç"
+                },
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.shrink_options.auto_resolve_filters =
+                        !this.shrink_options.auto_resolve_filters;
+                    this.refresh_shrink_preview();
+                    cx.notify();
+                }),
+            ))
+            .child(action_button(
+                "flt-autocrop",
+                match o.auto_crop {
+                    None => "Siyah Kenar: Yok",
+                    Some(ShrinkCropMode::Auto) => "Siyah Kenar: Oto",
+                    Some(ShrinkCropMode::Conservative) => "Siyah Kenar: Temkinli",
+                },
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.shrink_options.auto_crop = match this.shrink_options.auto_crop {
+                        None => Some(ShrinkCropMode::Auto),
+                        Some(ShrinkCropMode::Auto) => Some(ShrinkCropMode::Conservative),
+                        Some(ShrinkCropMode::Conservative) => None,
+                    };
+                    this.refresh_shrink_preview();
+                    cx.notify();
+                }),
+            ))
+            .child(action_button(
+                "flt-priority",
+                match o.priority {
+                    EncodePriority::Normal => "Öncelik: Normal",
+                    EncodePriority::BelowNormal => "Öncelik: Düşük",
+                    EncodePriority::Low => "Öncelik: Çok Düşük",
+                    EncodePriority::AboveNormal => "Öncelik: Yüksek",
+                },
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.shrink_options.priority = match this.shrink_options.priority {
+                        EncodePriority::Normal => EncodePriority::BelowNormal,
+                        EncodePriority::BelowNormal => EncodePriority::Low,
+                        EncodePriority::Low => EncodePriority::AboveNormal,
+                        EncodePriority::AboveNormal => EncodePriority::Normal,
+                    };
+                    this.refresh_shrink_preview();
+                    cx.notify();
+                }),
+            ))
+            .child(action_button(
+                "flt-outdir",
+                if o.output_dir.is_some() {
+                    "Çıktı: Özel Klasör"
+                } else {
+                    "Çıktı: Kaynak Yanı"
+                },
+                false,
+                cx.listener(|this, _, _, cx| this.pick_shrink_output_dir(cx)),
+            ))
+            .children(o.output_dir.is_some().then(|| {
+                action_button(
+                    "flt-outdir-reset",
+                    "Klasörü Sıfırla",
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        this.shrink_options.output_dir = None;
+                        cx.notify();
+                    }),
+                )
+            }));
 
-        let preview_block = if let Some(ref pv) = self.shrink_preview {
+        let preview_block = if let Some(ref stage) = self.shrink_measure_stage {
+            Some(
+                div()
+                    .p(px(tema::SPACE_2))
+                    .rounded(px(tema::RADIUS))
+                    .bg(pal.surface.to_hsla())
+                    .border_1()
+                    .border_color(pal.border_decorative.to_hsla())
+                    .flex()
+                    .flex_row()
+                    .justify_between()
+                    .items_center()
+                    .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                    .text_color(pal.renk_1.to_hsla())
+                    .child(SharedString::from(format!("Ölçüm sürüyor: {stage}")))
+                    .child(action_button(
+                        "btn-measure-cancel",
+                        "Ölçümü İptal Et",
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            if let Some(h) = this.shrink_measure_handle.take() {
+                                h.cancel();
+                            }
+                            this.shrink_measure_stage = None;
+                            cx.notify();
+                        }),
+                    )),
+            )
+        } else if let Some(ref pv) = self.shrink_preview {
+            let measure_tag = if pv.measured {
+                if pv.calibrated {
+                    format!("Ölçülmüş · {} sahne", pv.scene_count)
+                } else {
+                    format!("Örneklenmiş · {} sahne", pv.scene_count)
+                }
+            } else {
+                "Hızlı tahmin".to_string()
+            };
             let mut box_el = div()
                 .p(px(tema::SPACE_2))
                 .rounded(px(tema::RADIUS))
@@ -4392,7 +4952,7 @@ impl VidShrinkApp {
                 .text_size(sp(tema::FONT_SIZE_1 - 2.0))
                 .text_color(pal.text_body.to_hsla())
                 .child(SharedString::from(format!(
-                    "Canlı Plan ({})  ·  {} {}×{} {:.1} fps / {} ({:.2} MB) → {} [{}] {}×{} {:.1} fps · {} kb/s video · {} kb/s ses · tahmini kalite {:.0}",
+                    "Canlı Plan ({} · {measure_tag})  ·  {} {}×{} {:.1} fps / {} ({:.2} MB) → {} [{}] {}×{} {:.1} fps · {} kb/s video · {} kb/s ses · tahmini kalite {:.0}",
                     pv.regime_label,
                     pv.source_codec,
                     pv.source_width,
@@ -4409,6 +4969,13 @@ impl VidShrinkApp {
                     pv.audio_bitrate_k,
                     pv.predicted_quality,
                 )));
+            if let Some(crop) = pv.detected_crop {
+                box_el = box_el.child(
+                    div()
+                        .text_color(pal.renk_1.to_hsla())
+                        .child(SharedString::from(format!("• Siyah kenar kırpma: {crop}"))),
+                );
+            }
             if let (Some(a), Some(b)) = (o.trim_start_sec, o.trim_end_sec) {
                 box_el = box_el.child(div().text_color(pal.renk_1.to_hsla()).child(
                     SharedString::from(format!(
@@ -4627,6 +5194,98 @@ impl VidShrinkApp {
                 )
         });
 
+        let overshoot_block = overshoot.map(|ov| {
+            let mut btns = div().flex().flex_row().flex_wrap().gap(px(tema::SPACE_2));
+            if ov.can_retry {
+                btns = btns.child(action_button(
+                    "ov-retry",
+                    "Yeniden Kodla",
+                    true,
+                    cx.listener(|this, _, _, cx| {
+                        if let Some(h) = &this.shrink_handle {
+                            h.respond_overshoot(OvershootChoice::Retry);
+                        }
+                        cx.notify();
+                    }),
+                ));
+            }
+            for (i, tp) in ov.trims.iter().enumerate() {
+                let side = tp.side;
+                let lbl = match side {
+                    TrimSide::End => format!("Sondan Kırp ({})", format_seconds(tp.kept_seconds())),
+                    TrimSide::Start => {
+                        format!("Baştan Kırp ({})", format_seconds(tp.kept_seconds()))
+                    }
+                    TrimSide::Both => {
+                        format!("İki Uçtan Kırp ({})", format_seconds(tp.kept_seconds()))
+                    }
+                };
+                btns = btns.child(
+                    div()
+                        .id(SharedString::from(format!("ov-trim-{i}")))
+                        .cursor_pointer()
+                        .px(px(tema::SPACE_3))
+                        .py(px(tema::SPACE_1 + 2.0))
+                        .rounded(px(tema::RADIUS))
+                        .bg(pal.hover_overlay.to_hsla())
+                        .border_1()
+                        .border_color(pal.warning_border.to_hsla())
+                        .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                        .text_color(pal.text_body.to_hsla())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(h) = &this.shrink_handle {
+                                h.respond_overshoot(OvershootChoice::Trim(side));
+                            }
+                            cx.notify();
+                        }))
+                        .child(SharedString::from(lbl)),
+                );
+            }
+            btns = btns
+                .child(action_button(
+                    "ov-accept",
+                    "Büyük Çıktıyı Kabul Et",
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        if let Some(h) = &this.shrink_handle {
+                            h.respond_overshoot(OvershootChoice::AcceptLarger);
+                        }
+                        cx.notify();
+                    }),
+                ))
+                .child(action_button(
+                    "ov-leave",
+                    "Bırak",
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        if let Some(h) = &this.shrink_handle {
+                            h.respond_overshoot(OvershootChoice::Leave);
+                        }
+                        cx.notify();
+                    }),
+                ));
+
+            div()
+                .p(px(tema::SPACE_3))
+                .rounded(px(tema::RADIUS))
+                .bg(pal.surface.to_hsla())
+                .border_1()
+                .border_color(pal.warning_border.to_hsla())
+                .flex()
+                .flex_col()
+                .gap(px(tema::SPACE_2))
+                .child(
+                    div()
+                        .text_size(sp(tema::FONT_SIZE_1 - 1.0))
+                        .text_color(pal.warning.to_hsla())
+                        .child(SharedString::from(format!(
+                            "Hedef aşıldı ({} · deneme {}/{}): {:.2} MB çıktı, hedef {:.2} MB. Nasıl devam edilsin?",
+                            ov.file_name, ov.attempt, ov.max_attempts, ov.actual_mb, ov.target_mb
+                        ))),
+                )
+                .child(btns)
+        });
+
         let outcome_block = outcome
             .filter(|res| !matches!(res.status, ShrinkStatus::Pending | ShrinkStatus::Running))
             .map(|res| {
@@ -4662,39 +5321,51 @@ impl VidShrinkApp {
                 if let Some(out_path) = res.output_path.clone() {
                     let src_path = res.input_path.clone();
                     let p_open = out_path.clone();
-                    let p_cmp = out_path;
+                    let p_cmp = out_path.clone();
+                    let p_trim = out_path;
+                    let target_mb = res.target_mb;
+                    let show_trim = res.status == ShrinkStatus::CeilingExceeded;
                     let in_mb = res.input_mb;
                     let out_mb = res.output_mb;
-                    box_el = box_el.child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .flex_wrap()
-                            .gap(px(tema::SPACE_2))
-                            .child(action_button(
-                                "btn-shrink-open-player",
-                                "Çıktıyı Oynatıcıda Aç",
-                                false,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.pause_compare_internal();
-                                    this.open_media_path(p_open.clone(), true, cx);
-                                }),
-                            ))
-                            .child(action_button(
-                                "btn-shrink-compare",
-                                "Kaynak ↔ Çıktı Karşılaştır (A/B)",
-                                true,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.open_compare_panel(
-                                        src_path.clone(),
-                                        p_cmp.clone(),
-                                        in_mb,
-                                        out_mb,
-                                        cx,
-                                    );
-                                }),
-                            )),
-                    );
+                    let mut action_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(tema::SPACE_2))
+                        .child(action_button(
+                            "btn-shrink-open-player",
+                            "Çıktıyı Oynatıcıda Aç",
+                            false,
+                            cx.listener(move |this, _, _, cx| {
+                                this.pause_compare_internal();
+                                this.open_media_path(p_open.clone(), true, cx);
+                            }),
+                        ))
+                        .child(action_button(
+                            "btn-shrink-compare",
+                            "Kaynak ↔ Çıktı Karşılaştır (A/B)",
+                            true,
+                            cx.listener(move |this, _, _, cx| {
+                                this.open_compare_panel(
+                                    src_path.clone(),
+                                    p_cmp.clone(),
+                                    in_mb,
+                                    out_mb,
+                                    cx,
+                                );
+                            }),
+                        ));
+                    if show_trim {
+                        action_row = action_row.child(action_button(
+                            "btn-shrink-manual-trim",
+                            "Sondan Kayıpsız Kırp",
+                            false,
+                            cx.listener(move |this, _, _, cx| {
+                                this.run_manual_trim(p_trim.clone(), target_mb, cx);
+                            }),
+                        ));
+                    }
+                    box_el = box_el.child(action_row);
                 }
                 box_el
             });
@@ -4783,6 +5454,8 @@ impl VidShrinkApp {
                             .child(
                                 div()
                                     .id("shrink-size-input")
+                                    .role(Role::TextInput)
+                                    .aria_label("Hedef boyut girişi")
                                     .cursor_pointer()
                                     .px(px(tema::SPACE_2))
                                     .py(px(tema::SPACE_1 * 0.5))
@@ -4844,6 +5517,9 @@ impl VidShrinkApp {
         );
 
         if let Some(block) = progress_block {
+            card = card.child(block);
+        }
+        if let Some(block) = overshoot_block {
             card = card.child(block);
         }
         if let Some(block) = outcome_block {
@@ -4930,6 +5606,9 @@ impl VidShrinkApp {
                 .child(
                     div()
                         .id("cmp-seek-track")
+                        .role(Role::Slider)
+                        .aria_label("Karşılaştırma konumu")
+                        .aria_numeric_value(pos)
                         .cursor_pointer()
                         .w_full()
                         .h(px(tema::SPACE_3))
@@ -5107,6 +5786,9 @@ impl Render for VidShrinkApp {
                 window.set_rem_size(px(target_rem));
             }
         }
+        if self.bench.is_none() && self.settings.theme_follow_system {
+            self.apply_active_theme(window);
+        }
         let pal = palette();
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f64();
@@ -5141,9 +5823,13 @@ impl Render for VidShrinkApp {
                 take_ms = Some(t_take.elapsed().as_secs_f64() * 1000.0);
             }
             if let Some(frame) = maybe_frame {
-                let (w_ms, d_ms) =
-                    self.surface
-                        .upload_frame(window, frame.width, frame.height, frame.bgra);
+                let (w_ms, d_ms) = self.surface.upload_frame(
+                    window,
+                    frame.width,
+                    frame.height,
+                    frame.bgra,
+                    frame.is_new_frame,
+                );
                 wrap_ms = w_ms;
                 drop_ms = d_ms;
             }
@@ -5179,6 +5865,32 @@ impl Render for VidShrinkApp {
             self.persist_history();
         }
 
+        let mut measure_running = false;
+        if let Some(ref handle) = self.shrink_measure_handle {
+            let (running, stage, result) = handle.snapshot();
+            if running {
+                measure_running = true;
+                self.shrink_measure_stage = Some(stage);
+            } else {
+                self.shrink_measure_handle = None;
+                self.shrink_measure_stage = None;
+                if let Some(res) = result {
+                    match res {
+                        Ok(entry) => {
+                            self.shrink_preview = Some(entry.preview.clone());
+                            self.shrink_measured = Some(entry);
+                            self.shrink_preview_error = None;
+                        }
+                        Err(err) => {
+                            self.shrink_measured = None;
+                            self.shrink_preview = None;
+                            self.shrink_preview_error = Some(err);
+                        }
+                    }
+                }
+            }
+        }
+
         let shrink_running = self.shrink_handle.as_ref().is_some_and(|h| h.snapshot().0);
         let mut compare_active = false;
         if let Some(ref mut cmp) = self.compare {
@@ -5188,8 +5900,13 @@ impl Render for VidShrinkApp {
             let phys_h = (f32::from(vp.height) * scale * 0.4).round().max(180.0) as u32;
             cmp.engine.set_viewport_size(phys_w, phys_h);
             if let Some(frame) = cmp.engine.take_frame_if_newer(&mut cmp.surface.last_serial) {
-                cmp.surface
-                    .upload_frame(window, frame.width, frame.height, frame.bgra);
+                cmp.surface.upload_frame(
+                    window,
+                    frame.width,
+                    frame.height,
+                    frame.bgra,
+                    frame.is_new_frame,
+                );
             }
             if cmp.engine.eof_reached() && cmp.playing {
                 cmp.playing = false;
@@ -5232,6 +5949,7 @@ impl Render for VidShrinkApp {
             || self.chrome.is_animating()
             || self.mpv_initializing
             || shrink_running
+            || measure_running
             || compare_active
             || osd_active
             || pointer_timer_active
@@ -5431,6 +6149,9 @@ impl Render for VidShrinkApp {
                     .justify_center()
                     .child(
                         div()
+                            .id("shortcuts-dialog")
+                            .role(Role::Dialog)
+                            .aria_label("Kısayollar Rehberi")
                             .w(px(520.0))
                             .p(px(tema::SPACE_4))
                             .rounded(px(tema::RADIUS))
@@ -5477,7 +6198,134 @@ impl Render for VidShrinkApp {
             );
         }
 
+        if self.is_editing_text() {
+            let view = cx.entity();
+            let focus_handle = self.focus_handle.clone();
+            root = root.child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, cx| {
+                        window.handle_input(
+                            &focus_handle,
+                            ElementInputHandler::new(bounds, view),
+                            cx,
+                        );
+                    },
+                )
+                .absolute()
+                .size_full(),
+            );
+        }
+
         root
+    }
+}
+
+impl EntityInputHandler for VidShrinkApp {
+    fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
+        self.is_editing_text()
+    }
+
+    fn text_for_range(
+        &mut self,
+        range_utf16: std::ops::Range<usize>,
+        _adjusted_range: &mut Option<std::ops::Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let text = self.active_text_ref()?;
+        let utf16: Vec<u16> = text.encode_utf16().collect();
+        let start = range_utf16.start.min(utf16.len());
+        let end = range_utf16.end.min(utf16.len());
+        if start <= end {
+            String::from_utf16(&utf16[start..end]).ok()
+        } else {
+            None
+        }
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let len = self.active_text_ref()?.encode_utf16().count();
+        Some(UTF16Selection {
+            range: len..len,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<std::ops::Range<usize>> {
+        let marked = self.marked_ime_text.as_ref()?;
+        let base_len = self
+            .active_text_ref()
+            .map_or(0, |t| t.encode_utf16().count());
+        let mlen = marked.encode_utf16().count();
+        Some(base_len..(base_len + mlen))
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
+        self.marked_ime_text = None;
+    }
+
+    fn paste(&mut self, item: ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = item.text() {
+            self.replace_text_in_range(None, &text, window, cx);
+        }
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        _range: Option<std::ops::Range<usize>>,
+        text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.marked_ime_text = None;
+        if self.insert_text_into_active(text) {
+            cx.notify();
+        }
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _range: Option<std::ops::Range<usize>>,
+        new_text: &str,
+        _new_selected_range: Option<std::ops::Range<usize>>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.marked_ime_text = if new_text.is_empty() {
+            None
+        } else {
+            Some(new_text.to_string())
+        };
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: std::ops::Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        Some(element_bounds)
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: gpui::Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        self.active_text_ref().map(|t| t.encode_utf16().count())
     }
 }
 
@@ -5535,6 +6383,8 @@ fn action_button(
     let pal = palette();
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(label)
         .cursor_pointer()
         .px(px(tema::SPACE_3))
         .py(px(tema::SPACE_1 + 2.0))
@@ -5584,4 +6434,25 @@ fn format_seconds(secs: f64) -> String {
 #[allow(dead_code)]
 fn _path_exists(p: &Path) -> bool {
     p.exists()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn simulated_device_loss_resets_surface_without_losing_upload_counter() {
+        let mut surface = PlayerSurfaceState {
+            frames_uploaded: 10,
+            redraws_uploaded: 2,
+            last_serial: 42,
+            ..PlayerSurfaceState::default()
+        };
+        surface.reset_for_device_recovery(None);
+        assert_eq!(surface.last_serial, 0);
+        assert!(surface.current_image.is_none());
+        assert!(surface.retired_image.is_none());
+        assert_eq!(surface.frames_uploaded, 10);
+        assert_eq!(surface.redraws_uploaded, 2);
+    }
 }

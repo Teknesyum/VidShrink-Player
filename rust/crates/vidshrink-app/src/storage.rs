@@ -73,6 +73,26 @@ fn read_json_or_default<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> 
     serde_json::from_str(&text).unwrap_or_default()
 }
 
+pub fn fold_search_tr(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            'I' | 'İ' | 'ı' | 'i' => out.push('i'),
+            'Ğ' | 'ğ' => out.push('ğ'),
+            'Ü' | 'ü' => out.push('ü'),
+            'Ş' | 'ş' => out.push('ş'),
+            'Ö' | 'ö' => out.push('ö'),
+            'Ç' | 'ç' => out.push('ç'),
+            other => {
+                for lower in other.to_lowercase() {
+                    out.push(lower);
+                }
+            }
+        }
+    }
+    out
+}
+
 fn normalize_key(path: &Path) -> String {
     let text = path.to_string_lossy().into_owned();
     if cfg!(target_os = "windows") {
@@ -98,6 +118,9 @@ pub struct AppSettings {
     pub ui_scale: f32,
     pub shrink_target_mb: f64,
     pub shrink_codec: String,
+    pub theme_name: String,
+    pub theme_chosen_by_user: bool,
+    pub theme_follow_system: bool,
 }
 
 impl Default for AppSettings {
@@ -116,6 +139,9 @@ impl Default for AppSettings {
             ui_scale: 1.0,
             shrink_target_mb: 25.0,
             shrink_codec: "Auto".to_string(),
+            theme_name: "Teknesyum".to_string(),
+            theme_chosen_by_user: false,
+            theme_follow_system: false,
         }
     }
 }
@@ -308,12 +334,12 @@ impl PlaybackHistory {
     }
 
     pub fn recent_entries(&self, query: &str, limit: usize) -> Vec<HistoryRow> {
-        let q = query.trim().to_ascii_lowercase();
+        let q = fold_search_tr(query.trim());
         let mut rows: Vec<HistoryRow> = self
             .entries
             .values()
             .filter(|e| e.seen_unix_ms > 0 && !e.path.is_empty())
-            .filter(|e| q.is_empty() || e.path.to_ascii_lowercase().contains(&q))
+            .filter(|e| q.is_empty() || fold_search_tr(&e.path).contains(&q))
             .map(|e| HistoryRow {
                 path: PathBuf::from(&e.path),
                 position: e.position,
@@ -501,6 +527,9 @@ mod tests {
             ui_scale: 1.25,
             shrink_target_mb: 16.0,
             shrink_codec: "Hevc".to_string(),
+            theme_name: "Nord".to_string(),
+            theme_chosen_by_user: true,
+            theme_follow_system: false,
         };
         s.save_to(&dir).expect("save");
         let loaded = AppSettings::load_from(&dir);
@@ -561,5 +590,27 @@ mod tests {
         let exported = store.to_m3u8();
         assert!(exported.starts_with("#EXTM3U\n"));
         assert!(exported.contains("one.mp4"));
+    }
+
+    #[test]
+    fn turkish_search_treats_all_four_i_variants_as_equal() {
+        let mut h = PlaybackHistory::default();
+        h.record_progress(Path::new("C:\\Videos\\INTRO_DÜĞÜN.mp4"), 10.0, 60.0, 100);
+        h.record_progress(Path::new("C:\\Videos\\IŞIK_GÖRÜNTÜ.mkv"), 10.0, 60.0, 200);
+        h.record_progress(Path::new("C:\\Videos\\İstanbul_Çay.webm"), 10.0, 60.0, 300);
+
+        assert_eq!(h.recent_entries("intro", 10).len(), 1);
+        assert_eq!(h.recent_entries("ıntro", 10).len(), 1);
+        assert_eq!(h.recent_entries("İNTRO", 10).len(), 1);
+        assert_eq!(h.recent_entries("düğün", 10).len(), 1);
+        assert_eq!(h.recent_entries("ışık", 10).len(), 1);
+        assert_eq!(
+            h.recent_entries("ISIK".replace('S', "Ş").as_str(), 10)
+                .len(),
+            1
+        );
+        assert_eq!(h.recent_entries("istanbul", 10).len(), 1);
+        assert_eq!(h.recent_entries("ıstanbul_çay", 10).len(), 1);
+        assert_eq!(fold_search_tr("Iİıi"), "iiii");
     }
 }

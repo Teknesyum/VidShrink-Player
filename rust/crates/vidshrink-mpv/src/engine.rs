@@ -375,6 +375,7 @@ pub struct VideoFrame {
     pub serial: u64,
     pub pts_seconds: f64,
     pub alpha_all_opaque: bool,
+    pub is_new_frame: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -439,6 +440,7 @@ struct ReadyFrame {
     serial: u64,
     pts_seconds: f64,
     alpha_all_opaque: bool,
+    is_new_frame: bool,
 }
 
 struct FrameSwap {
@@ -540,6 +542,7 @@ struct MpvShared {
     viewport_width: AtomicU32,
     viewport_height: AtomicU32,
     force_native_size: AtomicBool,
+    force_redraw: AtomicBool,
     frames_rendered: AtomicU64,
     frames_overwritten: AtomicU64,
     render_time_us_total: AtomicU64,
@@ -1007,6 +1010,7 @@ impl MpvEngine {
             viewport_width: AtomicU32::new(1920),
             viewport_height: AtomicU32::new(1080),
             force_native_size: AtomicBool::new(false),
+            force_redraw: AtomicBool::new(false),
             frames_rendered: AtomicU64::new(0),
             frames_overwritten: AtomicU64::new(0),
             render_time_us_total: AtomicU64::new(0),
@@ -1764,6 +1768,14 @@ impl MpvEngine {
         self.runtime.shared.update_signal.notify();
     }
 
+    pub fn request_redraw(&self) {
+        self.runtime
+            .shared
+            .force_redraw
+            .store(true, Ordering::Release);
+        self.runtime.shared.update_signal.notify();
+    }
+
     pub fn position(&self) -> f64 {
         self.runtime.shared.position()
     }
@@ -1786,6 +1798,7 @@ impl MpvEngine {
             serial: ready.serial,
             pts_seconds: ready.pts_seconds,
             alpha_all_opaque: ready.alpha_all_opaque,
+            is_new_frame: ready.is_new_frame,
         })
     }
 
@@ -2054,7 +2067,8 @@ fn render_loop(shared: Arc<MpvShared>, render_ptr: RenderPtr) {
             break;
         }
         let flags = unsafe { (shared.api.mpv_render_context_update)(render_ptr.0) };
-        if (flags & MPV_RENDER_UPDATE_FRAME) != 0 {
+        let forced = shared.force_redraw.swap(false, Ordering::AcqRel);
+        if (flags & MPV_RENDER_UPDATE_FRAME) != 0 || forced {
             due = true;
         }
         if !due {
@@ -2093,9 +2107,13 @@ fn render_loop(shared: Arc<MpvShared>, render_ptr: RenderPtr) {
                 },
             )
         };
-        let is_new = info_rc < 0
-            || ((info.flags & MPV_RENDER_FRAME_INFO_PRESENT) != 0
-                && (info.flags & MPV_RENDER_FRAME_INFO_REDRAW) == 0);
+        let is_new = if forced && (flags & MPV_RENDER_UPDATE_FRAME) == 0 {
+            false
+        } else {
+            info_rc < 0
+                || ((info.flags & MPV_RENDER_FRAME_INFO_PRESENT) != 0
+                    && (info.flags & MPV_RENDER_FRAME_INFO_REDRAW) == 0)
+        };
 
         let mut size: [c_int; 2] = [rw as c_int, rh as c_int];
         let mut stride: usize = (rw as usize).saturating_mul(4);
@@ -2151,6 +2169,8 @@ fn render_loop(shared: Arc<MpvShared>, render_ptr: RenderPtr) {
 
             let pts = shared.position();
             let mut f = shared.frame_gate.lock();
+            let prev_unconsumed_new = f.front.as_ref().is_some_and(|u| u.is_new_frame);
+            let carry_new = is_new || prev_unconsumed_new;
             let serial = f.serial.wrapping_add(1);
             f.serial = serial;
             f.alpha_all_opaque = alpha_all_opaque;
@@ -2163,10 +2183,13 @@ fn render_loop(shared: Arc<MpvShared>, render_ptr: RenderPtr) {
                 serial,
                 pts_seconds: pts,
                 alpha_all_opaque,
+                is_new_frame: carry_new,
             });
             if let Some(unconsumed) = prev_front {
                 f.back = Some(unconsumed.bgra);
-                shared.frames_overwritten.fetch_add(1, Ordering::Relaxed);
+                if is_new && unconsumed.is_new_frame {
+                    shared.frames_overwritten.fetch_add(1, Ordering::Relaxed);
+                }
             }
             drop(f);
             if is_new {
@@ -2340,5 +2363,58 @@ mod tests {
         let _ = engine.audio_devices();
         let _ = engine.chapters();
         drop(engine);
+    }
+
+    #[test]
+    fn request_redraw_reemits_paused_frame_as_non_new_redraw() {
+        let require = std::env::var("VIDSHRINK_REQUIRE_LIBMPV").ok().as_deref() == Some("1");
+        let path = match locate_libmpv() {
+            Ok(p) => p,
+            Err(err) => {
+                if require {
+                    panic!("VIDSHRINK_REQUIRE_LIBMPV=1 ama libmpv bulunamadı: {err}");
+                }
+                eprintln!("SKIPPED: libmpv bulunamadı ({err})");
+                return;
+            }
+        };
+        let engine =
+            MpvEngine::from_path(&path, HardwareDecoding::No).expect("MpvEngine should initialize");
+        engine
+            .open_blocking(
+                "av://lavfi:color=c=green:s=320x180:d=1",
+                Duration::from_secs(5),
+            )
+            .expect("lavfi green source should open");
+
+        let mut serial = 0;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let first = loop {
+            if let Some(f) = engine.take_frame_if_newer(&mut serial) {
+                break f;
+            }
+            assert!(Instant::now() < deadline, "ilk kare zaman aşımına uğradı");
+            thread::sleep(Duration::from_millis(15));
+        };
+        assert_eq!(first.width, 320);
+        let rendered_before = engine.stats().frames_rendered;
+        assert!(rendered_before >= 1);
+
+        engine.request_redraw();
+        let redraw_deadline = Instant::now() + Duration::from_secs(3);
+        let redraw = loop {
+            if let Some(f) = engine.take_frame_if_newer(&mut serial) {
+                break f;
+            }
+            assert!(
+                Instant::now() < redraw_deadline,
+                "request_redraw sonrası kare alınamadı"
+            );
+            thread::sleep(Duration::from_millis(15));
+        };
+        assert!(!redraw.is_new_frame);
+        assert_eq!(redraw.width, 320);
+        assert_eq!(redraw.height, 180);
+        assert_eq!(engine.stats().frames_rendered, rendered_before);
     }
 }

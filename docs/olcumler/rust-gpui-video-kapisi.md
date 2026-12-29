@@ -71,3 +71,26 @@ Tüm koşularda `ui_probes` (`["15s:sekme-ayarlar-oynatici", "30s:ust-cubuk-ac",
 
 - **SDR `1080p60` ve yüksek bit hızlı `45.3 Mb/s` `4K60`: GEÇTİ** (`gpui` yaması gerekmedi). Ulaşmayan kare oranları `%0.0279` (`1080p60`), `%0.0836` (`4K60 viewport`) ve `%0.0000` (`4K60 native`).
 - **`10-bit HDR10` `4K60` + C# birebir `target-prim=bt.709`, `target-trc=bt.1886`, `vf pre @vstone:gpu`: GEÇTİ (kararlı durum).** İlk önbelleksiz UI koşusunda `render_player_tab` içinde her karede `mpv_get_property_string` çağrıldığı için `render_fn p95` `23.376 ms`'ye çıkmıştı. `speed`, `repeat_file`, `rotation` ve `tone_mapping` durumları önbelleğe alınınca (Yeni F): `3553/3554` yüklendi (`%0.0281` ulaşmayan), `render_fn p50 = 0.048 ms` / `p95 = 1.550 ms`, `vo_dropped_startup_0_to_10 = 43` (yalnız ilk Vulkan bağlam açılışı), **`vo_dropped_t10_to_end = 0`**, bellek `Δ = -20.22 MB`.
+
+## Üçüncü Tur Güncellemesi — Yalnız Yeni Kare Sayacı ve Yüksek Bit Hızlı HDR Kaynak Durumu
+
+Üçüncü turda `ReadyFrame` ve `VideoFrame` yapısına `is_new_frame: bool` alanı eklendi (`vidshrink-mpv/src/engine.rs`). Yeniden çizim kareleri `redraws_uploaded` sayacına ayrıldı (`app.rs`), `frames_overwritten` yalnız yeni bir karenin tüketilmeden başka bir yeni kareyle ezilmesinde artacak şekilde düzeltildi ve `bench.rs` içindeki `.max(0.0)` kıstırması kaldırıldı (`undelivered_percent`).
+
+### Gerçek `h264_1080p60.mp4` (`12.76 Mb/s`, 35 sn klip / 60 sn pencere)
+
+| Alan | Değer |
+| --- | ---: |
+| `frames_rendered` (`libmpv`, yeni kare) | `2101` |
+| `ui_frames_uploaded` (yalnız yeni kare) | `2099` |
+| `ui_redraws_uploaded` (yeniden çizim) | `0` |
+| `overwritten_frames` | `2` (`2099 + 2 = 2101`) |
+| `undelivered_percent` (kıstırmasız) | `%0.0952` (`< %0.1`) |
+| `vo_dropped_frames` (`0..10s` / `10..60s`) | `1` (`1` / `0`) |
+| `alpha_all_opaque` | `true` |
+| `render_fn` p50 / p95 / max | `0.036` / `0.081` / `0.486 ms` |
+| `memory_t10 → end` (`Δ`) | `250.59 → 188.34 MB` (`-62.25 MB`) |
+| `ui_probes` | `["15s:sekme-ayarlar-oynatici", "30s:ust-cubuk-ac", "45s:ust-cubuk-gizle"]` |
+
+### Gerçek Yüksek Bit Hızlı HDR `4K60` Kaynak Taraması
+
+`%USERPROFILE%\Videos` ve `%USERPROFILE%\Downloads` klasörlerinde `ffprobe` ile `3840x2160`, `smpte2084` / `arib-std-b67` taraması yapıldı; sonuç **`0` dosya**. Bu makinede dönüştürülmemiş gerçek yüksek bit hızlı HDR `4K60` kaynak bulunmuyor; kural gereği dönüştürülmüş klip kullanılmadı.
