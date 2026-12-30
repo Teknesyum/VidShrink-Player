@@ -1,6 +1,11 @@
 name: rust-paket
 
 on:
+  workflow_call:
+    inputs:
+      surum:
+        type: string
+        required: true
   workflow_dispatch:
   push:
     branches: ["claude/**", "rust/**"]
@@ -21,7 +26,7 @@ permissions:
   contents: read
 
 env:
-  SURUM: 0.0.99
+  SURUM: ${{ inputs.surum || '0.0.99' }}
 
 jobs:
   paket:
