@@ -513,3 +513,15 @@ Bölüşme 5 saatlik kalan limite göre: Antigravity %100, Claude %84, Codex %67
 C#'tan bilerek ayrılan yer: altyazının dil kodu dosya adına yalnız harf, rakam, `-` ve `_` ile girer; var olan dosyanın üstüne yarışta da yazılmaz.
 
 Denenmeyen: gerçek OpenSubtitles hesabı ve sunucusu, macOS. Bağlı olmayan: `--altyazi-tara` bayrağı (Rust komut satırında altyazı gömme seçeneği yok) ve arayüz.
+
+### Çalma listesi ailesi (`claude/tur17`)
+
+- `vidshrink_core::playlist`: M3U, PLS, WPL, ZPL ve ASX okuma, M3U8 yazma, istasyon başlığı, liste adı temizleme.
+- `vidshrink_core::hls_variants`: HLS yayınının kalite seçenekleri.
+- `vidshrink_ffmpeg::playlists`: dosya okuma ve yazma, adlı listeler (kaydet, yeniden adlandır, sil, içe ve dışa aktar), bırakılan dosya ve klasörlerden video toplama.
+
+91 örnek C# ile aynı sonucu veriyor. Adlı listelerin klasörü ve dosya biçimi 0.0.3 ile ortak.
+
+C#'tan bilerek ayrılan yer: adlı liste işlemleri boş dönmek yerine nedenini söylüyor (ad geçersiz, liste boş, ad dolu, bulunamadı).
+
+Arayüzde bağlı değil: `vidshrink-app` içindeki `playlist.rs` kendi kısa listesini kullanıyor, bu modüle geçmeli. Dosya işlemleri testi Linux'ta CI'da koşuyor; macOS denenmedi.

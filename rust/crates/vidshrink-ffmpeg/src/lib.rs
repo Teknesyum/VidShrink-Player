@@ -14,6 +14,7 @@ pub mod journal;
 pub mod leftovers;
 pub mod live;
 pub mod measure;
+pub mod playlists;
 pub mod preset_files;
 pub mod probes;
 pub mod queue;
