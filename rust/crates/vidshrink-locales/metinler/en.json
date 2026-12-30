@@ -495,5 +495,21 @@
   "rust.ui.shrink.output_dir_failed": "Could not create the output folder: {0}",
   "rust.ui.shrink.output_same_as_input": "The output cannot be the source file itself.",
   "rust.ui.shrink.disk_space_low": "At least {0} MB of free disk space is required (available: {1} MB).",
-  "rust.ui.shrink.canceled_clean": "Operation cancelled; no partial file was left."
+  "rust.ui.shrink.canceled_clean": "Operation cancelled; no partial file was left.",
+  "rust.ui.recorder.val_audio_needed": "Select at least one audio input for audio-only recording.",
+  "rust.ui.recorder.val_audio_no_gif": "Audio-only recording cannot be written to GIF.",
+  "rust.ui.recorder.val_window_required": "Choose a window to record first.",
+  "rust.ui.recorder.val_device_required": "Choose a camera or capture device first.",
+  "rust.ui.recorder.val_fps_invalid": "Frame rate is out of range.",
+  "rust.ui.recorder.finishing": "Finishing...",
+  "rust.ui.recorder.cancel_delivery": "Cancel delivery",
+  "rust.ui.recorder.undelivered": "Waiting for delivery",
+  "rust.ui.recorder.retry_delivery": "Retry delivery",
+  "rust.ui.recorder.undelivered_note": "The recording was not delivered but is still kept. Retry or discard it.",
+  "rust.ui.recorder.ptt_hold": "Mic Open (Mute)",
+  "rust.ui.recorder.ptt_muted": "Mic Muted (Talk)",
+  "rust.ui.recorder.scale_original": "Original",
+  "rust.ui.recorder.scale_title": "Scale",
+  "rust.ui.recorder.dismiss": "Dismiss",
+  "rust.ui.recorder.mark_count": "Marks: {0}"
 }

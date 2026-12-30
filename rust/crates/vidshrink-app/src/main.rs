@@ -8,6 +8,8 @@ mod gestures;
 mod i18n;
 mod instance;
 mod playlist;
+mod recorder;
+mod recorder_targets;
 mod shrink;
 mod storage;
 mod update_ui;

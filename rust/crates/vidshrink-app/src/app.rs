@@ -1,6 +1,7 @@
 mod convert_tab;
 mod editor_tab;
 mod player_tab;
+mod recorder_tab;
 mod settings_tab;
 mod shrink_tab;
 
@@ -16,6 +17,8 @@ use crate::gestures::{
 use crate::i18n::{UiStrings, app_version};
 use crate::instance::{InstanceBridge, InstanceCommand};
 use crate::playlist::{collect_media_paths, find_folder_neighbor};
+use crate::recorder::{RecorderPhase, RecorderSettings, RecorderWorker};
+use crate::recorder_targets::{enumerate_dda_outputs, enumerate_screens, enumerate_window_titles};
 use crate::shrink::{
     MeasuredPlanEntry, PendingOvershoot, PreviewMeasureHandle, ProbeCache, ShrinkBatchHandle,
     ShrinkCodec, ShrinkCropMode, ShrinkOutcome, ShrinkPreview, ShrinkProgressSnapshot,
@@ -285,6 +288,14 @@ pub struct VidShrinkApp {
     app_version: String,
     strings: UiStrings,
     update_ui: UpdateController,
+    recorder_settings: RecorderSettings,
+    recorder_worker: RecorderWorker,
+    recorder_screens: Vec<vidshrink_recorder::ScreenBounds>,
+    recorder_windows: Vec<String>,
+    recorder_dda: Vec<vidshrink_recorder::DdaOutput>,
+    recorder_countdown_until: Option<Instant>,
+    recorder_pending_start: Option<(vidshrink_recorder::RecorderRequest, PathBuf)>,
+    recorder_region_pick: Arc<std::sync::Mutex<Option<vidshrink_recorder::RecorderRegion>>>,
     app_started_at: Instant,
 }
 
@@ -391,6 +402,23 @@ impl VidShrinkApp {
                 .is_some_and(InstanceBridge::is_extra_window);
             update_ui.start_silent_auto_update(settings.auto_update && owns_updates);
         }
+        let recorder_settings = if is_bench {
+            RecorderSettings::default()
+        } else {
+            RecorderSettings::load_from(&window_dir)
+        };
+        let recorder_worker = RecorderWorker::spawn_ffmpeg();
+        let (recorder_screens, recorder_windows, recorder_dda) = if is_bench {
+            (Vec::new(), Vec::new(), Vec::new())
+        } else {
+            recorder_worker.refresh_devices(false);
+            recorder_worker.scan_orphans(recorder_settings.resolved_output_dir(&storage_dir));
+            (
+                enumerate_screens(),
+                enumerate_window_titles(),
+                enumerate_dda_outputs(),
+            )
+        };
         let now = Instant::now();
 
         let mut app = Self {
@@ -497,11 +525,20 @@ impl VidShrinkApp {
             app_version,
             strings,
             update_ui,
+            recorder_settings,
+            recorder_worker,
+            recorder_screens,
+            recorder_windows,
+            recorder_dda,
+            recorder_countdown_until: None,
+            recorder_pending_start: None,
+            recorder_region_pick: Arc::new(std::sync::Mutex::new(None)),
             app_started_at: now,
         };
 
         app.apply_active_theme(window);
         app.init_engine_async(cx);
+        Self::watch_recorder(cx);
         if app.instance_bridge.is_some() {
             cx.spawn(async move |this, cx| {
                 loop {
@@ -1175,46 +1212,11 @@ impl VidShrinkApp {
             cx.quit();
         }
     }
-
-    fn render_placeholder_tab(&self, title: &str, detail: &str) -> AnyElement {
-        let pal = palette();
-        div()
-            .flex_1()
-            .p(px(tema::SPACE_4))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                div()
-                    .max_w(px(560.0))
-                    .p(px(tema::SPACE_5))
-                    .rounded(px(tema::RADIUS))
-                    .bg(pal.panel.to_hsla())
-                    .border_1()
-                    .border_color(pal.border_default.to_hsla())
-                    .flex()
-                    .flex_col()
-                    .gap(px(tema::SPACE_2))
-                    .child(
-                        div()
-                            .text_size(sp(tema::FONT_SIZE_3))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(pal.renk_1.to_hsla())
-                            .child(SharedString::from(title.to_string())),
-                    )
-                    .child(
-                        div()
-                            .text_size(sp(tema::FONT_SIZE_1))
-                            .text_color(pal.text_body.to_hsla())
-                            .child(SharedString::from(detail.to_string())),
-                    ),
-            )
-            .into_any_element()
-    }
 }
 
 impl Drop for VidShrinkApp {
     fn drop(&mut self) {
+        self.recorder_worker.shutdown();
         self.editor.flush_autosave(&self.storage_dir);
         self.update_ui.install_on_exit();
     }
@@ -1253,9 +1255,26 @@ impl vidshrink_instance::control::ControlHost for AppControlHost<'_, '_> {
                 .export_handle
                 .as_ref()
                 .is_some_and(|h| h.snapshot().0);
+        let rec_snap = self.app.recorder_worker.snapshot();
+        let recorder = if self.app.recorder_countdown_until.is_some() {
+            vidshrink_instance::control::RecorderState::Countdown
+        } else {
+            match rec_snap.phase {
+                RecorderPhase::Idle => vidshrink_instance::control::RecorderState::Idle,
+                RecorderPhase::Running | RecorderPhase::Finishing | RecorderPhase::Undelivered => {
+                    vidshrink_instance::control::RecorderState::Running
+                }
+                RecorderPhase::Paused => vidshrink_instance::control::RecorderState::Paused,
+            }
+        };
+        let last_recording_path = rec_snap
+            .last_result
+            .as_ref()
+            .and_then(|r| r.files.first())
+            .map(|p| p.to_string_lossy().into_owned());
         vidshrink_instance::control::Status {
-            recorder: vidshrink_instance::control::RecorderState::Idle,
-            last_recording_path: None,
+            recorder,
+            last_recording_path,
             player_path: self
                 .app
                 .current_media_path
@@ -1301,17 +1320,37 @@ impl vidshrink_instance::control::ControlHost for AppControlHost<'_, '_> {
     }
 
     fn start_recording(&mut self) -> vidshrink_instance::control::Reply {
-        vidshrink_instance::control::Reply::failure(
-            vidshrink_instance::control::errors::UNSUPPORTED,
-            Some("RecorderNotWired"),
-        )
+        let snap = self.app.recorder_worker.snapshot();
+        if snap.phase != RecorderPhase::Idle || self.app.recorder_countdown_until.is_some() {
+            return vidshrink_instance::control::Reply::failure(
+                vidshrink_instance::control::errors::BUSY,
+                Some("AlreadyRecording"),
+            );
+        }
+        match self.app.start_recorder_now_for_control(self.cx) {
+            Ok(()) => vidshrink_instance::control::Reply::success(self.status()),
+            Err(err) => vidshrink_instance::control::Reply::failure(
+                vidshrink_instance::control::errors::FAILED,
+                Some(&err),
+            ),
+        }
     }
 
     fn stop_recording(&mut self) -> vidshrink_instance::control::Reply {
-        vidshrink_instance::control::Reply::failure(
-            vidshrink_instance::control::errors::UNSUPPORTED,
-            Some("RecorderNotWired"),
-        )
+        if self.app.recorder_countdown_until.is_some() {
+            self.app.cancel_recorder_countdown(self.cx);
+            return vidshrink_instance::control::Reply::success(self.status());
+        }
+        let snap = self.app.recorder_worker.snapshot();
+        if snap.phase == RecorderPhase::Idle {
+            return vidshrink_instance::control::Reply::failure(
+                vidshrink_instance::control::errors::NOT_READY,
+                Some("NotRecording"),
+            );
+        }
+        self.app.recorder_worker.finish();
+        self.cx.notify();
+        vidshrink_instance::control::Reply::success(self.status())
     }
 
     fn submit_shrink(&mut self, path: &str, target_mb: u32) -> bool {
@@ -1505,6 +1544,7 @@ impl Render for VidShrinkApp {
             compare_active = cmp.playing || cmp.seeking;
         }
 
+        let recorder_active = self.tick_recorder(cx);
         if self.bench.is_none() {
             self.sleep_blocker
                 .set_active(SleepOwner::Player, self.player_playing);
@@ -1518,6 +1558,8 @@ impl Render for VidShrinkApp {
                 SleepOwner::Editor,
                 self.editor_playing || editor_export_running,
             );
+            self.sleep_blocker
+                .set_active(SleepOwner::Recorder, recorder_active);
         }
 
         let osd_active = self.osd.as_ref().is_some_and(|(_, exp)| now < *exp);
@@ -1643,10 +1685,7 @@ impl Render for VidShrinkApp {
             AppTab::Editor => self.render_editor_tab(cx),
             AppTab::Shrink => self.render_shrink_tab(cx),
             AppTab::Convert => self.render_convert_tab(cx),
-            AppTab::Recorder => self.render_placeholder_tab(
-                &self.strings.t("main.tab.recorder"),
-                &crate::i18n::tr("rust.ui.app.recorder_placeholder"),
-            ),
+            AppTab::Recorder => self.render_recorder_tab(cx),
             AppTab::Settings => self.render_settings_tab(cx),
         };
 
@@ -2091,7 +2130,7 @@ fn slider_step_row(
 }
 
 fn action_button(
-    id: &'static str,
+    id: impl Into<gpui::ElementId>,
     label: impl Into<SharedString>,
     primary: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
@@ -2101,7 +2140,7 @@ fn action_button(
 }
 
 fn action_button_aria(
-    id: &'static str,
+    id: impl Into<gpui::ElementId>,
     label: impl Into<SharedString>,
     aria_label: impl Into<SharedString>,
     primary: bool,

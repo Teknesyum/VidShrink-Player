@@ -495,5 +495,21 @@
   "rust.ui.shrink.output_dir_failed": "Çıktı klasörü oluşturulamadı: {0}",
   "rust.ui.shrink.output_same_as_input": "Çıktı, kaynak dosyanın kendisi olamaz.",
   "rust.ui.shrink.disk_space_low": "Diskte en az {0} MB boş yer gerekiyor (mevcut: {1} MB).",
-  "rust.ui.shrink.canceled_clean": "İşlem iptal edildi; yarım dosya bırakılmadı."
+  "rust.ui.shrink.canceled_clean": "İşlem iptal edildi; yarım dosya bırakılmadı.",
+  "rust.ui.recorder.val_audio_needed": "Yalnız ses kaydı için en az bir ses girişi seçin.",
+  "rust.ui.recorder.val_audio_no_gif": "Yalnız ses kaydı GIF biçimine yazılamaz.",
+  "rust.ui.recorder.val_window_required": "Önce kaydedilecek bir pencere seçin.",
+  "rust.ui.recorder.val_device_required": "Önce bir kamera veya yakalama kartı seçin.",
+  "rust.ui.recorder.val_fps_invalid": "Kare hızı geçerli aralıkta değil.",
+  "rust.ui.recorder.finishing": "Teslim ediliyor...",
+  "rust.ui.recorder.cancel_delivery": "Teslimi iptal et",
+  "rust.ui.recorder.undelivered": "Teslim bekliyor",
+  "rust.ui.recorder.retry_delivery": "Teslimi yeniden dene",
+  "rust.ui.recorder.undelivered_note": "Kayıt teslim edilemedi ama duruyor. Yeniden deneyin ya da silin.",
+  "rust.ui.recorder.ptt_hold": "Mikrofon Açık (Kapat)",
+  "rust.ui.recorder.ptt_muted": "Mikrofon Kapalı (Konuş)",
+  "rust.ui.recorder.scale_original": "Orijinal",
+  "rust.ui.recorder.scale_title": "Ölçek",
+  "rust.ui.recorder.dismiss": "Gizle",
+  "rust.ui.recorder.mark_count": "İşaret: {0}"
 }

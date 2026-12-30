@@ -20,6 +20,7 @@ vidshrink-ffmpeg.workspace = true
 vidshrink-instance = { path = "../vidshrink-instance" }
 vidshrink-locales = { path = "../vidshrink-locales" }
 vidshrink-mpv.workspace = true
+vidshrink-recorder = { path = "../vidshrink-recorder" }
 vidshrink-ui.workspace = true
 vidshrink-update.workspace = true
 

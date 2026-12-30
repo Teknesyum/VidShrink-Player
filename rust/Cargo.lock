@@ -5036,6 +5036,7 @@ dependencies = [
  "vidshrink-instance",
  "vidshrink-locales",
  "vidshrink-mpv",
+ "vidshrink-recorder",
  "vidshrink-resource",
  "vidshrink-setup",
  "vidshrink-ui",
