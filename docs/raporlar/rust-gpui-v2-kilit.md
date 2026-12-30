@@ -483,3 +483,60 @@ Beş düzeltme ve `Live` üstündeki üretim bağdaştırıcısı kodda yerinde.
 `vidshrink_core::subtitles` altında: `movie_hash` (altyazı aramasında kullanılan dosya özeti), `extraction` (altyazı izini dosyaya çıkarma komutu), `foreign_audio` (filmin yalnız yabancı konuşulan yerlerini çeviren izi bulma). C# testlerindeki durumlar Rust'ta aynı sonucu veriyor.
 
 Kalan altyazı parçaları: `SubtitleCharset`, `SubtitleSession`, `OpenSubtitlesProvider`. `foreign_audio` için ffprobe paket sayımı ve komut satırı bayrağı henüz bağlı değil.
+
+## Dokuzuncu tur (2026-12-30)
+
+### `ag/ayar-ve-pencere` denetimi (`a9aacc24f`)
+
+Altı madde yerinde: güncelleme ayarı, gömülü metinler, anahtarlar, kuyruk ayarı, disk ve duraklatma, tek örnek ve yeni pencere. Denetimde düzeltilenler: ikinci kopya açılınca pencere öne gelmiyordu; dış komutla küçültme kullanıcının kuyruğunu eziyordu; yeni pencerenin veri klasörü kapanışta siliniyordu; dil değiştiren test başka testle yarışıyordu.
+
+### `codex/kayit-ses` denetimi (`3ac5e730f`)
+
+Sistem sesi (genel ve uygulama başına), bas-konuş ve ekran görüntüsü C# ile karşılaştırıldı. Düzeltilen tek sapma: seçilen uygulama susunca ses kaydı yeniden açılıyor ve "değişti" durumu veriyordu; artık süreç kapanana kadar açık kalıyor. Dört canlı test geçti (masaüstü, tekrar, bas-konuş, sistem sesi). Denenmedi: kayıt sürerken aygıt çıkarma, uzun süreli ses-görüntü eşzamanı, gerçek kamera karesi, macOS ve Linux.
+
+İki dal `3ac5e730f` içinde birleşik: fmt ve clippy temiz, 393 test yeşil.
+
+### Sıradaki işler
+
+- **Antigravity, `ag/kaydedici-sekmesi`** (büyük): Kaydedici sekmesi. Görev: `docs/isler/2026-12-30-kaydedici-sekmesi/`.
+- **Codex, `codex/kayit-yardimcilari`** (orta): ses çalan uygulamalar, ses seviyesi, genel kısayollar, tıklama ve tuş olayları, yakalamadan gizleme. Görev: `docs/isler/2026-12-30-kayit-yardimcilari/`.
+- **Claude, `claude/tur16`:** `SubtitleCharset`, `SubtitleSession`, `OpenSubtitlesProvider`, `foreign_audio` bağlantısı.
+
+Bölüşme 5 saatlik kalan limite göre: Antigravity %100, Claude %84, Codex %67.
+
+### Altyazı, ikinci parça (`claude/tur16`)
+
+- `vidshrink_core::subtitles::charset`: altyazı dosyasının karakter kodlaması. 282 dosya örneği ve 42 dil C# ile aynı sonucu veriyor.
+- `vidshrink-subtitles` (yeni sandık): OpenSubtitles oturumu, araması ve indirmesi. 73 örnekte giden istekler, sonuç ve kasada kalan oturum C# ile aynı. Oturum dosyası 0.0.3 ile ortak.
+- `vidshrink_ffmpeg::ffprobe::find_foreign_audio`: işaretli iz varsa dosyayı taramaz, yoksa altyazı paketlerini sayar.
+
+C#'tan bilerek ayrılan yer: altyazının dil kodu dosya adına yalnız harf, rakam, `-` ve `_` ile girer; var olan dosyanın üstüne yarışta da yazılmaz.
+
+Denenmeyen: gerçek OpenSubtitles hesabı ve sunucusu, macOS. Bağlı olmayan: `--altyazi-tara` bayrağı (Rust komut satırında altyazı gömme seçeneği yok) ve arayüz.
+
+### Çalma listesi ailesi (`claude/tur17`)
+
+- `vidshrink_core::playlist`: M3U, PLS, WPL, ZPL ve ASX okuma, M3U8 yazma, istasyon başlığı, liste adı temizleme.
+- `vidshrink_core::hls_variants`: HLS yayınının kalite seçenekleri.
+- `vidshrink_ffmpeg::playlists`: dosya okuma ve yazma, adlı listeler (kaydet, yeniden adlandır, sil, içe ve dışa aktar), bırakılan dosya ve klasörlerden video toplama.
+
+91 örnek C# ile aynı sonucu veriyor. Adlı listelerin klasörü ve dosya biçimi 0.0.3 ile ortak.
+
+C#'tan bilerek ayrılan yer: adlı liste işlemleri boş dönmek yerine nedenini söylüyor (ad geçersiz, liste boş, ad dolu, bulunamadı).
+
+Arayüzde bağlı değil: `vidshrink-app` içindeki `playlist.rs` kendi kısa listesini kullanıyor, bu modüle geçmeli. Dosya işlemleri testi Linux'ta CI'da koşuyor; macOS denenmedi.
+
+### Kaynak parçaları (`claude/tur18`)
+
+- `vidshrink_core::titles`: DVD, Blu-ray ve TS başlıkları, ana içerik ve süre süzgeci. `ffprobe` yoklaması başlıkları artık `MediaInfo.titles` içinde veriyor.
+- `vidshrink_core::image_sequence` ve `vidshrink_ffmpeg::sources`: resim dizisini tanıma, klasör bırakma, diziyi video gibi açma.
+- `vidshrink_core::manual_crop`: ekranda çizilen kırpma çerçevesi, taşıma, kaynak pikseline çevirme.
+- `vidshrink_core::loudness` ve `sources::measure_loudness`: ses yüksekliği ölçümü.
+- `vidshrink_core::media_report`: dosya bilgisi penceresinin metni, 42 dilin sayı biçimiyle.
+- `vidshrink_core::reservations`: aynı anda koşan iki işin aynı çıktı adını almaması.
+
+491 yeni örnek ve 80 başlıklı yoklama örneği C# ile aynı sonucu veriyor; önceki 400 yoklama satırı değişmedi.
+
+C#'tan bilerek ayrılan yer: C#'ın istisna fırlattığı iki girdide Rust çökmüyor (Latin dışı rakamlı dosya adı, çerçevenin dışına taşan kırpmayı taşıma).
+
+Bağlı olmayan: arayüz, komut satırındaki `--title` ailesi, çıktıya kaynağın tarihini taşıma (`KaynakTarihi`).

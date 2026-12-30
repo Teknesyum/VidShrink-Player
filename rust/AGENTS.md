@@ -12,8 +12,9 @@ Plan: `docs/raporlar/tam-rust-gecisi-analizi.md`, kararlar: `docs/raporlar/rust-
 - `vidshrink-resource`: exe'lerin simgesi, manifesti ve sürüm bilgisi (`build.rs`); sürüm `VIDSHRINK_RELEASE_VERSION`dan. `.cargo/config.toml` VC çalışma zamanını gömer.
 - Paket: `tools/rust-paket` (`Kabuk.ps1`, `Paketle.ps1`), denemesi `rust-paket.yml`. `app/package-files.json` paketin listesidir; başlatıcı listeden düşen dosyayı siler.
 - `vidshrink-locales`: 42 dilin gömülü metni (`src/VidShrink.App/Locales`ten derlenir); başlık, sayı ve tarih kuralı `core::locale`de. `locale/cultures.jsonl` elle düzenlenmez: `VidShrink.CevapAnahtari <klasör> kultur`.
+- `vidshrink-subtitles`: OpenSubtitles araması ve indirmesi, oturum kasası (Windows'ta DPAPI; dosya 0.0.3 ile ortak). `Session` ve `Request` hata çıktısına bilet ya da anahtar yazmaz.
 - `vidshrink-cli`: `vidshrink kucult <dosya> --hedef <MB>`. Arayüzün çağrı sırası da buradaki `shrink` ile aynıdır.
-- `vidshrink-mpv`, `vidshrink-ui`, `vidshrink-app`: Antigravity. `core`, `ffmpeg`, `cli`, `update`, `launcher`, `locales`, `setup`, `resource`, `instance`: Claude. `vidshrink-recorder`: Codex. Lider Claude; güncel iş bölümü kilit belgesinin son turunda.
+- `vidshrink-mpv`, `vidshrink-ui`, `vidshrink-app`: Antigravity. `core`, `ffmpeg`, `cli`, `update`, `launcher`, `locales`, `setup`, `resource`, `instance`, `subtitles`: Claude. `vidshrink-recorder`: Codex. Lider Claude; güncel iş bölümü kilit belgesinin son turunda.
 - Çekirdekte `.round()` ve ham ondalık biçimleme yok: `core::sayi` kullanılır (C# `Math.Round` çifte yuvarlar).
 - Çekirdekte `.powf()` yok: `core::sayi::us` kullanılır (iyileştirici `2^x`i değiştirir, yayın derlemesi C#'tan son basamakta kayar).
 - Cevap anahtarı `crates/vidshrink-core/tests/veri/`. Elle düzenlenmez, `tools/VidShrink.CevapAnahtari` üretir.

@@ -1,4 +1,5 @@
 use crate::sayi::{bicim, yuvarla};
+use crate::titles::SourceTitle;
 use serde::{Deserialize, Serialize};
 
 pub const MEGABAYT: f64 = 1_000_000.0;
@@ -167,6 +168,7 @@ pub struct MediaInfo {
     pub par_num: i32,
     pub par_den: i32,
     pub sequence: Option<ImageSequence>,
+    pub titles: Vec<SourceTitle>,
 }
 
 impl Default for MediaInfo {
@@ -210,6 +212,7 @@ impl Default for MediaInfo {
             par_num: 1,
             par_den: 1,
             sequence: None,
+            titles: Vec::new(),
         }
     }
 }

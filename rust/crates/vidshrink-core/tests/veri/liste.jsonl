@@ -1,0 +1,91 @@
+{"tur":"oku","uzanti":"m3u","metin":"","klasor":"C:\\Müzik\\Liste","sonuc":[],"baslik":null}
+{"tur":"oku","uzanti":"m3u","metin":"#EXTM3U\n","klasor":"C:\\Müzik\\Liste","sonuc":[],"baslik":null}
+{"tur":"oku","uzanti":"m3u8","metin":"\uFEFF#EXTM3U\r\n#EXTINF:12,Ad\r\nbir.mp4\r\n  iki.mkv  \r\n\r\nBIR.MP4\r\n","klasor":"C:\\Müzik\\Liste","sonuc":["C:\\Müzik\\Liste\\bir.mp4","C:\\Müzik\\Liste\\iki.mkv"],"baslik":null}
+{"tur":"oku","uzanti":"m3u","metin":"alt/üç.mp4\nalt\\dört.mp4\n..\\beş.mp4\n../../altı.mp4\n../../../../yedi.mp4\n./sekiz.mp4\nalt/./x/../dokuz.mp4","klasor":"C:\\Müzik\\Liste","sonuc":["C:\\Müzik\\Liste\\alt\\üç.mp4","C:\\Müzik\\Liste\\alt\\dört.mp4","C:\\Müzik\\beş.mp4","C:\\altı.mp4","C:\\yedi.mp4","C:\\Müzik\\Liste\\sekiz.mp4","C:\\Müzik\\Liste\\alt\\dokuz.mp4"],"baslik":null}
+{"tur":"oku","uzanti":"m3u","metin":"D:\\Film\\a.mp4\nd:/film/A.mp4\n\\\\sunucu\\pay\\b.mp4\n//sunucu/pay/B.mp4\n\\\\sunucu\\pay\\..\\..\\c.mp4","klasor":"C:\\Müzik\\Liste","sonuc":["D:\\Film\\a.mp4","\\\\sunucu\\pay\\b.mp4","\\\\sunucu\\pay\\c.mp4"],"baslik":null}
+{"tur":"oku","uzanti":"m3u","metin":"http://ornek.com/a.mp4\nHTTP://ornek.com/b.m3u8?x=1&y=2\nhttps://\nhttp:yol\nhttp://bos luk/a.mp4\nrtsp://k:s@h:554/x\nudp://@239.0.0.1:1234\nmms://h/a.wma","klasor":"C:\\Müzik\\Liste","sonuc":["http://ornek.com/a.mp4","HTTP://ornek.com/b.m3u8?x=1&y=2","C:\\Müzik\\Liste\\https:\\","C:\\Müzik\\Liste\\http:yol","C:\\Müzik\\Liste\\http:\\bos luk\\a.mp4","rtsp://k:s@h:554/x","udp://@239.0.0.1:1234","mms://h/a.wma"],"baslik":null}
+{"tur":"oku","uzanti":"m3u","metin":"Sanatçı: Parça.mp3\nAC: DC.mp3\nab:cd.mp3\na+b:c.mp3\n1a:b.mp3\nfoo_bar:x.mp3","klasor":"C:\\Müzik\\Liste","sonuc":["C:\\Müzik\\Liste\\Sanatçı: Parça.mp3","AC: DC.mp3","ab:cd.mp3","a+b:c.mp3","C:\\Müzik\\Liste\\1a:b.mp3","C:\\Müzik\\Liste\\foo_bar:x.mp3"],"baslik":null}
+{"tur":"oku","uzanti":"m3u","metin":"file:///C:/M%C3%BCzik/a%20b.mp4\nfile://sunucu/pay/x%23y.mp4\nFILE:///D:/q.mp4\nfile:///C:/a.mp4#son\nfile:///C:/100%25.mp4\nfile:///C:/a%zz.mp4","klasor":"C:\\Müzik\\Liste","sonuc":["C:\\Müzik\\a b.mp4","\\\\sunucu\\pay\\x#y.mp4","D:\\q.mp4","C:\\a.mp4","C:\\100%.mp4","C:\\a%zz.mp4"],"baslik":null}
+{"tur":"oku","uzanti":"m3u","metin":"başka.m3u8\nic.PLS\nhttp://h/ic.m3u8\nson.mp4\nson.mp4.\nnokta. \nal?t.mp4\nyıldız*.mp4","klasor":"C:\\Müzik\\Liste","sonuc":["http://h/ic.m3u8","C:\\Müzik\\Liste\\son.mp4","C:\\Müzik\\Liste\\nokta","C:\\Müzik\\Liste\\al?t.mp4","C:\\Müzik\\Liste\\yıldız*.mp4"],"baslik":null}
+{"tur":"oku","uzanti":"m3u","metin":"# yorum\n#EXTINF\n #boşluklu yorum\n.gizli.mp4\nx\t.mp4\n%20.mp4","klasor":"C:\\Müzik\\Liste","sonuc":["C:\\Müzik\\Liste\\.gizli.mp4","C:\\Müzik\\Liste\\x\t.mp4","C:\\Müzik\\Liste\\%20.mp4"],"baslik":null}
+{"tur":"oku","uzanti":"bilinmeyen","metin":"bir.mp4","klasor":"C:\\Müzik\\Liste","sonuc":["C:\\Müzik\\Liste\\bir.mp4"],"baslik":null}
+{"tur":"oku","uzanti":"","metin":"bir.mp4","klasor":"C:\\Müzik\\Liste","sonuc":["C:\\Müzik\\Liste\\bir.mp4"],"baslik":null}
+{"tur":"oku","uzanti":"M3U","metin":"bir.mp4\rbir2.mp4","klasor":"C:\\Müzik\\Liste","sonuc":["C:\\Müzik\\Liste\\bir.mp4\rbir2.mp4"],"baslik":null}
+{"tur":"oku","uzanti":"pls","metin":"[playlist]\nFile2=iki.mp4\nFile1=bir.mp4\nTitle1=Bir\nNumberOfEntries=2\nVersion=2","klasor":"C:\\Müzik\\Liste","sonuc":["C:\\Müzik\\Liste\\bir.mp4","C:\\Müzik\\Liste\\iki.mp4"],"baslik":"Bir"}
+{"tur":"oku","uzanti":"PLS","metin":"file1 = a.mp4 \r\nFILE10=on.mp4\r\nFile9=dokuz.mp4\r\nFile1=son.mp4\r\nFile=yok.mp4\r\nFile99999999999=tasma.mp4\r\nxFile3=yok.mp4\r\nFile4=\r\nFile5=a=b.mp4\r\nFile-6=x.mp4","klasor":"C:\\Müzik\\Liste","sonuc":["C:\\Müzik\\Liste\\son.mp4","C:\\Müzik\\Liste\\a=b.mp4","C:\\Müzik\\Liste\\dokuz.mp4","C:\\Müzik\\Liste\\on.mp4"],"baslik":null}
+{"tur":"oku","uzanti":"pls","metin":"File1=http://radyo.com:8000/\nTitle1=Radyo\nLength1=-1","klasor":"C:\\Müzik\\Liste","sonuc":["http://radyo.com:8000/"],"baslik":"Radyo"}
+{"tur":"oku","uzanti":"wpl","metin":"<?wpl version=\"1.0\"?><smil><body><seq><media src=\"a &amp; b.mp4\"/><media cid=\"{1}\" src='..\\tek&apos;li.mp4' /><MEDIA SRC = \"c.mp4\"></seq></body></smil>","klasor":"C:\\Müzik\\Liste","sonuc":["C:\\Müzik\\Liste\\a & b.mp4","C:\\Müzik\\tek'li.mp4","C:\\Müzik\\Liste\\c.mp4"],"baslik":null}
+{"tur":"oku","uzanti":"zpl","metin":"<media data-src=\"d.mp4\"/><mediax src=\"yok.mp4\"/><media src=yok.mp4/><media src=\"\"/><media a=\"1>2\" src=\"yok2.mp4\"/><media src=\"x>y.mp4\"/><media asrc=\"yok3.mp4\" src=\"var.mp4\"/>","klasor":"C:\\Müzik\\Liste","sonuc":["C:\\Müzik\\Liste\\d.mp4","C:\\Müzik\\Liste\\x>y.mp4","C:\\Müzik\\Liste\\var.mp4"],"baslik":null}
+{"tur":"oku","uzanti":"wpl","metin":"<media src=\"&#252;.mp4\"/><media src=\"&#xFC;b.mp4\"/><media src=\"&lt;&gt;&quot;.mp4\"/><media src=\"&bilinmez;.mp4\"/><media src=\"&amp;amp;.mp4\"/><media src=\"a&b.mp4\"/><media src=\"&#1F;x.mp4\"/><media src=\"kapanmaz.mp4","klasor":"C:\\Müzik\\Liste","sonuc":["C:\\Müzik\\Liste\\ü.mp4","C:\\Müzik\\Liste\\üb.mp4","C:\\Müzik\\Liste\\<>\".mp4","C:\\Müzik\\Liste\\&bilinmez;.mp4","C:\\Müzik\\Liste\\&amp;.mp4","C:\\Müzik\\Liste\\a&b.mp4","C:\\Müzik\\Liste\\&#1F;x.mp4"],"baslik":null}
+{"tur":"oku","uzanti":"asx","metin":"<asx version=\"3.0\"><entry><ref href=\"http://h/a.asf\"/></entry><ENTRY><REF HREF='b.wmv'/></ENTRY><entryref href=\"yok.asx\"/></asx>","klasor":"C:\\Müzik\\Liste","sonuc":["http://h/a.asf","C:\\Müzik\\Liste\\b.wmv"],"baslik":null}
+{"tur":"oku","uzanti":"wax","metin":"<ref href=\"a.wma\"/>","klasor":"C:\\Müzik\\Liste","sonuc":["C:\\Müzik\\Liste\\a.wma"],"baslik":null}
+{"tur":"oku","uzanti":"wvx","metin":"<ref\n  href=\"a.wmv\"/>","klasor":"C:\\Müzik\\Liste","sonuc":["C:\\Müzik\\Liste\\a.wmv"],"baslik":null}
+{"tur":"oku","uzanti":"wmx","metin":"<ref href = 'a.wmv'/>","klasor":"C:\\Müzik\\Liste","sonuc":["C:\\Müzik\\Liste\\a.wmv"],"baslik":null}
+{"tur":"baslik","metin":"Title1=Tek","baslik":null}
+{"tur":"baslik","metin":"File1=\nTitle1=Boş yol","baslik":null}
+{"tur":"baslik","metin":"File1=a\nTitle1=","baslik":null}
+{"tur":"baslik","metin":"File2=b\nTitle2=İki\nFile1=a","baslik":null}
+{"tur":"baslik","metin":"File3=c\nTitle3= Üç \nFile5=e\nTitle5=Beş","baslik":"Üç"}
+{"tur":"baslik","metin":"TITLE1=Büyük\nfile1=a","baslik":"Büyük"}
+{"tur":"baslik","metin":"File1=a\nTitle1=Eski\nTitle1=Yeni","baslik":"Yeni"}
+{"tur":"baslik","metin":"\uFEFFFile1=a\nTitle1 = Ad = değer","baslik":"Ad = değer"}
+{"tur":"yaz","klasor":"C:\\Müzik\\Liste","girdi":[],"sonuc":"#EXTM3U\n"}
+{"tur":"yaz","klasor":"","girdi":[],"sonuc":"#EXTM3U\n"}
+{"tur":"yaz","klasor":"\\\\s\\p","girdi":[],"sonuc":"#EXTM3U\n"}
+{"tur":"yaz","klasor":"C:\\","girdi":[],"sonuc":"#EXTM3U\n"}
+{"tur":"yaz","klasor":"C:\\Müzik\\Liste","girdi":[{"path":"C:\\Müzik\\Liste\\a.mp4","seconds":null,"title":null},{"path":"c:\\müzik\\liste\\Alt\\b.c.mkv","seconds":12.5,"title":null},{"path":"C:\\Müzik\\c.mp4","seconds":13.5,"title":"Ad\r\nsoyad"},{"path":"D:\\d.mp4","seconds":0,"title":""}],"sonuc":"#EXTM3U\n#EXTINF:-1,a\na.mp4\n#EXTINF:12,b.c\nAlt/b.c.mkv\n#EXTINF:14,Ad  soyad\nC:\\Müzik\\c.mp4\nD:\\d.mp4\n"}
+{"tur":"yaz","klasor":"","girdi":[{"path":"C:\\Müzik\\Liste\\a.mp4","seconds":null,"title":null},{"path":"c:\\müzik\\liste\\Alt\\b.c.mkv","seconds":12.5,"title":null},{"path":"C:\\Müzik\\c.mp4","seconds":13.5,"title":"Ad\r\nsoyad"},{"path":"D:\\d.mp4","seconds":0,"title":""}],"sonuc":"#EXTM3U\n#EXTINF:-1,a\nC:\\Müzik\\Liste\\a.mp4\n#EXTINF:12,b.c\nc:\\müzik\\liste\\Alt\\b.c.mkv\n#EXTINF:14,Ad  soyad\nC:\\Müzik\\c.mp4\nD:\\d.mp4\n"}
+{"tur":"yaz","klasor":"\\\\s\\p","girdi":[{"path":"C:\\Müzik\\Liste\\a.mp4","seconds":null,"title":null},{"path":"c:\\müzik\\liste\\Alt\\b.c.mkv","seconds":12.5,"title":null},{"path":"C:\\Müzik\\c.mp4","seconds":13.5,"title":"Ad\r\nsoyad"},{"path":"D:\\d.mp4","seconds":0,"title":""}],"sonuc":"#EXTM3U\n#EXTINF:-1,a\nC:\\Müzik\\Liste\\a.mp4\n#EXTINF:12,b.c\nc:\\müzik\\liste\\Alt\\b.c.mkv\n#EXTINF:14,Ad  soyad\nC:\\Müzik\\c.mp4\nD:\\d.mp4\n"}
+{"tur":"yaz","klasor":"C:\\","girdi":[{"path":"C:\\Müzik\\Liste\\a.mp4","seconds":null,"title":null},{"path":"c:\\müzik\\liste\\Alt\\b.c.mkv","seconds":12.5,"title":null},{"path":"C:\\Müzik\\c.mp4","seconds":13.5,"title":"Ad\r\nsoyad"},{"path":"D:\\d.mp4","seconds":0,"title":""}],"sonuc":"#EXTM3U\n#EXTINF:-1,a\nMüzik/Liste/a.mp4\n#EXTINF:12,b.c\nmüzik/liste/Alt/b.c.mkv\n#EXTINF:14,Ad  soyad\nMüzik/c.mp4\nD:\\d.mp4\n"}
+{"tur":"yaz","klasor":"C:\\Müzik\\Liste","girdi":[{"path":"C:\\Müzik\\Liste\\#a.mp4","seconds":null,"title":null},{"path":"C:\\Müzik\\Liste\\ boşluk.mp4","seconds":-3,"title":null},{"path":"C:\\Müzik\\Listem\\e.mp4","seconds":null,"title":null},{"path":"C:\\Müzik\\Liste","seconds":null,"title":null},{"path":"göreli.mp4","seconds":1.49,"title":null}],"sonuc":"#EXTM3U\n#EXTINF:-1,#a\n./#a.mp4\n#EXTINF:-1,boşluk\n./ boşluk.mp4\n#EXTINF:-1,e\nC:\\Müzik\\Listem\\e.mp4\n#EXTINF:-1,Liste\nC:\\Müzik\\Liste\n#EXTINF:1,göreli\ngöreli.mp4\n"}
+{"tur":"yaz","klasor":"","girdi":[{"path":"C:\\Müzik\\Liste\\#a.mp4","seconds":null,"title":null},{"path":"C:\\Müzik\\Liste\\ boşluk.mp4","seconds":-3,"title":null},{"path":"C:\\Müzik\\Listem\\e.mp4","seconds":null,"title":null},{"path":"C:\\Müzik\\Liste","seconds":null,"title":null},{"path":"göreli.mp4","seconds":1.49,"title":null}],"sonuc":"#EXTM3U\n#EXTINF:-1,#a\nC:\\Müzik\\Liste\\#a.mp4\n#EXTINF:-1,boşluk\nC:\\Müzik\\Liste\\ boşluk.mp4\n#EXTINF:-1,e\nC:\\Müzik\\Listem\\e.mp4\n#EXTINF:-1,Liste\nC:\\Müzik\\Liste\n#EXTINF:1,göreli\ngöreli.mp4\n"}
+{"tur":"yaz","klasor":"\\\\s\\p","girdi":[{"path":"C:\\Müzik\\Liste\\#a.mp4","seconds":null,"title":null},{"path":"C:\\Müzik\\Liste\\ boşluk.mp4","seconds":-3,"title":null},{"path":"C:\\Müzik\\Listem\\e.mp4","seconds":null,"title":null},{"path":"C:\\Müzik\\Liste","seconds":null,"title":null},{"path":"göreli.mp4","seconds":1.49,"title":null}],"sonuc":"#EXTM3U\n#EXTINF:-1,#a\nC:\\Müzik\\Liste\\#a.mp4\n#EXTINF:-1,boşluk\nC:\\Müzik\\Liste\\ boşluk.mp4\n#EXTINF:-1,e\nC:\\Müzik\\Listem\\e.mp4\n#EXTINF:-1,Liste\nC:\\Müzik\\Liste\n#EXTINF:1,göreli\ngöreli.mp4\n"}
+{"tur":"yaz","klasor":"C:\\","girdi":[{"path":"C:\\Müzik\\Liste\\#a.mp4","seconds":null,"title":null},{"path":"C:\\Müzik\\Liste\\ boşluk.mp4","seconds":-3,"title":null},{"path":"C:\\Müzik\\Listem\\e.mp4","seconds":null,"title":null},{"path":"C:\\Müzik\\Liste","seconds":null,"title":null},{"path":"göreli.mp4","seconds":1.49,"title":null}],"sonuc":"#EXTM3U\n#EXTINF:-1,#a\nMüzik/Liste/#a.mp4\n#EXTINF:-1,boşluk\nMüzik/Liste/ boşluk.mp4\n#EXTINF:-1,e\nMüzik/Listem/e.mp4\n#EXTINF:-1,Liste\nMüzik/Liste\n#EXTINF:1,göreli\ngöreli.mp4\n"}
+{"tur":"yaz","klasor":"C:\\Müzik\\Liste","girdi":[{"path":"http://h/a.mp4","seconds":null,"title":null},{"path":"http://h/b.mp4","seconds":61.2,"title":null},{"path":"http://h/c.mp4","seconds":null,"title":" Radyo "},{"path":"\\\\s\\p\\f.mp4","seconds":0.4,"title":null},{"path":"C:\\Müzik\\Liste\\.mp4","seconds":null,"title":null},{"path":"C:\\Müzik\\Liste\\uzantisiz","seconds":null,"title":null}],"sonuc":"#EXTM3U\nhttp://h/a.mp4\n#EXTINF:61,\nhttp://h/b.mp4\n#EXTINF:-1,Radyo\nhttp://h/c.mp4\n#EXTINF:0,f\n\\\\s\\p\\f.mp4\n.mp4\n#EXTINF:-1,uzantisiz\nuzantisiz\n"}
+{"tur":"yaz","klasor":"","girdi":[{"path":"http://h/a.mp4","seconds":null,"title":null},{"path":"http://h/b.mp4","seconds":61.2,"title":null},{"path":"http://h/c.mp4","seconds":null,"title":" Radyo "},{"path":"\\\\s\\p\\f.mp4","seconds":0.4,"title":null},{"path":"C:\\Müzik\\Liste\\.mp4","seconds":null,"title":null},{"path":"C:\\Müzik\\Liste\\uzantisiz","seconds":null,"title":null}],"sonuc":"#EXTM3U\nhttp://h/a.mp4\n#EXTINF:61,\nhttp://h/b.mp4\n#EXTINF:-1,Radyo\nhttp://h/c.mp4\n#EXTINF:0,f\n\\\\s\\p\\f.mp4\nC:\\Müzik\\Liste\\.mp4\n#EXTINF:-1,uzantisiz\nC:\\Müzik\\Liste\\uzantisiz\n"}
+{"tur":"yaz","klasor":"\\\\s\\p","girdi":[{"path":"http://h/a.mp4","seconds":null,"title":null},{"path":"http://h/b.mp4","seconds":61.2,"title":null},{"path":"http://h/c.mp4","seconds":null,"title":" Radyo "},{"path":"\\\\s\\p\\f.mp4","seconds":0.4,"title":null},{"path":"C:\\Müzik\\Liste\\.mp4","seconds":null,"title":null},{"path":"C:\\Müzik\\Liste\\uzantisiz","seconds":null,"title":null}],"sonuc":"#EXTM3U\nhttp://h/a.mp4\n#EXTINF:61,\nhttp://h/b.mp4\n#EXTINF:-1,Radyo\nhttp://h/c.mp4\n#EXTINF:0,f\nf.mp4\nC:\\Müzik\\Liste\\.mp4\n#EXTINF:-1,uzantisiz\nC:\\Müzik\\Liste\\uzantisiz\n"}
+{"tur":"yaz","klasor":"C:\\","girdi":[{"path":"http://h/a.mp4","seconds":null,"title":null},{"path":"http://h/b.mp4","seconds":61.2,"title":null},{"path":"http://h/c.mp4","seconds":null,"title":" Radyo "},{"path":"\\\\s\\p\\f.mp4","seconds":0.4,"title":null},{"path":"C:\\Müzik\\Liste\\.mp4","seconds":null,"title":null},{"path":"C:\\Müzik\\Liste\\uzantisiz","seconds":null,"title":null}],"sonuc":"#EXTM3U\nhttp://h/a.mp4\n#EXTINF:61,\nhttp://h/b.mp4\n#EXTINF:-1,Radyo\nhttp://h/c.mp4\n#EXTINF:0,f\n\\\\s\\p\\f.mp4\nMüzik/Liste/.mp4\n#EXTINF:-1,uzantisiz\nMüzik/Liste/uzantisiz\n"}
+{"tur":"ad","ad":null,"sonuc":null}
+{"tur":"ad","ad":"","sonuc":null}
+{"tur":"ad","ad":"  ","sonuc":null}
+{"tur":"ad","ad":"Liste","sonuc":"Liste"}
+{"tur":"ad","ad":" Akşam ","sonuc":"Akşam"}
+{"tur":"ad","ad":"a/b\\c:d","sonuc":"a_b_c_d"}
+{"tur":"ad","ad":"...","sonuc":null}
+{"tur":"ad","ad":"___","sonuc":null}
+{"tur":"ad","ad":"_._","sonuc":null}
+{"tur":"ad","ad":"ad...","sonuc":"ad"}
+{"tur":"ad","ad":"ad . . ","sonuc":"ad"}
+{"tur":"ad","ad":"CON","sonuc":"_CON"}
+{"tur":"ad","ad":"con.txt","sonuc":"_con.txt"}
+{"tur":"ad","ad":"com1","sonuc":"_com1"}
+{"tur":"ad","ad":"COM10","sonuc":"COM10"}
+{"tur":"ad","ad":"lpt9 .x","sonuc":"_lpt9 .x"}
+{"tur":"ad","ad":"nul ","sonuc":"_nul"}
+{"tur":"ad","ad":"aux","sonuc":"_aux"}
+{"tur":"ad","ad":"a\tb","sonuc":"a_b"}
+{"tur":"ad","ad":"a\u0085b","sonuc":"a_b"}
+{"tur":"ad","ad":"<>|?*\"","sonuc":null}
+{"tur":"ad","ad":"a?","sonuc":"a_"}
+{"tur":"ad","ad":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","sonuc":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}
+{"tur":"ad","ad":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","sonuc":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}
+{"tur":"ad","ad":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx. yz","sonuc":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}
+{"tur":"ad","ad":"şşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşş","sonuc":"şşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşşş"}
+{"tur":"ad","ad":"\uD83C\uDFAC film","sonuc":"\uD83C\uDFAC film"}
+{"tur":"ad","ad":".gizli","sonuc":".gizli"}
+{"tur":"hls","metin":"","sonuc":[]}
+{"tur":"hls","metin":"#EXTM3U\na.ts","sonuc":[]}
+{"tur":"hls","metin":"#EXT-X-STREAM-INF:BANDWIDTH=1280000,RESOLUTION=1280x720\na\n#EXT-X-STREAM-INF:BANDWIDTH=2560000,RESOLUTION=1920X1080\nb\n#EXT-X-STREAM-INF:BANDWIDTH=640000\nc","sonuc":[{"bandwidth":2560000,"width":1920,"height":1080},{"bandwidth":1280000,"width":1280,"height":720},{"bandwidth":640000,"width":0,"height":0}]}
+{"tur":"hls","metin":"#EXT-X-STREAM-INF:CODECS=\"avc1,mp4a\",BANDWIDTH=5,RESOLUTION=1x2\r\n#ext-x-stream-inf:bandwidth=7 , resolution = 3x4\r\n","sonuc":[{"bandwidth":7,"width":3,"height":4},{"bandwidth":5,"width":1,"height":2}]}
+{"tur":"hls","metin":"#EXT-X-STREAM-INF:BANDWIDTH=5\n#EXT-X-STREAM-INF:BANDWIDTH=5,RESOLUTION=9x9\n#EXT-X-STREAM-INF:BANDWIDTH=0\n#EXT-X-STREAM-INF:BANDWIDTH=-4\n#EXT-X-STREAM-INF:BANDWIDTH=x","sonuc":[{"bandwidth":5,"width":0,"height":0}]}
+{"tur":"hls","metin":"#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=9,BANDWIDTH=\"8\",RESOLUTION=0x4\n#EXT-X-STREAM-INF:NAME=\"kapanmaz,BANDWIDTH=3\n#EXT-X-STREAM-INF:BANDWIDTH=2,RESOLUTION=1x2x3\n#EXT-X-STREAM-INF:BANDWIDTH=+1","sonuc":[{"bandwidth":8,"width":0,"height":0},{"bandwidth":2,"width":0,"height":0}]}
+{"tur":"hls","metin":"  #EXT-X-STREAM-INF:BANDWIDTH=99999999999999999999\n#EXT-X-STREAM-INF:BANDWIDTH=9999999999,RESOLUTION=99999999999x1\n#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=4\n#EXT-X-STREAM-INF:X,BANDWIDTH=6","sonuc":[{"bandwidth":9999999999,"width":0,"height":0}]}
+{"tur":"aday","adres":null,"sonuc":false}
+{"tur":"aday","adres":"a.m3u8","sonuc":false}
+{"tur":"aday","adres":"http://h/a.m3u8","sonuc":true}
+{"tur":"aday","adres":"https://h/a.M3U8?t=1","sonuc":true}
+{"tur":"aday","adres":"http://h/a.mp4","sonuc":false}
+{"tur":"aday","adres":"http://h/a.m3u8/b","sonuc":false}
+{"tur":"aday","adres":"http://h/","sonuc":false}
+{"tur":"aday","adres":"ftp://h/a.m3u8","sonuc":false}
+{"tur":"aday","adres":"rtsp://h/a.m3u8","sonuc":true}
