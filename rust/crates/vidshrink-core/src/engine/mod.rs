@@ -1,3 +1,4 @@
+pub mod ai_plan;
 pub mod arguments;
 pub mod calculator;
 pub mod calibration;
@@ -18,6 +19,7 @@ pub mod options;
 pub mod picking;
 pub mod plan;
 pub mod presets;
+pub mod preview;
 pub mod queue;
 pub mod retry;
 pub mod sampling;
