@@ -1,4 +1,5 @@
-use vidshrink_recorder::{DdaOutput, RecorderRegion, ScreenBounds};
+pub use vidshrink_recorder::displays::enumerate_dda_outputs;
+use vidshrink_recorder::{RecorderRegion, ScreenBounds};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowEntry {
@@ -54,10 +55,6 @@ pub fn enumerate_screens() -> Vec<ScreenBounds> {
     {
         Vec::new()
     }
-}
-
-pub fn enumerate_dda_outputs() -> Vec<DdaOutput> {
-    Vec::new()
 }
 
 pub fn region_within(screen: ScreenBounds, start: (i32, i32), end: (i32, i32)) -> RecorderRegion {
