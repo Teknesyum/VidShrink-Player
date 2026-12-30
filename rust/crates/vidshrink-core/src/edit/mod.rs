@@ -27,6 +27,7 @@ pub mod remux;
 pub mod scene_split;
 pub mod silence;
 pub mod slideshow;
+pub mod speed;
 pub mod still;
 pub mod strip;
 pub mod subtitle;
@@ -40,7 +41,6 @@ pub mod transition;
 
 use thiserror::Error;
 
-pub use crate::timeline::{ClipSpeed, TICKS_PER_SECOND};
 pub use audio::{EditAudioClip, EditAudioKind};
 pub use clip::EditClip;
 pub use effects::ClipEffects;
@@ -49,6 +49,7 @@ pub use keyframes::{CropKey, Ease, Keyframe, KeyframeTrack, TransformKey, Volume
 pub use layer::VideoLayer;
 pub use marker::EditMarker;
 pub use music::EditMusic;
+pub use speed::{ClipSpeed, TICKS_PER_SECOND};
 pub use text::{TextKeyframe, TextLayer, TextMotion};
 pub use timeline::{EditState, EditTimeline};
 pub use track::{EditTrack, EditTrackState};

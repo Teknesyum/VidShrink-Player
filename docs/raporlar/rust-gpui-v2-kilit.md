@@ -274,7 +274,7 @@ Zaman çizelgesi, efektler, önizleme, dışa aktarma ve proje dosyası `vidshri
 
 **Arayüz için.** `EditProject::from_timeline` projeyi kurar, `EditProjectStore::save` ve `load` kaynağa göre kaydeder ve açar, `to_job` dışa aktarmaya hazır işi verir. Kaynak dosya değiştiyse `ProjectJobError::Stale` hangi dosya olduğunu söyler. Otomatik kayıt son değişiklikten `AUTOSAVE_DELAY` (1 sn) sonra yapılır.
 
-**Eski `src/timeline.rs`** yalnız uygulama onu kullandığı için duruyor. Düzenleyici sekmesi `edit::EditTimeline`'a geçince silinir.
+**Eski `src/timeline.rs`** kaldırıldı (`claude/tur15`). `ClipSpeed` ve `TICKS_PER_SECOND` artık `edit::speed` içinde; eski dosyayı sınayan 2500 karşılaştırma satırı `edit::EditTimeline` üstünde koşuyor.
 
 **C#'tan bilerek ayrılanlar:**
 
@@ -477,3 +477,9 @@ Beş düzeltme ve `Live` üstündeki üretim bağdaştırıcısı kodda yerinde.
 - Antigravity orta boy tek görev alır, Kaydedici sekmesi sonraki göreve kaldı. Codex 19.25'ten sonra `codex/kayit-ses` dalındaki yarım işinden devam eder; `codex/sistem-sesi` dalı açılmadı.
 - 378 metnin Türkçesi ve İngilizcesi `vidshrink-locales/metinler` altında, `claude/tur14` dalında.
 - Görev ve raporlar bundan sonra `docs/isler/` altındaki dosyalarda.
+
+### Altyazı çekirdeği, ilk parça (`claude/tur15`)
+
+`vidshrink_core::subtitles` altında: `movie_hash` (altyazı aramasında kullanılan dosya özeti), `extraction` (altyazı izini dosyaya çıkarma komutu), `foreign_audio` (filmin yalnız yabancı konuşulan yerlerini çeviren izi bulma). C# testlerindeki durumlar Rust'ta aynı sonucu veriyor.
+
+Kalan altyazı parçaları: `SubtitleCharset`, `SubtitleSession`, `OpenSubtitlesProvider`. `foreign_audio` için ffprobe paket sayımı ve komut satırı bayrağı henüz bağlı değil.
