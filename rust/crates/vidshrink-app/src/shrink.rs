@@ -45,13 +45,13 @@ pub enum ShrinkCodec {
 impl ShrinkCodec {
     pub const ALL: [Self; 5] = [Self::Auto, Self::H264, Self::Hevc, Self::Av1, Self::Vp9];
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            Self::Auto => "Otomatik",
-            Self::H264 => "H.264",
-            Self::Hevc => "HEVC",
-            Self::Av1 => "AV1",
-            Self::Vp9 => "VP9",
+            Self::Auto => "Otomatik".to_string(),
+            Self::H264 => "H.264".to_string(),
+            Self::Hevc => "HEVC".to_string(),
+            Self::Av1 => "AV1".to_string(),
+            Self::Vp9 => "VP9".to_string(),
         }
     }
 }
@@ -181,13 +181,13 @@ pub struct ShrinkPreview {
     pub source_mb: f64,
     pub source_codec: String,
     pub plan_codec: String,
-    pub plan_mode: &'static str,
+    pub plan_mode: String,
     pub plan_width: i32,
     pub plan_height: i32,
     pub plan_fps: f64,
     pub video_bitrate_k: i32,
     pub audio_bitrate_k: i32,
-    pub regime_label: &'static str,
+    pub regime_label: String,
     pub predicted_quality: f64,
     pub advice_notes: Vec<String>,
     pub measured: bool,
@@ -196,30 +196,28 @@ pub struct ShrinkPreview {
     pub detected_crop: Option<CropRect>,
 }
 
-fn advice_text(code: AdviceCode) -> &'static str {
+fn advice_text(code: AdviceCode) -> String {
     match code {
-        AdviceCode::BudgetIsGenerous => "Bütçe geniş; yüksek kalite korunabilir.",
-        AdviceCode::QualityCeilingReached => "Kaynak kalite tavanına ulaşıldı.",
-        AdviceCode::CodecUpgradeRecommended => "Daha iyi kalite için modern kodek önerilir.",
-        AdviceCode::HardwareCodecCostsQuality => "Donanım kodlayıcı kaliteyi bir miktar düşürür.",
-        AdviceCode::ResolutionReduced => "Hedef boyut için çözünürlük düşürüldü.",
-        AdviceCode::FrameRateReduced => "Hedef boyut için kare hızı düşürüldü.",
-        AdviceCode::AudioReduced => "Hedef bütçe için ses bit hızı düşürüldü.",
-        AdviceCode::AudioMono => "Ses yer açmak için mono yapıldı.",
-        AdviceCode::TargetEnforcedTwoPass => "Hedef boyut için 2-geçişli kodlama seçildi.",
-        AdviceCode::ExtremeRatioWarning => {
-            "Aşırı sıkıştırma oranı: kalite kaybı belirgin olabilir."
-        }
-        AdviceCode::ContentIsSimple => "İçerik sade; kolay sıkışıyor.",
-        AdviceCode::ContentIsComplex => "İçerik hareketli/karmaşık; bit bütçesi zorlanıyor.",
-        AdviceCode::ScaleSavesLittle => "Çözünürlük düşürmek çok az alan kazandırıyor.",
-        AdviceCode::ScaleSavesMuch => "Çözünürlük düşürmek belirgin alan kazandırıyor.",
-        AdviceCode::TargetBelowCodecFloor => "Hedef boyut kodeğin güvenli alt sınırının altında.",
-        AdviceCode::FrameRateCutForFloor => "Alt sınıra sığmak için FPS azaltıldı.",
-        AdviceCode::MotionCutIsCheap => "FPS azaltmak bu klipte düşük maliyetli.",
-        AdviceCode::MotionCutIsExpensive => "FPS azaltmak akıcılığı belirgin azaltır.",
-        AdviceCode::EncoderFallback => "Seçili kodlayıcı bulunamadı; yedeğe geçildi.",
-        AdviceCode::HdrTonemapped => "HDR görüntü SDR renk alanına dönüştürülecek.",
+        AdviceCode::BudgetIsGenerous => crate::i18n::tr("rust.ui.shrink.t335"),
+        AdviceCode::QualityCeilingReached => crate::i18n::tr("rust.ui.shrink.t336"),
+        AdviceCode::CodecUpgradeRecommended => crate::i18n::tr("rust.ui.shrink.t337"),
+        AdviceCode::HardwareCodecCostsQuality => crate::i18n::tr("rust.ui.shrink.t338"),
+        AdviceCode::ResolutionReduced => crate::i18n::tr("rust.ui.shrink.t339"),
+        AdviceCode::FrameRateReduced => crate::i18n::tr("rust.ui.shrink.t340"),
+        AdviceCode::AudioReduced => crate::i18n::tr("rust.ui.shrink.t341"),
+        AdviceCode::AudioMono => crate::i18n::tr("rust.ui.shrink.t342"),
+        AdviceCode::TargetEnforcedTwoPass => crate::i18n::tr("rust.ui.shrink.t343"),
+        AdviceCode::ExtremeRatioWarning => crate::i18n::tr("rust.ui.shrink.t344"),
+        AdviceCode::ContentIsSimple => crate::i18n::tr("rust.ui.shrink.t345"),
+        AdviceCode::ContentIsComplex => crate::i18n::tr("rust.ui.shrink.t346"),
+        AdviceCode::ScaleSavesLittle => crate::i18n::tr("rust.ui.shrink.t347"),
+        AdviceCode::ScaleSavesMuch => crate::i18n::tr("rust.ui.shrink.t348"),
+        AdviceCode::TargetBelowCodecFloor => crate::i18n::tr("rust.ui.shrink.t349"),
+        AdviceCode::FrameRateCutForFloor => crate::i18n::tr("rust.ui.shrink.t350"),
+        AdviceCode::MotionCutIsCheap => crate::i18n::tr("rust.ui.shrink.t351"),
+        AdviceCode::MotionCutIsExpensive => crate::i18n::tr("rust.ui.shrink.t352"),
+        AdviceCode::EncoderFallback => crate::i18n::tr("rust.ui.shrink.t353"),
+        AdviceCode::HdrTonemapped => crate::i18n::tr("rust.ui.shrink.t354"),
     }
 }
 
@@ -255,7 +253,7 @@ impl PreviewMeasureHandle {
         let cancel = Cancel::default();
         let state = Arc::new(Mutex::new(PreviewMeasureState {
             running: true,
-            stage: "Ölçüm hazırlanıyor...".to_string(),
+            stage: crate::i18n::tr("rust.ui.shrink_tab.t136"),
             result: None,
         }));
         let bg_cancel = cancel.clone();
@@ -305,7 +303,7 @@ pub fn measure_and_plan(
 ) -> Result<MeasuredPlanEntry, String> {
     let mut plan_opts = ui_opts.to_plan_options(info.duration_seconds);
     if ui_opts.auto_resolve_filters {
-        on_stage("Tarama yapısı yoklanıyor...");
+        on_stage(&crate::i18n::tr("rust.ui.shrink.t355"));
         plan_opts.filters =
             resolve_filters(tools, info, &plan_opts.filters, cancel).map_err(|e| e.to_string())?;
     }
@@ -315,7 +313,7 @@ pub fn measure_and_plan(
         cancel,
     };
     if let Some(mode) = ui_opts.auto_crop {
-        on_stage("Siyah kenarlar aranıyor...");
+        on_stage(&crate::i18n::tr("rust.ui.shrink.t356"));
         let samples = meter.crop_samples(info).map_err(|e| e.to_string())?;
         plan_opts.filters.crop = match mode {
             ShrinkCropMode::Auto => crop::decide(&samples, info.width, info.height),
@@ -325,14 +323,15 @@ pub fn measure_and_plan(
         };
     }
     let (profile, scene_count, scene_secs) = if ui_opts.measure {
-        on_stage("Sahneler taranıyor...");
+        on_stage(&crate::i18n::tr("rust.ui.shrink.t357"));
         let scenes = meter.scenes(info).map_err(|e| e.to_string())?;
         let prof = meter
             .profile(info, &plan_opts, scenes.as_deref(), |st| {
-                on_stage(match st {
-                    MeasureStage::Probing => "Zorluk ölçülüyor...",
-                    MeasureStage::Calibrating => "Kalite ayarlanıyor...",
-                });
+                let msg = match st {
+                    MeasureStage::Probing => crate::i18n::tr("rust.ui.shrink.t358"),
+                    MeasureStage::Calibrating => crate::i18n::tr("rust.ui.shrink.t359"),
+                };
+                on_stage(&msg);
             })
             .map_err(|e| e.to_string())?;
         let count = scenes.as_ref().map_or(0, Vec::len);
@@ -349,15 +348,15 @@ pub fn measure_and_plan(
         .unwrap_or(0.0);
     let regime = CompressionRegime::of(source_mb, ui_opts.target_mb);
     let regime_label = match regime {
-        CompressionRegime::Light => "Hafif",
-        CompressionRegime::Balanced => "Dengeli",
-        CompressionRegime::Aggressive => "Agresif",
-        CompressionRegime::Extreme => "Aşırı",
+        CompressionRegime::Light => "Hafif".to_string(),
+        CompressionRegime::Balanced => "Dengeli".to_string(),
+        CompressionRegime::Aggressive => "Agresif".to_string(),
+        CompressionRegime::Extreme => crate::i18n::tr("rust.ui.shrink.t360"),
     };
     let plan_mode = match p.mode {
-        EncodeMode::Crf => "CRF",
-        EncodeMode::TwoPass => "2-Geçiş",
-        EncodeMode::PassThrough => "Doğrudan Kopya",
+        EncodeMode::Crf => "CRF".to_string(),
+        EncodeMode::TwoPass => crate::i18n::tr("rust.ui.shrink.t361"),
+        EncodeMode::PassThrough => crate::i18n::tr("rust.ui.shrink.t362"),
     };
     let preview = ShrinkPreview {
         source_width: info.width,

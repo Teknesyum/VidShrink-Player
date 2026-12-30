@@ -531,6 +531,7 @@ struct MpvShared {
     frame_gate: Mutex<FrameSwap>,
     update_signal: Arc<UpdateSignal>,
     open_waiter: OpenWaiter,
+    pending_seek: Mutex<Option<f64>>,
     stopping: AtomicBool,
     is_open: AtomicBool,
     paused: AtomicBool,
@@ -999,6 +1000,7 @@ impl MpvEngine {
             }),
             update_signal: Arc::clone(&update_signal),
             open_waiter: OpenWaiter::default(),
+            pending_seek: Mutex::new(None),
             stopping: AtomicBool::new(false),
             is_open: AtomicBool::new(false),
             paused: AtomicBool::new(true),
@@ -1152,7 +1154,13 @@ impl MpvEngine {
     }
 
     pub fn open_async(&self, path: &str) -> Result<(), MpvError> {
+        self.open_async_at(path, None)
+    }
+
+    pub fn open_async_at(&self, path: &str, start_secs: Option<f64>) -> Result<(), MpvError> {
         let target = normalize_target(path);
+        *self.runtime.shared.pending_seek.lock() =
+            start_secs.filter(|s| s.is_finite() && *s > 0.001);
         self.runtime.shared.is_open.store(false, Ordering::Release);
         self.runtime
             .shared
@@ -1167,6 +1175,16 @@ impl MpvEngine {
 
     pub fn open_blocking(&self, path: &str, timeout: Duration) -> Result<(), MpvError> {
         self.open_async(path)?;
+        self.runtime.shared.open_waiter.wait(timeout)
+    }
+
+    pub fn open_blocking_at(
+        &self,
+        path: &str,
+        start_secs: Option<f64>,
+        timeout: Duration,
+    ) -> Result<(), MpvError> {
+        self.open_async_at(path, start_secs)?;
         self.runtime.shared.open_waiter.wait(timeout)
     }
 
@@ -2011,6 +2029,10 @@ fn event_loop(shared: Arc<MpvShared>, handle_slot: HandleSlot) {
                 shared.has_audio.store(audio > 0, Ordering::Release);
                 shared.has_video.store(video > 0, Ordering::Release);
                 shared.read_video_size();
+                if let Some(target_secs) = shared.pending_seek.lock().take() {
+                    let secs = format!("{target_secs:.6}");
+                    let _ = shared.command_async(2, &["seek", &secs, "absolute+exact"]);
+                }
                 shared.is_open.store(true, Ordering::Release);
                 shared.open_waiter.resolve(Ok(()));
             }

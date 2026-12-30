@@ -3,10 +3,14 @@
 mod app;
 mod bench;
 mod convert;
+mod editor;
 mod gestures;
+mod i18n;
+mod i18n_fallback;
 mod playlist;
 mod shrink;
 mod storage;
+mod update_ui;
 
 use app::VidShrinkApp;
 use bench::BenchConfig;
@@ -15,9 +19,31 @@ use gpui::{
 };
 use std::path::PathBuf;
 
+fn run_startup_hooks() -> bool {
+    #[cfg(windows)]
+    {
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(app_dir) = exe.parent()
+        {
+            let raw_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+            if matches!(
+                vidshrink_update::launch::hand_over(app_dir, &raw_args),
+                Ok(true)
+            ) {
+                return true;
+            }
+            vidshrink_setup::legacy::on_start(app_dir);
+        }
+    }
+    false
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let bench_config = BenchConfig::from_args(&args);
+    if bench_config.is_none() && run_startup_hooks() {
+        return;
+    }
     let initial_media = if bench_config.is_some() {
         None
     } else {

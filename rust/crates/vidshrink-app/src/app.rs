@@ -6,11 +6,14 @@ mod shrink_tab;
 
 use crate::bench::{BenchConfig, BenchRecorder};
 use crate::convert::{
-    ConvertHandle, ConvertOutcome, ConvertProgressSnapshot, ConvertSourceInfo, ConvertUiOptions,
+    ConvertHandle, ConvertOutcome, ConvertProgressSnapshot, ConvertQueueManager, ConvertSourceInfo,
+    ConvertUiOptions, load_conversion_presets,
 };
+use crate::editor::EditorWorkspace;
 use crate::gestures::{
     HOLD_SPEED, LeftClickGesture, LeftClickOutcome, SleepBlocker, SleepOwner, parse_goto_time,
 };
+use crate::i18n::{UiStrings, app_version};
 use crate::playlist::{collect_media_paths, find_folder_neighbor};
 use crate::shrink::{
     MeasuredPlanEntry, PendingOvershoot, PreviewMeasureHandle, ProbeCache, ShrinkBatchHandle,
@@ -18,6 +21,7 @@ use crate::shrink::{
     ShrinkQueueItem, ShrinkStatus, ShrinkUiOptions, parse_size_mb, trim_output_manual,
 };
 use crate::storage::{AppSettings, PlaybackHistory, PlayerQueueStore, app_data_dir, now_unix_ms};
+use crate::update_ui::{UpdateController, UpdatePhase};
 use gpui::{
     AnyElement, Bounds, ClickEvent, ClipboardItem, ElementInputHandler, EntityInputHandler,
     ExternalPaths, FocusHandle, FontWeight, ImageSource, KeyDownEvent, MouseButton, MouseDownEvent,
@@ -35,10 +39,11 @@ use vidshrink_core::engine::options::FillPolicy;
 use vidshrink_core::engine::plan::{
     AudioChannelOverride, EncodePriority, EncoderPathOverride, HdrPolicy, Intent,
 };
+use vidshrink_core::engine::presets::ConversionPreset;
 use vidshrink_core::engine::retry::TrimSide;
 use vidshrink_core::engine::strategy::SpeedMode;
 use vidshrink_core::engine::streams::OutputContainer;
-use vidshrink_core::{EditTime, EditTimeline, PlaybackFocus, SurfaceId};
+use vidshrink_core::{PlaybackFocus, SurfaceId};
 use vidshrink_ffmpeg::attempts::OvershootChoice;
 use vidshrink_ffmpeg::tools::{Cancel, Tools};
 use vidshrink_mpv::{
@@ -60,10 +65,10 @@ fn sp(v: f32) -> gpui::Rems {
 }
 
 #[derive(Default)]
-struct PlayerSurfaceState {
-    current_image: Option<Arc<RenderImage>>,
+pub(crate) struct PlayerSurfaceState {
+    pub(crate) current_image: Option<Arc<RenderImage>>,
     retired_image: Option<Arc<RenderImage>>,
-    last_serial: u64,
+    pub(crate) last_serial: u64,
     frames_uploaded: u64,
     redraws_uploaded: u64,
 }
@@ -173,39 +178,9 @@ impl PlayerDrawerTab {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum InspectorTab {
-    Clip,
-    Color,
-    Audio,
-    Text,
-    Export,
-}
-
-impl InspectorTab {
-    const ALL: [Self; 5] = [
-        Self::Clip,
-        Self::Color,
-        Self::Audio,
-        Self::Text,
-        Self::Export,
-    ];
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Clip => "Klip",
-            Self::Color => "Renk/LUT",
-            Self::Audio => "Ses",
-            Self::Text => "Metin",
-            Self::Export => "Dışa Aktar",
-        }
-    }
-}
-
 pub struct VidShrinkApp {
     focus_handle: FocusHandle,
     active_tab: AppTab,
-    inspector_tab: InspectorTab,
     inspector: InspectorDrawer,
     chrome: ChromeAutoHide,
     last_frame: Instant,
@@ -219,9 +194,7 @@ pub struct VidShrinkApp {
     muted: bool,
     hwdec: HardwareDecoding,
     seeking: bool,
-    timeline: EditTimeline,
-    selected_clip: usize,
-    playhead: EditTime,
+    editor: EditorWorkspace,
     mpv_status: String,
     mpv_initializing: bool,
     mpv_engine: Option<MpvEngine>,
@@ -255,6 +228,8 @@ pub struct VidShrinkApp {
     convert_handle: Option<ConvertHandle>,
     convert_last_progress: Option<ConvertProgressSnapshot>,
     convert_last_outcome: Option<ConvertOutcome>,
+    convert_queue: ConvertQueueManager,
+    convert_presets: Vec<ConversionPreset>,
     show_media_info: bool,
     ab_loop_a: Option<f64>,
     ab_loop_b: Option<f64>,
@@ -300,6 +275,9 @@ pub struct VidShrinkApp {
     history_filter_editing: bool,
     marked_ime_text: Option<String>,
     kbd_focus_index: Option<usize>,
+    app_version: String,
+    strings: UiStrings,
+    update_ui: UpdateController,
     app_started_at: Instant,
 }
 
@@ -346,7 +324,6 @@ impl VidShrinkApp {
         let active_tab = AppTab::Player;
 
         let bench = bench_config.map(BenchRecorder::new);
-        let timeline = EditTimeline::from_source("", "Ana Klip", EditTime::from_seconds(0.0));
         let reduced_motion = settings
             .reduced_motion
             .unwrap_or_else(system_reduced_motion);
@@ -369,12 +346,23 @@ impl VidShrinkApp {
             codec: initial_codec,
             ..ShrinkUiOptions::default()
         };
+        let convert_queue = ConvertQueueManager::new(&storage_dir);
+        let convert_presets = load_conversion_presets(&storage_dir);
+        if bench.is_none() {
+            convert_queue.restore_orphans();
+        }
+        let app_version = app_version();
+        let strings = UiStrings::load_for(settings.language.as_deref());
+        crate::i18n::set_active(&strings);
+        let update_ui = UpdateController::default();
+        if bench.is_none() {
+            update_ui.start_silent_auto_update();
+        }
         let now = Instant::now();
 
         let mut app = Self {
             focus_handle,
             active_tab,
-            inspector_tab: InspectorTab::Clip,
             inspector,
             chrome,
             last_frame: now,
@@ -388,9 +376,7 @@ impl VidShrinkApp {
             muted: settings.muted,
             hwdec,
             seeking: false,
-            timeline,
-            selected_clip: 0,
-            playhead: EditTime::from_seconds(0.0),
+            editor: EditorWorkspace::default(),
             mpv_status: "Başlatılıyor...".to_string(),
             mpv_initializing: true,
             mpv_engine: None,
@@ -424,6 +410,8 @@ impl VidShrinkApp {
             convert_handle: None,
             convert_last_progress: None,
             convert_last_outcome: None,
+            convert_queue,
+            convert_presets,
             show_media_info: false,
             ab_loop_a: None,
             ab_loop_b: None,
@@ -469,6 +457,9 @@ impl VidShrinkApp {
             history_filter_editing: false,
             marked_ime_text: None,
             kbd_focus_index: None,
+            app_version,
+            strings,
+            update_ui,
             app_started_at: now,
         };
 
@@ -528,6 +519,9 @@ impl VidShrinkApp {
         if tab != AppTab::Shrink {
             self.pause_compare_internal();
             self.shrink_size_editing = false;
+        }
+        if tab != AppTab::Editor {
+            self.pause_editor_internal();
         }
         if self.active_tab == AppTab::Player && tab != AppTab::Player {
             self.record_current_history();
@@ -1119,6 +1113,13 @@ impl VidShrinkApp {
     }
 }
 
+impl Drop for VidShrinkApp {
+    fn drop(&mut self) {
+        self.editor.flush_autosave(&self.storage_dir);
+        self.update_ui.install_on_exit();
+    }
+}
+
 impl Render for VidShrinkApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.bench.is_none() {
@@ -1233,7 +1234,49 @@ impl Render for VidShrinkApp {
         }
 
         let shrink_running = self.shrink_handle.as_ref().is_some_and(|h| h.snapshot().0);
-        let convert_running = self.convert_handle.as_ref().is_some_and(|h| h.snapshot().0);
+        let convert_queue_dirty = self.convert_queue.poll_events();
+        let convert_running = self.convert_handle.as_ref().is_some_and(|h| h.snapshot().0)
+            || self.convert_queue.has_active();
+        let editor_export_running = self
+            .editor
+            .export_handle
+            .as_ref()
+            .is_some_and(|h| h.snapshot().0);
+        let editor_autosave_pending = self.editor.autosave_dirty_since.is_some();
+        if self.active_tab == AppTab::Editor || editor_autosave_pending {
+            self.tick_editor_autosave(cx);
+        }
+        let editor_thumb_updated = self.editor.poll_ready_thumbnails();
+        let mut editor_eof = false;
+        if let Some(ref engine) = self.editor.preview_engine {
+            let vp = window.viewport_size();
+            let scale = window.scale_factor();
+            let phys_w = (f32::from(vp.width) * scale * 0.7).round().max(320.0) as u32;
+            let phys_h = (f32::from(vp.height) * scale * 0.45).round().max(180.0) as u32;
+            engine.set_viewport_size(phys_w, phys_h);
+            if let Some(frame) =
+                engine.take_frame_if_newer(&mut self.editor.preview_surface.last_serial)
+            {
+                self.editor.preview_surface.upload_frame(
+                    window,
+                    frame.width,
+                    frame.height,
+                    frame.bgra,
+                    frame.is_new_frame,
+                );
+            }
+            if self.editor_playing {
+                editor_eof = engine.eof_reached();
+            }
+        }
+        if self.editor_playing {
+            self.editor.sync_playhead_from_engine();
+            if editor_eof {
+                self.editor_playing = false;
+                self.focus.release(SurfaceId::Editor);
+                self.status_line = "Düzenleyici önizleme tamamlandı.".to_string();
+            }
+        }
         let mut compare_active = false;
         if let Some(ref mut cmp) = self.compare {
             let vp = window.viewport_size();
@@ -1266,6 +1309,10 @@ impl Render for VidShrinkApp {
                 .set_active(SleepOwner::Shrink, shrink_running);
             self.sleep_blocker
                 .set_active(SleepOwner::Convert, convert_running);
+            self.sleep_blocker.set_active(
+                SleepOwner::Editor,
+                self.editor_playing || editor_export_running,
+            );
         }
 
         let osd_active = self.osd.as_ref().is_some_and(|(_, exp)| now < *exp);
@@ -1285,6 +1332,7 @@ impl Render for VidShrinkApp {
         }
         self.tick_bench_probes(window, cx);
 
+        let update_busy = self.update_ui.is_busy();
         let needs_next_frame = self.player_playing
             || self.seeking
             || self.left_gesture.is_down()
@@ -1294,21 +1342,64 @@ impl Render for VidShrinkApp {
             || self.mpv_initializing
             || shrink_running
             || convert_running
+            || convert_queue_dirty
+            || editor_export_running
+            || editor_autosave_pending
+            || editor_thumb_updated
+            || self.editor_playing
+            || self.editor.loading
             || self.convert_probing
             || measure_running
             || compare_active
             || osd_active
             || pointer_timer_active
+            || update_busy
             || self.bench.is_some();
         if needs_next_frame {
             window.request_animation_frame();
         }
 
         let floating_player = self.active_tab == AppTab::Player;
+        let tab_label_owned = self.strings.tab_labels();
+        let tab_labels = [
+            tab_label_owned[0].as_str(),
+            tab_label_owned[1].as_str(),
+            tab_label_owned[2].as_str(),
+            tab_label_owned[3].as_str(),
+            tab_label_owned[4].as_str(),
+            tab_label_owned[5].as_str(),
+        ];
+        let win_label_owned = self.strings.window_labels();
+        let window_labels = [
+            win_label_owned[0].as_str(),
+            win_label_owned[1].as_str(),
+            win_label_owned[2].as_str(),
+        ];
+        let update_snap = self.update_ui.snapshot();
+        if update_snap.should_quit {
+            cx.quit();
+        }
+        let update_badge_owned = match update_snap.phase {
+            UpdatePhase::Checking => Some(self.strings.t("main.update.checking")),
+            UpdatePhase::Downloading => Some(self.strings.t("main.update.downloading")),
+            UpdatePhase::Ready => Some(self.strings.t("main.update.ready")),
+            UpdatePhase::ReadyOnExit => Some(self.strings.t("main.update.ready-on-exit")),
+            UpdatePhase::Installing => Some(self.strings.t("main.update.starting")),
+            UpdatePhase::UpToDate => Some(self.strings.t("main.update.current")),
+            UpdatePhase::Offline => Some(self.strings.t("main.update.offline")),
+            UpdatePhase::Idle
+            | UpdatePhase::LockBusy
+            | UpdatePhase::NotInstalled
+            | UpdatePhase::Failed => None,
+        };
         let title_bar = render_title_bar(
             TitleBarProps {
                 active_tab: self.active_tab,
-                version: "v2.0",
+                version: &self.app_version,
+                tab_labels,
+                window_labels,
+                rtl: self.strings.is_rtl(),
+                update_badge: update_badge_owned.as_deref(),
                 media_name: self.current_media_name.as_deref(),
                 is_maximized: window.is_maximized(),
                 offset_y: if floating_player {
@@ -1335,6 +1426,9 @@ impl Render for VidShrinkApp {
                     this.update_chrome_target();
                     cx.notify();
                 }
+            },
+            |this, _window, cx| {
+                this.trigger_update_action(cx);
             },
             cx,
         );
@@ -1727,25 +1821,28 @@ fn slider_step_row(
 
 fn action_button(
     id: &'static str,
-    label: &'static str,
+    label: impl Into<SharedString>,
     primary: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
-    action_button_aria(id, label, label, primary, on_click)
+    let text: SharedString = label.into();
+    action_button_aria(id, text.clone(), text, primary, on_click)
 }
 
 fn action_button_aria(
     id: &'static str,
-    label: &'static str,
-    aria_label: &'static str,
+    label: impl Into<SharedString>,
+    aria_label: impl Into<SharedString>,
     primary: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
     let pal = palette();
+    let label_str: SharedString = label.into();
+    let aria_str: SharedString = aria_label.into();
     div()
         .id(id)
         .role(Role::Button)
-        .aria_label(aria_label)
+        .aria_label(aria_str)
         .cursor_pointer()
         .px(px(tema::SPACE_3))
         .py(px(tema::SPACE_1 + 2.0))
@@ -1773,7 +1870,7 @@ fn action_button_aria(
             pal.border_decorative.to_hsla()
         })
         .on_click(on_click)
-        .child(label)
+        .child(label_str)
         .into_any_element()
 }
 

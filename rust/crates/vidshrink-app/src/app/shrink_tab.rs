@@ -6,7 +6,7 @@ impl VidShrinkApp {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("Küçültülecek video dosyalarını seçin".into()),
+            prompt: Some(crate::i18n::tr("rust.ui.shrink_tab.t135").into()),
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await
@@ -30,9 +30,9 @@ impl VidShrinkApp {
         }
         if added > 0 {
             self.shrink_last_outcome = None;
-            self.status_line = format!(
-                "{added} dosya kuyruğa eklendi (toplam: {}).",
-                self.shrink_queue.len()
+            self.status_line = crate::i18n::tr_fmt(
+                "rust.ui.shrink_tab.t114",
+                &[&format!("{added}"), &format!("{}", self.shrink_queue.len())],
             );
             if let Some(first) = self.shrink_queue.first().cloned() {
                 self.probe_shrink_preview(first, cx);
@@ -79,7 +79,7 @@ impl VidShrinkApp {
         }
         self.shrink_measured = None;
         if let Some(ref cache) = self.shrink_probe_cache {
-            self.shrink_measure_stage = Some("Ölçüm hazırlanıyor...".to_string());
+            self.shrink_measure_stage = Some(crate::i18n::tr("rust.ui.shrink_tab.t136"));
             self.shrink_preview_error = None;
             self.shrink_measure_handle = Some(PreviewMeasureHandle::start(
                 Arc::clone(cache),
@@ -93,7 +93,7 @@ impl VidShrinkApp {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Çıktı klasörünü seçin".into()),
+            prompt: Some(crate::i18n::tr("rust.ui.shrink_tab.t137").into()),
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await
@@ -119,7 +119,7 @@ impl VidShrinkApp {
         }
         let cancel = Cancel::default();
         self.manual_trim_cancel = Some(cancel.clone());
-        self.show_osd("Kayıpsız sondan kırpma başlatıldı...");
+        self.show_osd(crate::i18n::tr("rust.ui.shrink_tab.t138"));
         cx.notify();
         let task = cx
             .background_executor()
@@ -130,16 +130,23 @@ impl VidShrinkApp {
                 app.manual_trim_cancel = None;
                 match res {
                     Ok((out_path, mb)) => {
-                        app.show_osd(format!(
-                            "Kırpma tamamlandı: {:.2} MB ({})",
-                            mb,
-                            out_path
-                                .file_name()
-                                .and_then(|s| s.to_str())
-                                .unwrap_or("çıktı")
+                        app.show_osd(crate::i18n::tr_fmt(
+                            "rust.ui.shrink_tab.t115",
+                            &[
+                                &format!("{:.2}", mb),
+                                &out_path
+                                    .file_name()
+                                    .and_then(|s| s.to_str())
+                                    .map(str::to_string)
+                                    .unwrap_or_else(|| crate::i18n::tr("rust.ui.shrink_tab.t139"))
+                                    .to_string(),
+                            ],
                         ));
                     }
-                    Err(err) => app.show_osd(format!("Kırpma başarısız: {err}")),
+                    Err(err) => app.show_osd(crate::i18n::tr_fmt(
+                        "rust.ui.shrink_tab.t116",
+                        &[&err.to_string()],
+                    )),
                 }
                 cx.notify();
             });
@@ -150,7 +157,7 @@ impl VidShrinkApp {
     pub(super) fn cancel_manual_trim(&mut self, cx: &mut Context<Self>) {
         if let Some(cancel) = self.manual_trim_cancel.take() {
             cancel.cancel();
-            self.show_osd("Kayıpsız kırpma iptal ediliyor...");
+            self.show_osd(crate::i18n::tr("rust.ui.shrink_tab.t140"));
             cx.notify();
         }
     }
@@ -160,7 +167,7 @@ impl VidShrinkApp {
             return;
         }
         if self.shrink_queue.is_empty() {
-            self.status_line = "Önce en az bir video dosyası ekleyin.".to_string();
+            self.status_line = crate::i18n::tr("rust.ui.shrink_tab.t141");
             cx.notify();
             return;
         }
@@ -177,9 +184,9 @@ impl VidShrinkApp {
             self.shrink_options.clone(),
             self.shrink_measured.clone(),
         ));
-        self.status_line = format!(
-            "Toplu küçültme başlatıldı ({} dosya)...",
-            self.shrink_queue.len()
+        self.status_line = crate::i18n::tr_fmt(
+            "rust.ui.shrink_tab.t117",
+            &[&format!("{}", self.shrink_queue.len())],
         );
         cx.notify();
     }
@@ -187,7 +194,7 @@ impl VidShrinkApp {
     pub(super) fn cancel_shrink(&mut self, cx: &mut Context<Self>) {
         if let Some(handle) = &self.shrink_handle {
             handle.cancel();
-            self.status_line = "Küçültme iptal ediliyor...".to_string();
+            self.status_line = crate::i18n::tr("rust.ui.shrink_tab.t142");
             cx.notify();
         }
     }
@@ -203,14 +210,15 @@ impl VidShrinkApp {
         let engine = match MpvEngine::new_with_options(HardwareDecoding::No) {
             Ok(e) => e,
             Err(err) => {
-                self.status_line = format!("Karşılaştırma motoru açılamadı: {err}");
+                self.status_line =
+                    crate::i18n::tr_fmt("rust.ui.shrink_tab.t118", &[&format!("{err}")]);
                 cx.notify();
                 return;
             }
         };
         let target = output_path.to_string_lossy().to_string();
         if let Err(err) = engine.open_blocking(&target, Duration::from_secs(10)) {
-            self.status_line = format!("Karşılaştırma dosyası açılamadı: {err}");
+            self.status_line = crate::i18n::tr_fmt("rust.ui.shrink_tab.t119", &[&format!("{err}")]);
             cx.notify();
             return;
         }
@@ -226,7 +234,7 @@ impl VidShrinkApp {
             playing: false,
             seeking: false,
         });
-        self.status_line = "Karşılaştırma hazır (A/B veya Tab ile değiştirin).".to_string();
+        self.status_line = crate::i18n::tr("rust.ui.shrink_tab.t143");
         cx.notify();
     }
 
@@ -255,7 +263,8 @@ impl VidShrinkApp {
                 let _ = main.pause();
             }
             if let Err(err) = cmp.engine.play() {
-                self.status_line = format!("Karşılaştırma oynatılamadı: {err}");
+                self.status_line =
+                    crate::i18n::tr_fmt("rust.ui.shrink_tab.t120", &[&format!("{err}")]);
                 cx.notify();
                 return;
             }
@@ -277,7 +286,7 @@ impl VidShrinkApp {
             cmp.source_path.to_string_lossy().to_string()
         };
         if let Err(err) = cmp.engine.open_blocking(&target, Duration::from_secs(10)) {
-            self.status_line = format!("Karşılaştırma kaynağı açılamadı: {err}");
+            self.status_line = crate::i18n::tr_fmt("rust.ui.shrink_tab.t121", &[&format!("{err}")]);
             cx.notify();
             return;
         }
@@ -288,9 +297,9 @@ impl VidShrinkApp {
             let _ = cmp.engine.pause();
         }
         self.status_line = if cmp.showing_output {
-            "Karşılaştırma: Çıktı (B)".to_string()
+            crate::i18n::tr("rust.ui.shrink_tab.t144")
         } else {
-            "Karşılaştırma: Kaynak (A)".to_string()
+            crate::i18n::tr("rust.ui.shrink_tab.t145")
         };
         cx.notify();
     }
@@ -434,9 +443,9 @@ impl VidShrinkApp {
             .child(action_button(
                 "opt-intent",
                 match o.intent {
-                    Intent::Sharing => "Amaç: Paylaşım",
-                    Intent::Archive => "Amaç: Arşiv",
-                    Intent::SocialMedia => "Amaç: Sosyal",
+                    Intent::Sharing => crate::i18n::tr("rust.ui.shrink_tab.t146"),
+                    Intent::Archive => crate::i18n::tr("rust.ui.shrink_tab.t147"),
+                    Intent::SocialMedia => crate::i18n::tr("rust.ui.shrink_tab.t148"),
                 },
                 false,
                 cx.listener(|this, _, _, cx| {
@@ -452,8 +461,8 @@ impl VidShrinkApp {
             .child(action_button(
                 "opt-speed",
                 match o.speed_mode {
-                    SpeedMode::Quality => "Hız: Kalite",
-                    SpeedMode::Fast => "Hız: Hızlı",
+                    SpeedMode::Quality => crate::i18n::tr("rust.ui.shrink_tab.t149"),
+                    SpeedMode::Fast => crate::i18n::tr("rust.ui.shrink_tab.t150"),
                 },
                 false,
                 cx.listener(|this, _, _, cx| {
@@ -468,9 +477,9 @@ impl VidShrinkApp {
             .child(action_button(
                 "opt-encpath",
                 match o.encoder_path {
-                    EncoderPathOverride::Auto => "Yol: Oto",
-                    EncoderPathOverride::Software => "Yol: Yazılım",
-                    EncoderPathOverride::Hardware => "Yol: Donanım",
+                    EncoderPathOverride::Auto => "Yol: Oto".to_string(),
+                    EncoderPathOverride::Software => crate::i18n::tr("rust.ui.shrink_tab.t151"),
+                    EncoderPathOverride::Hardware => crate::i18n::tr("rust.ui.shrink_tab.t152"),
                 },
                 false,
                 cx.listener(|this, _, _, cx| {
@@ -561,9 +570,9 @@ impl VidShrinkApp {
             .child(action_button(
                 "opt-res-drop",
                 if o.allow_resolution_drop {
-                    "Çözünürlük Düşür ✓"
+                    crate::i18n::tr("rust.ui.shrink_tab.t153")
                 } else {
-                    "Çözünürlük Sabit"
+                    crate::i18n::tr("rust.ui.shrink_tab.t154")
                 },
                 false,
                 cx.listener(|this, _, _, cx| {
@@ -576,9 +585,9 @@ impl VidShrinkApp {
             .child(action_button(
                 "opt-fps-drop",
                 if o.allow_fps_drop {
-                    "FPS Düşür ✓"
+                    crate::i18n::tr("rust.ui.shrink_tab.t155")
                 } else {
-                    "FPS Sabit"
+                    "FPS Sabit".to_string()
                 },
                 false,
                 cx.listener(|this, _, _, cx| {
@@ -604,9 +613,9 @@ impl VidShrinkApp {
             .child(action_button(
                 "opt-denoise",
                 if o.audio_denoise {
-                    "Gürültü Azalt ✓"
+                    crate::i18n::tr("rust.ui.shrink_tab.t156")
                 } else {
-                    "Gürültü Azalt"
+                    crate::i18n::tr("rust.ui.shrink_tab.t157")
                 },
                 false,
                 cx.listener(|this, _, _, cx| {
@@ -618,9 +627,9 @@ impl VidShrinkApp {
             .child(action_button(
                 "opt-meta",
                 if o.drop_metadata {
-                    "Üstveri Sil ✓"
+                    crate::i18n::tr("rust.ui.shrink_tab.t158")
                 } else {
-                    "Üstveri Koru"
+                    crate::i18n::tr("rust.ui.shrink_tab.t159")
                 },
                 false,
                 cx.listener(|this, _, _, cx| {
@@ -638,12 +647,12 @@ impl VidShrinkApp {
             .child(action_button(
                 "flt-transpose",
                 match o.transpose {
-                    TransposeMode::None => "Döndür: Yok",
-                    TransposeMode::Clockwise => "Döndür: 90° Sağ",
-                    TransposeMode::CounterClockwise => "Döndür: 90° Sol",
-                    TransposeMode::UpsideDown => "Döndür: 180°",
-                    TransposeMode::FlipHorizontal => "Döndür: Yatay Ayna",
-                    TransposeMode::FlipVertical => "Döndür: Dikey Ayna",
+                    TransposeMode::None => crate::i18n::tr("rust.ui.shrink_tab.t160"),
+                    TransposeMode::Clockwise => crate::i18n::tr("rust.ui.shrink_tab.t161"),
+                    TransposeMode::CounterClockwise => crate::i18n::tr("rust.ui.shrink_tab.t162"),
+                    TransposeMode::UpsideDown => crate::i18n::tr("rust.ui.shrink_tab.t163"),
+                    TransposeMode::FlipHorizontal => crate::i18n::tr("rust.ui.shrink_tab.t164"),
+                    TransposeMode::FlipVertical => crate::i18n::tr("rust.ui.shrink_tab.t165"),
                 },
                 false,
                 cx.listener(|this, _, _, cx| {
@@ -662,9 +671,9 @@ impl VidShrinkApp {
             .child(action_button(
                 "flt-denoise",
                 match o.denoise {
-                    DenoiseFilter::Off => "Gürültü: Yok",
-                    DenoiseFilter::Hqdn3d => "Gürültü: Hızlı",
-                    DenoiseFilter::NlMeans => "Gürültü: NLMeans",
+                    DenoiseFilter::Off => crate::i18n::tr("rust.ui.shrink_tab.t166"),
+                    DenoiseFilter::Hqdn3d => crate::i18n::tr("rust.ui.shrink_tab.t167"),
+                    DenoiseFilter::NlMeans => crate::i18n::tr("rust.ui.shrink_tab.t168"),
                 },
                 false,
                 cx.listener(|this, _, _, cx| {
@@ -680,10 +689,10 @@ impl VidShrinkApp {
             .child(action_button(
                 "flt-sharpen",
                 match o.sharpen {
-                    SharpenMode::Off => "Keskinlik: Yok",
-                    SharpenMode::Light => "Keskinlik: Hafif",
-                    SharpenMode::Medium => "Keskinlik: Orta",
-                    SharpenMode::Strong => "Keskinlik: Güçlü",
+                    SharpenMode::Off => "Keskinlik: Yok".to_string(),
+                    SharpenMode::Light => "Keskinlik: Hafif".to_string(),
+                    SharpenMode::Medium => "Keskinlik: Orta".to_string(),
+                    SharpenMode::Strong => crate::i18n::tr("rust.ui.shrink_tab.t169"),
                 },
                 false,
                 cx.listener(|this, _, _, cx| {
@@ -700,9 +709,9 @@ impl VidShrinkApp {
             .child(action_button(
                 "flt-deint",
                 match o.deinterlace {
-                    DeinterlaceMode::Auto => "Tarama Çöz: Oto",
-                    DeinterlaceMode::Off => "Tarama Çöz: Yok",
-                    DeinterlaceMode::On => "Tarama Çöz: Açık",
+                    DeinterlaceMode::Auto => crate::i18n::tr("rust.ui.shrink_tab.t170"),
+                    DeinterlaceMode::Off => crate::i18n::tr("rust.ui.shrink_tab.t171"),
+                    DeinterlaceMode::On => crate::i18n::tr("rust.ui.shrink_tab.t172"),
                 },
                 false,
                 cx.listener(|this, _, _, cx| {
@@ -731,7 +740,7 @@ impl VidShrinkApp {
             ))
             .child(action_button(
                 "flt-ab-trim",
-                "Oynatıcı A-B Aralığını Al",
+                crate::i18n::tr("rust.ui.shrink_tab.t173"),
                 false,
                 cx.listener(|this, _, _, cx| {
                     if let (Some(a), Some(b)) = (this.ab_loop_a, this.ab_loop_b)
@@ -740,13 +749,15 @@ impl VidShrinkApp {
                         this.shrink_options.trim_start_sec = Some(a);
                         this.shrink_options.trim_end_sec = Some(b);
                         this.refresh_shrink_preview();
-                        this.show_osd(format!(
-                            "Kırpma aralığı alındı: {} – {}",
-                            format_seconds(a),
-                            format_seconds(b)
+                        this.show_osd(crate::i18n::tr_fmt(
+                            "rust.ui.shrink_tab.t122",
+                            &[
+                                &format_seconds(a).to_string(),
+                                &format_seconds(b).to_string(),
+                            ],
                         ));
                     } else {
-                        this.show_osd("Önce Oynatıcıda L tuşuyla A ve B noktalarını işaretleyin.");
+                        this.show_osd(crate::i18n::tr("rust.ui.shrink_tab.t174"));
                     }
                     cx.notify();
                 }),
@@ -755,7 +766,7 @@ impl VidShrinkApp {
                 (o.trim_start_sec.is_some() || o.trim_end_sec.is_some()).then(|| {
                     action_button(
                         "flt-ab-clear",
-                        "Kırpmayı Temizle",
+                        crate::i18n::tr("rust.ui.shrink_tab.t175"),
                         false,
                         cx.listener(|this, _, _, cx| {
                             this.shrink_options.trim_start_sec = None;
@@ -769,9 +780,9 @@ impl VidShrinkApp {
             .child(action_button(
                 "flt-measure",
                 if o.measure {
-                    "Ölçüm: Açık ✓"
+                    crate::i18n::tr("rust.ui.shrink_tab.t176")
                 } else {
-                    "Ölçüm: Hızlı"
+                    crate::i18n::tr("rust.ui.shrink_tab.t177")
                 },
                 false,
                 cx.listener(|this, _, _, cx| {
@@ -783,9 +794,9 @@ impl VidShrinkApp {
             .child(action_button(
                 "flt-resolve",
                 if o.auto_resolve_filters {
-                    "Oto Süzgeç ✓"
+                    crate::i18n::tr("rust.ui.shrink_tab.t178")
                 } else {
-                    "Oto Süzgeç"
+                    crate::i18n::tr("rust.ui.shrink_tab.t179")
                 },
                 false,
                 cx.listener(|this, _, _, cx| {
@@ -816,10 +827,10 @@ impl VidShrinkApp {
             .child(action_button(
                 "flt-priority",
                 match o.priority {
-                    EncodePriority::Normal => "Öncelik: Normal",
-                    EncodePriority::BelowNormal => "Öncelik: Düşük",
-                    EncodePriority::Low => "Öncelik: Çok Düşük",
-                    EncodePriority::AboveNormal => "Öncelik: Yüksek",
+                    EncodePriority::Normal => crate::i18n::tr("rust.ui.shrink_tab.t180"),
+                    EncodePriority::BelowNormal => crate::i18n::tr("rust.ui.shrink_tab.t181"),
+                    EncodePriority::Low => crate::i18n::tr("rust.ui.shrink_tab.t182"),
+                    EncodePriority::AboveNormal => crate::i18n::tr("rust.ui.shrink_tab.t183"),
                 },
                 false,
                 cx.listener(|this, _, _, cx| {
@@ -836,9 +847,9 @@ impl VidShrinkApp {
             .child(action_button(
                 "flt-outdir",
                 if o.output_dir.is_some() {
-                    "Çıktı: Özel Klasör"
+                    crate::i18n::tr("rust.ui.shrink_tab.t184")
                 } else {
-                    "Çıktı: Kaynak Yanı"
+                    crate::i18n::tr("rust.ui.shrink_tab.t185")
                 },
                 false,
                 cx.listener(|this, _, _, cx| this.pick_shrink_output_dir(cx)),
@@ -846,7 +857,7 @@ impl VidShrinkApp {
             .children(o.output_dir.is_some().then(|| {
                 action_button(
                     "flt-outdir-reset",
-                    "Klasörü Sıfırla",
+                    crate::i18n::tr("rust.ui.shrink_tab.t186"),
                     false,
                     cx.listener(|this, _, _, cx| {
                         this.shrink_options.output_dir = None;
@@ -869,10 +880,13 @@ impl VidShrinkApp {
                     .items_center()
                     .text_size(sp(tema::FONT_SIZE_1 - 2.0))
                     .text_color(pal.renk_1.to_hsla())
-                    .child(SharedString::from(format!("Ölçüm sürüyor: {stage}")))
+                    .child(SharedString::from(crate::i18n::tr_fmt(
+                        "rust.ui.shrink_tab.t123",
+                        &[&stage.to_string()],
+                    )))
                     .child(action_button(
                         "btn-measure-cancel",
-                        "Ölçümü İptal Et",
+                        crate::i18n::tr("rust.ui.shrink_tab.t187"),
                         false,
                         cx.listener(|this, _, _, cx| {
                             if let Some(h) = this.shrink_measure_handle.take() {
@@ -886,12 +900,18 @@ impl VidShrinkApp {
         } else if let Some(ref pv) = self.shrink_preview {
             let measure_tag = if pv.measured {
                 if pv.calibrated {
-                    format!("Ölçülmüş · {} sahne", pv.scene_count)
+                    crate::i18n::tr_fmt(
+                        "rust.ui.shrink_tab.t124",
+                        &[&format!("{}", pv.scene_count)],
+                    )
                 } else {
-                    format!("Örneklenmiş · {} sahne", pv.scene_count)
+                    crate::i18n::tr_fmt(
+                        "rust.ui.shrink_tab.t125",
+                        &[&format!("{}", pv.scene_count)],
+                    )
                 }
             } else {
-                "Hızlı tahmin".to_string()
+                crate::i18n::tr("rust.ui.shrink_tab.t188")
             };
             let mut box_el = div()
                 .p(px(tema::SPACE_2))
@@ -904,37 +924,43 @@ impl VidShrinkApp {
                 .gap(px(tema::SPACE_1))
                 .text_size(sp(tema::FONT_SIZE_1 - 2.0))
                 .text_color(pal.text_body.to_hsla())
-                .child(SharedString::from(format!(
-                    "Canlı Plan ({} · {measure_tag})  ·  {} {}×{} {:.1} fps / {} ({:.2} MB) → {} [{}] {}×{} {:.1} fps · {} kb/s video · {} kb/s ses · tahmini kalite {:.0}",
-                    pv.regime_label,
-                    pv.source_codec,
-                    pv.source_width,
-                    pv.source_height,
-                    pv.source_fps,
-                    format_seconds(pv.source_duration),
-                    pv.source_mb,
-                    pv.plan_codec,
-                    pv.plan_mode,
-                    pv.plan_width,
-                    pv.plan_height,
-                    pv.plan_fps,
-                    pv.video_bitrate_k,
-                    pv.audio_bitrate_k,
-                    pv.predicted_quality,
+                .child(SharedString::from(crate::i18n::tr_fmt(
+                    "rust.ui.shrink_tab.t126",
+                    &[
+                        &pv.regime_label.to_string(),
+                        &measure_tag.to_string(),
+                        &pv.source_codec.to_string(),
+                        &format!("{}", pv.source_width),
+                        &format!("{}", pv.source_height),
+                        &format!("{:.1}", pv.source_fps),
+                        &format_seconds(pv.source_duration).to_string(),
+                        &format!("{:.2}", pv.source_mb),
+                        &pv.plan_codec.to_string(),
+                        &pv.plan_mode.to_string(),
+                        &format!("{}", pv.plan_width),
+                        &format!("{}", pv.plan_height),
+                        &format!("{:.1}", pv.plan_fps),
+                        &format!("{}", pv.video_bitrate_k),
+                        &format!("{}", pv.audio_bitrate_k),
+                        &format!("{:.0}", pv.predicted_quality),
+                    ],
                 )));
             if let Some(crop) = pv.detected_crop {
-                box_el = box_el.child(
-                    div()
-                        .text_color(pal.renk_1.to_hsla())
-                        .child(SharedString::from(format!("• Siyah kenar kırpma: {crop}"))),
-                );
+                box_el = box_el.child(div().text_color(pal.renk_1.to_hsla()).child(
+                    SharedString::from(crate::i18n::tr_fmt(
+                        "rust.ui.shrink_tab.t127",
+                        &[&format!("{crop}")],
+                    )),
+                ));
             }
             if let (Some(a), Some(b)) = (o.trim_start_sec, o.trim_end_sec) {
                 box_el = box_el.child(div().text_color(pal.renk_1.to_hsla()).child(
-                    SharedString::from(format!(
-                        "• Kırpma: {} – {}",
-                        format_seconds(a),
-                        format_seconds(b)
+                    SharedString::from(crate::i18n::tr_fmt(
+                        "rust.ui.shrink_tab.t128",
+                        &[
+                            &format_seconds(a).to_string(),
+                            &format_seconds(b).to_string(),
+                        ],
                     )),
                 ));
             }
@@ -954,7 +980,10 @@ impl VidShrinkApp {
                     .bg(pal.surface.to_hsla())
                     .text_size(sp(tema::FONT_SIZE_1 - 2.0))
                     .text_color(pal.danger_text.to_hsla())
-                    .child(SharedString::from(format!("Plan hatası: {err}")))
+                    .child(SharedString::from(crate::i18n::tr_fmt(
+                        "rust.ui.shrink_tab.t129",
+                        &[&err.to_string()],
+                    )))
             })
         };
 
@@ -964,7 +993,7 @@ impl VidShrinkApp {
                 div()
                     .text_size(sp(tema::FONT_SIZE_1 - 2.0))
                     .text_color(pal.text_muted.to_hsla())
-                    .child("Henüz dosya eklenmedi. Seçin veya buraya sürükleyin (çoklu seçim desteklenir)."),
+                    .child(crate::i18n::tr("rust.ui.shrink_tab.t189")),
             );
         } else if !items.is_empty() {
             for (idx, it) in items.iter().enumerate() {
@@ -1036,7 +1065,7 @@ impl VidShrinkApp {
                         ))
                         .child(action_button(
                             if idx == 0 { "q-rev-0" } else { "q-rev-n" },
-                            "Klasörde",
+                            crate::i18n::tr("rust.ui.shrink_tab.t190"),
                             false,
                             cx.listener(move |this, _, _, _cx| {
                                 this.reveal_in_folder(&p_reveal);
@@ -1165,13 +1194,18 @@ impl VidShrinkApp {
             for (i, tp) in ov.trims.iter().enumerate() {
                 let side = tp.side;
                 let lbl = match side {
-                    TrimSide::End => format!("Sondan Kırp ({})", format_seconds(tp.kept_seconds())),
-                    TrimSide::Start => {
-                        format!("Baştan Kırp ({})", format_seconds(tp.kept_seconds()))
-                    }
-                    TrimSide::Both => {
-                        format!("İki Uçtan Kırp ({})", format_seconds(tp.kept_seconds()))
-                    }
+                    TrimSide::End => crate::i18n::tr_fmt(
+                        "rust.ui.shrink_tab.t130",
+                        &[&format_seconds(tp.kept_seconds()).to_string()],
+                    ),
+                    TrimSide::Start => crate::i18n::tr_fmt(
+                        "rust.ui.shrink_tab.t131",
+                        &[&format_seconds(tp.kept_seconds()).to_string()],
+                    ),
+                    TrimSide::Both => crate::i18n::tr_fmt(
+                        "rust.ui.shrink_tab.t132",
+                        &[&format_seconds(tp.kept_seconds()).to_string()],
+                    ),
                 };
                 btns = btns.child(
                     div()
@@ -1197,7 +1231,7 @@ impl VidShrinkApp {
             btns = btns
                 .child(action_button(
                     "ov-accept",
-                    "Büyük Çıktıyı Kabul Et",
+                    crate::i18n::tr("rust.ui.shrink_tab.t191"),
                     false,
                     cx.listener(|this, _, _, cx| {
                         if let Some(h) = &this.shrink_handle {
@@ -1208,7 +1242,7 @@ impl VidShrinkApp {
                 ))
                 .child(action_button(
                     "ov-leave",
-                    "Bırak",
+                    crate::i18n::tr("rust.ui.shrink_tab.t192"),
                     false,
                     cx.listener(|this, _, _, cx| {
                         if let Some(h) = &this.shrink_handle {
@@ -1231,9 +1265,15 @@ impl VidShrinkApp {
                     div()
                         .text_size(sp(tema::FONT_SIZE_1 - 1.0))
                         .text_color(pal.warning.to_hsla())
-                        .child(SharedString::from(format!(
-                            "Hedef aşıldı ({} · deneme {}/{}): {:.2} MB çıktı, hedef {:.2} MB. Nasıl devam edilsin?",
-                            ov.file_name, ov.attempt, ov.max_attempts, ov.actual_mb, ov.target_mb
+                        .child(SharedString::from(crate::i18n::tr_fmt(
+                            "rust.ui.shrink_tab.t133",
+                            &[
+                                &ov.file_name.to_string(),
+                                &format!("{}", ov.attempt),
+                                &format!("{}", ov.max_attempts),
+                                &format!("{:.2}", ov.actual_mb),
+                                &format!("{:.2}", ov.target_mb),
+                            ],
                         ))),
                 )
                 .child(btns)
@@ -1243,13 +1283,15 @@ impl VidShrinkApp {
             .filter(|res| !matches!(res.status, ShrinkStatus::Pending | ShrinkStatus::Running))
             .map(|res| {
                 let summary = if let Some(path) = &res.output_path {
-                    format!(
-                        "{}: {:.2} MB → {:.2} MB (hedef {:.1} MB)\nÇıktı: {}",
-                        res.status.label(),
-                        res.input_mb,
-                        res.output_mb,
-                        res.target_mb,
-                        path.display()
+                    crate::i18n::tr_fmt(
+                        "rust.ui.shrink_tab.t134",
+                        &[
+                            res.status.label(),
+                            &format!("{:.2}", res.input_mb),
+                            &format!("{:.2}", res.output_mb),
+                            &format!("{:.1}", res.target_mb),
+                            &format!("{}", path.display()),
+                        ],
                     )
                 } else {
                     format!(
@@ -1287,7 +1329,7 @@ impl VidShrinkApp {
                         .gap(px(tema::SPACE_2))
                         .child(action_button(
                             "btn-shrink-open-player",
-                            "Çıktıyı Oynatıcıda Aç",
+                            crate::i18n::tr("rust.ui.shrink_tab.t193"),
                             false,
                             cx.listener(move |this, _, _, cx| {
                                 this.pause_compare_internal();
@@ -1296,7 +1338,7 @@ impl VidShrinkApp {
                         ))
                         .child(action_button(
                             "btn-shrink-compare",
-                            "Kaynak ↔ Çıktı Karşılaştır (A/B)",
+                            crate::i18n::tr("rust.ui.shrink_tab.t194"),
                             true,
                             cx.listener(move |this, _, _, cx| {
                                 this.open_compare_panel(
@@ -1312,14 +1354,14 @@ impl VidShrinkApp {
                         if self.manual_trim_cancel.is_some() {
                             action_row = action_row.child(action_button(
                                 "btn-shrink-trim-cancel",
-                                "Kırpmayı İptal Et",
+                                crate::i18n::tr("rust.ui.shrink_tab.t195"),
                                 true,
                                 cx.listener(|this, _, _, cx| this.cancel_manual_trim(cx)),
                             ));
                         } else {
                             action_row = action_row.child(action_button(
                                 "btn-shrink-manual-trim",
-                                "Sondan Kayıpsız Kırp",
+                                crate::i18n::tr("rust.ui.shrink_tab.t196"),
                                 false,
                                 cx.listener(move |this, _, _, cx| {
                                     this.run_manual_trim(p_trim.clone(), target_mb, cx);
@@ -1354,7 +1396,7 @@ impl VidShrinkApp {
                             .text_size(sp(tema::FONT_SIZE_3))
                             .font_weight(FontWeight::BOLD)
                             .text_color(pal.renk_1.to_hsla())
-                            .child("Videoyu Hedef Boyuta Küçült"),
+                            .child(crate::i18n::tr("rust.ui.shrink_tab.t197")),
                     )
                     .child(
                         div()
@@ -1374,7 +1416,7 @@ impl VidShrinkApp {
                             ))
                             .child(action_button(
                                 "btn-shrink-clear",
-                                "Kuyruğu Temizle",
+                                crate::i18n::tr("rust.ui.shrink_tab.t198"),
                                 false,
                                 cx.listener(|this, _, _, cx| {
                                     if !this.shrink_handle.as_ref().is_some_and(|h| h.snapshot().0)
@@ -1417,7 +1459,7 @@ impl VidShrinkApp {
                                 div()
                                     .id("shrink-size-input")
                                     .role(Role::TextInput)
-                                    .aria_label("Hedef boyut girişi")
+                                    .aria_label(crate::i18n::tr("rust.ui.shrink_tab.t199"))
                                     .cursor_pointer()
                                     .px(px(tema::SPACE_2))
                                     .py(px(tema::SPACE_1 * 0.5))
@@ -1440,7 +1482,7 @@ impl VidShrinkApp {
                                     .child(SharedString::from(if self.shrink_size_editing {
                                         format!("{}|", self.shrink_size_text)
                                     } else {
-                                        "Yazarak gir (örn. 25, 1.5GB)".to_string()
+                                        crate::i18n::tr("rust.ui.shrink_tab.t200")
                                     })),
                             ),
                     )
@@ -1463,16 +1505,16 @@ impl VidShrinkApp {
                 .child(action_button(
                     "btn-shrink-start",
                     if running {
-                        "Çalışıyor..."
+                        crate::i18n::tr("rust.ui.shrink_tab.t201")
                     } else {
-                        "Küçültmeyi Başlat"
+                        crate::i18n::tr("rust.ui.shrink_tab.t202")
                     },
                     true,
                     cx.listener(|this, _, _, cx| this.start_shrink(cx)),
                 ))
                 .child(action_button(
                     "btn-shrink-cancel",
-                    "İptal Et",
+                    crate::i18n::tr("rust.ui.shrink_tab.t203"),
                     false,
                     cx.listener(|this, _, _, cx| this.cancel_shrink(cx)),
                 )),
@@ -1541,9 +1583,9 @@ impl VidShrinkApp {
                                 .child(SharedString::from(format!(
                                     "{}  ·  {:.2} MB → {:.2} MB ({pct_delta:+.1}%)",
                                     if cmp.showing_output {
-                                        "ÇIKTI (B)"
+                                        crate::i18n::tr("rust.ui.shrink_tab.t204")
                                     } else {
-                                        "KAYNAK (A)"
+                                        "KAYNAK (A)".to_string()
                                     },
                                     cmp.input_mb,
                                     cmp.output_mb
@@ -1551,7 +1593,7 @@ impl VidShrinkApp {
                         )
                         .child(action_button(
                             "btn-cmp-close",
-                            "Karşılaştırmayı Kapat",
+                            crate::i18n::tr("rust.ui.shrink_tab.t205"),
                             false,
                             cx.listener(|this, _, window, cx| this.close_compare_panel(window, cx)),
                         )),
@@ -1569,7 +1611,7 @@ impl VidShrinkApp {
                     div()
                         .id("cmp-seek-track")
                         .role(Role::Slider)
-                        .aria_label("Karşılaştırma konumu")
+                        .aria_label(crate::i18n::tr("rust.ui.shrink_tab.t206"))
                         .aria_numeric_value(pos)
                         .cursor_pointer()
                         .w_full()
@@ -1630,7 +1672,7 @@ impl VidShrinkApp {
                                 .child(action_button_aria(
                                     "btn-cmp-step-back",
                                     "◀|",
-                                    "Karşılaştırmada bir kare geri",
+                                    crate::i18n::tr("rust.ui.shrink_tab.t207"),
                                     false,
                                     cx.listener(|this, _, _, _cx| {
                                         if let Some(ref cmp) = this.compare {
@@ -1641,7 +1683,7 @@ impl VidShrinkApp {
                                 .child(action_button_aria(
                                     "btn-cmp-step-fwd",
                                     "|▶",
-                                    "Karşılaştırmada bir kare ileri",
+                                    crate::i18n::tr("rust.ui.shrink_tab.t208"),
                                     false,
                                     cx.listener(|this, _, _, _cx| {
                                         if let Some(ref cmp) = this.compare {
@@ -1652,9 +1694,9 @@ impl VidShrinkApp {
                                 .child(action_button(
                                     "btn-cmp-toggle",
                                     if cmp.showing_output {
-                                        "Kaynağı Göster (A)"
+                                        crate::i18n::tr("rust.ui.shrink_tab.t209")
                                     } else {
-                                        "Çıktıyı Göster (B)"
+                                        crate::i18n::tr("rust.ui.shrink_tab.t210")
                                     },
                                     false,
                                     cx.listener(|this, _, _, cx| this.toggle_compare_source(cx)),

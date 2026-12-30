@@ -1,7 +1,11 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf, absolute};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
 
 use vidshrink_core::MediaInfo;
 use vidshrink_core::engine::codec::crf_range;
@@ -9,12 +13,17 @@ use vidshrink_core::engine::conversion::{
     self, ConversionPlan, ConversionQualityMode, default_audio_codec,
 };
 use vidshrink_core::engine::intermediate;
+use vidshrink_core::engine::presets::{CONVERSION_USER_FILE, ConversionPreset, NO_AUDIO};
+use vidshrink_core::engine::queue::{JournalJob, clamp_parallel};
 use vidshrink_core::engine::retry::megabytes;
 use vidshrink_ffmpeg::attempts::EncodeError;
 use vidshrink_ffmpeg::capabilities::Capabilities;
 use vidshrink_ffmpeg::command::EncodeProgress;
 use vidshrink_ffmpeg::convert::writes_folder;
+use vidshrink_ffmpeg::journal::{FOLDER_NAME as JOURNAL_FOLDER, QueueJournal, is_alive};
+use vidshrink_ffmpeg::preset_files;
 use vidshrink_ffmpeg::probe_media;
+use vidshrink_ffmpeg::queue::{EncoderSlots, JobEnd, JobPump, PumpEvent};
 use vidshrink_ffmpeg::runner::Runner;
 use vidshrink_ffmpeg::tools::{Cancel, Tools};
 
@@ -55,7 +64,8 @@ pub const CONVERT_AUDIO_CODECS: [(Option<&str>, &str); 7] = [
     (None, "Ses Yok"),
 ];
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ConvertUiOptions {
     pub container: String,
     pub video_codec_id: String,
@@ -147,6 +157,53 @@ impl ConvertUiOptions {
             ..ConversionPlan::default()
         }
     }
+
+    pub fn from_preset(preset: &ConversionPreset) -> Self {
+        let audio_codec = if preset.audio_codec == NO_AUDIO {
+            None
+        } else {
+            Some(preset.audio_codec.clone())
+        };
+        let mut opts = Self {
+            container: preset.container.clone(),
+            video_codec_id: preset.video_codec.clone(),
+            audio_codec,
+            quality_mode: preset.quality_mode,
+            crf: if preset.quality_mode == ConversionQualityMode::Crf {
+                preset.quality
+            } else {
+                23
+            },
+            video_bitrate_k: if preset.quality_mode == ConversionQualityMode::Bitrate {
+                preset.quality
+            } else {
+                2500
+            },
+            audio_bitrate_k: preset.audio_bitrate_k.max(32),
+        };
+        opts.clamp_crf();
+        opts
+    }
+
+    pub fn to_preset(&self, id: String, name: String) -> ConversionPreset {
+        ConversionPreset {
+            id,
+            name: Some(name),
+            container: self.container.clone(),
+            video_codec: self.video_codec_id.clone(),
+            quality_mode: self.quality_mode,
+            quality: match self.quality_mode {
+                ConversionQualityMode::Crf => self.crf,
+                ConversionQualityMode::Bitrate => self.video_bitrate_k,
+            },
+            audio_codec: self
+                .audio_codec
+                .clone()
+                .unwrap_or_else(|| NO_AUDIO.to_string()),
+            audio_bitrate_k: self.audio_bitrate_k,
+            ..ConversionPreset::default()
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -204,7 +261,7 @@ impl ConvertHandle {
         let state = Arc::new(Mutex::new(ConvertJobState {
             running: true,
             progress: Some(ConvertProgressSnapshot {
-                stage: "Hazırlanıyor".to_string(),
+                stage: crate::i18n::tr("rust.ui.convert.t365"),
                 fraction: 0.0,
                 remaining: None,
                 output_mb: 0.0,
@@ -230,6 +287,305 @@ impl ConvertHandle {
         let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         (guard.running, guard.progress.clone(), guard.outcome.clone())
     }
+}
+
+pub struct ConvertQueueJob {
+    pub id: u64,
+    pub input_path: PathBuf,
+    pub options: ConvertUiOptions,
+    pub needs_options: bool,
+    pub state: Arc<Mutex<ConvertJobState>>,
+}
+
+impl ConvertQueueJob {
+    pub fn snapshot(&self) -> ConvertSnapshot {
+        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        (guard.running, guard.progress.clone(), guard.outcome.clone())
+    }
+}
+
+const QUEUE_OPTIONS_FILE: &str = "convert-queue-options.json";
+
+pub struct ConvertQueueManager {
+    pump: JobPump<ConvertQueueJob>,
+    journal: Arc<QueueJournal>,
+    options_file: PathBuf,
+    history: Arc<Mutex<Vec<Arc<ConvertQueueJob>>>>,
+    dirty: Arc<AtomicBool>,
+    next_id: AtomicU64,
+    parallel_limit: usize,
+    max_parallel: usize,
+}
+
+impl ConvertQueueManager {
+    pub fn new(storage_dir: &Path) -> Self {
+        let cores = thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(2);
+        let max_parallel = clamp_parallel(4, cores);
+        let journal = Arc::new(QueueJournal::new(
+            storage_dir.join(JOURNAL_FOLDER),
+            std::process::id(),
+        ));
+        let options_file = storage_dir.join(QUEUE_OPTIONS_FILE);
+        let history: Arc<Mutex<Vec<Arc<ConvertQueueJob>>>> = Arc::new(Mutex::new(Vec::new()));
+        let dirty = Arc::new(AtomicBool::new(false));
+        let dirty_notify = Arc::clone(&dirty);
+        let history_run = Arc::clone(&history);
+        let pump = JobPump::new(
+            1,
+            move |job: &ConvertQueueJob, cancel: &Cancel| {
+                if job.needs_options {
+                    let msg = crate::i18n::tr("rust.ui.convert.t366");
+                    let mut guard = job.state.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.running = false;
+                    guard.outcome = Some(ConvertOutcome {
+                        status: ConvertStatus::Failed,
+                        input_mb: 0.0,
+                        output_mb: 0.0,
+                        output_path: None,
+                        message: Some(msg.clone()),
+                    });
+                    return JobEnd::Failed(msg);
+                }
+                let codec = job.options.to_plan().video_codec;
+                {
+                    let mut guard = job.state.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.running = true;
+                    guard.progress = Some(ConvertProgressSnapshot {
+                        stage: crate::i18n::tr("rust.ui.convert.t367"),
+                        fraction: 0.0,
+                        remaining: None,
+                        output_mb: 0.0,
+                    });
+                }
+                let Some(_slot) = EncoderSlots::shared().enter(&codec, cancel) else {
+                    let mut guard = job.state.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.running = false;
+                    guard.outcome = Some(ConvertOutcome {
+                        status: ConvertStatus::Canceled,
+                        input_mb: 0.0,
+                        output_mb: 0.0,
+                        output_path: None,
+                        message: Some(crate::i18n::tr("rust.ui.convert.t368")),
+                    });
+                    return JobEnd::Canceled;
+                };
+                let outcome = run_convert(&job.input_path, &job.options, cancel, &job.state);
+                let end = match outcome.status {
+                    ConvertStatus::Completed => JobEnd::Done,
+                    ConvertStatus::Canceled => JobEnd::Canceled,
+                    ConvertStatus::Failed => JobEnd::Failed(
+                        outcome
+                            .message
+                            .clone()
+                            .unwrap_or_else(|| crate::i18n::tr("rust.ui.convert.t369")),
+                    ),
+                };
+                {
+                    let mut guard = job.state.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.outcome = Some(outcome);
+                    guard.running = false;
+                }
+                let _ = &history_run;
+                end
+            },
+            move |_ev: PumpEvent<ConvertQueueJob>| {
+                dirty_notify.store(true, Ordering::Release);
+            },
+        );
+        Self {
+            pump,
+            journal,
+            options_file,
+            history,
+            dirty,
+            next_id: AtomicU64::new(1),
+            parallel_limit: 1,
+            max_parallel,
+        }
+    }
+
+    pub fn restore_orphans(&self) -> usize {
+        let orphans = self.journal.take_orphans(is_alive, Path::is_file);
+        if orphans.is_empty() {
+            return 0;
+        }
+        self.pump.set_paused(true);
+        let saved: HashMap<String, ConvertUiOptions> = std::fs::read_to_string(&self.options_file)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        let count = orphans.len();
+        for item in orphans {
+            let path = PathBuf::from(&item.path);
+            let key = item.path.to_uppercase();
+            let (options, needs_options) = match saved.get(&key) {
+                Some(opts) => (opts.clone(), false),
+                None => (ConvertUiOptions::default(), true),
+            };
+            self.enqueue_inner(path, options, needs_options);
+        }
+        count
+    }
+
+    pub fn enqueue(&self, input_path: PathBuf, options: ConvertUiOptions) -> Arc<ConvertQueueJob> {
+        self.enqueue_inner(input_path, options, false)
+    }
+
+    fn enqueue_inner(
+        &self,
+        input_path: PathBuf,
+        options: ConvertUiOptions,
+        needs_options: bool,
+    ) -> Arc<ConvertQueueJob> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let job = Arc::new(ConvertQueueJob {
+            id,
+            input_path,
+            options,
+            needs_options,
+            state: Arc::new(Mutex::new(ConvertJobState::default())),
+        });
+        self.history
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(Arc::clone(&job));
+        self.pump.enqueue(Arc::clone(&job));
+        self.sync_journal();
+        job
+    }
+
+    pub fn pending(&self) -> Vec<Arc<ConvertQueueJob>> {
+        self.pump.pending()
+    }
+
+    pub fn running(&self) -> Vec<Arc<ConvertQueueJob>> {
+        self.pump.running()
+    }
+
+    pub fn finished(&self) -> Vec<Arc<ConvertQueueJob>> {
+        let guard = self.history.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .iter()
+            .filter(|j| j.snapshot().2.is_some())
+            .cloned()
+            .collect()
+    }
+
+    pub fn clear_finished(&self) {
+        let mut guard = self.history.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|j| j.snapshot().2.is_none());
+    }
+
+    pub fn remove_pending(&self, job: &Arc<ConvertQueueJob>) -> bool {
+        let removed = self.pump.remove_pending(job);
+        if removed {
+            self.history
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|j| !Arc::ptr_eq(j, job));
+            self.sync_journal();
+        }
+        removed
+    }
+
+    pub fn move_pending(&self, job: &Arc<ConvertQueueJob>, delta: isize) -> bool {
+        let moved = self.pump.move_pending(job, delta);
+        if moved {
+            self.sync_journal();
+        }
+        moved
+    }
+
+    pub fn cancel_job(&self, job: &Arc<ConvertQueueJob>) -> bool {
+        self.pump.cancel(job)
+    }
+
+    pub fn cancel_all(&self) {
+        self.pump.cancel_all();
+        self.sync_journal();
+    }
+
+    pub fn paused(&self) -> bool {
+        self.pump.paused()
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.pump.set_paused(paused);
+    }
+
+    pub fn parallel_limit(&self) -> usize {
+        self.parallel_limit
+    }
+
+    pub fn max_parallel(&self) -> usize {
+        self.max_parallel
+    }
+
+    pub fn set_parallel_limit(&mut self, limit: usize) {
+        let clamped = limit.clamp(1, self.max_parallel);
+        self.parallel_limit = clamped;
+        self.pump.set_limit(clamped);
+    }
+
+    pub fn has_active(&self) -> bool {
+        !self.pump.running().is_empty() || !self.pump.pending().is_empty()
+    }
+
+    pub fn poll_events(&self) -> bool {
+        if self.dirty.swap(false, Ordering::AcqRel) {
+            self.sync_journal();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn sync_journal(&self) {
+        let mut active = Vec::new();
+        let mut saved_opts: HashMap<String, ConvertUiOptions> = HashMap::new();
+        for job in self.pump.running().into_iter().chain(self.pump.pending()) {
+            let path_str = job.input_path.to_string_lossy().into_owned();
+            if !job.needs_options {
+                saved_opts.insert(path_str.to_uppercase(), job.options.clone());
+            }
+            active.push(JournalJob {
+                path: path_str,
+                target_mb: 0.0,
+                ceiling: true,
+                options: None,
+            });
+        }
+        let _ = self.journal.update("convert", active);
+        if saved_opts.is_empty() {
+            let _ = std::fs::remove_file(&self.options_file);
+        } else if let Ok(json) = serde_json::to_string(&saved_opts) {
+            let _ = preset_files::write_text(&self.options_file, &json);
+        }
+    }
+}
+
+pub fn load_conversion_presets(storage_dir: &Path) -> Vec<ConversionPreset> {
+    preset_files::load_conversion(storage_dir).unwrap_or_default()
+}
+
+pub fn save_conversion_preset(
+    storage_dir: &Path,
+    preset: ConversionPreset,
+) -> Result<Vec<ConversionPreset>, String> {
+    preset_files::save_conversion(storage_dir, preset).map_err(|e| e.to_string())
+}
+
+pub fn delete_conversion_preset(
+    storage_dir: &Path,
+    id: &str,
+) -> Result<Vec<ConversionPreset>, String> {
+    let mut list = load_conversion_presets(storage_dir);
+    list.retain(|p| p.id != id);
+    preset_files::export_conversion(&storage_dir.join(CONVERSION_USER_FILE), &list)
+        .map_err(|e| e.to_string())?;
+    Ok(list)
 }
 
 pub fn probe_convert_source(input_path: &Path) -> Result<ConvertSourceInfo, String> {
@@ -307,7 +663,7 @@ pub fn run_convert(
     };
 
     if !input_path.is_file() {
-        return fail("Seçilen dosya bulunamadı.".to_string());
+        return fail(crate::i18n::tr("rust.ui.convert.t370"));
     }
 
     let tools = match Tools::locate(None) {
@@ -327,7 +683,7 @@ pub fn run_convert(
                     input_mb,
                     output_mb: 0.0,
                     output_path: None,
-                    message: Some("Dönüştürme iptal edildi; yarım dosya bırakılmadı.".to_string()),
+                    message: Some(crate::i18n::tr("rust.ui.convert.t371")),
                 };
             }
             return fail(err.to_string());
@@ -344,7 +700,7 @@ pub fn run_convert(
                     input_mb,
                     output_mb: 0.0,
                     output_path: None,
-                    message: Some("Dönüştürme iptal edildi; yarım dosya bırakılmadı.".to_string()),
+                    message: Some(crate::i18n::tr("rust.ui.convert.t371")),
                 };
             }
             return fail(err.to_string());
@@ -352,17 +708,23 @@ pub fn run_convert(
     };
 
     if !conversion::container_available(&plan.container, Some(&capabilities)) {
-        return fail(format!("Bu ffmpeg {} yazamıyor.", plan.container));
+        return fail(crate::i18n::tr_fmt(
+            "rust.ui.convert.t363",
+            &[&plan.container.to_string()],
+        ));
     }
 
     let errors = conversion::validate(&info, &plan);
     if !errors.is_empty() {
-        return fail(format!("Bu seçimle dönüştürülemez: {}", errors.join(" ")));
+        return fail(crate::i18n::tr_fmt(
+            "rust.ui.convert.t364",
+            &[&errors.join(" ").to_string()],
+        ));
     }
 
     let output = unique_convert_output(&input, &plan);
     if same_file(&input, &output) {
-        return fail("Çıktı, kaynak dosyanın kendisi olamaz.".to_string());
+        return fail(crate::i18n::tr("rust.ui.convert.t372"));
     }
 
     let mut report = |progress: &EncodeProgress| {
@@ -393,7 +755,7 @@ pub fn run_convert(
             input_mb,
             output_mb: 0.0,
             output_path: None,
-            message: Some("Dönüştürme iptal edildi; yarım dosya bırakılmadı.".to_string()),
+            message: Some(crate::i18n::tr("rust.ui.convert.t371")),
         },
         Err(err) => fail(err.to_string()),
     }
@@ -653,6 +1015,109 @@ mod tests {
             leftovers.is_empty(),
             "iptal sonrası artık dosya kaldı: {leftovers:?}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn convert_queue_pump_journal_and_presets_roundtrip() {
+        let Ok(tools) = Tools::locate(None) else {
+            eprintln!("SKIPPED: ffmpeg/ffprobe bulunamadı");
+            return;
+        };
+        let dir = temp_dir("queue-presets");
+        let storage = dir.join("storage");
+        let opts = ConvertUiOptions {
+            container: "mkv".to_string(),
+            video_codec_id: "copy".to_string(),
+            audio_codec: Some("copy".to_string()),
+            crf: 20,
+            ..ConvertUiOptions::default()
+        };
+        let preset = opts.to_preset("user-mkv-copy".to_string(), "Hızlı MKV".to_string());
+        let saved = save_conversion_preset(&storage, preset).expect("save preset");
+        assert_eq!(saved.len(), 1);
+        let reloaded = load_conversion_presets(&storage);
+        assert_eq!(reloaded.len(), 1);
+        let restored = ConvertUiOptions::from_preset(&reloaded[0]);
+        assert_eq!(restored.container, "mkv");
+        assert_eq!(restored.video_codec_id, "copy");
+        assert_eq!(restored.audio_codec.as_deref(), Some("copy"));
+
+        let a = dir.join("a.mp4");
+        let b = dir.join("b.mp4");
+        if !generate_sample(&tools.ffmpeg, &a, 1) || !generate_sample(&tools.ffmpeg, &b, 1) {
+            eprintln!("SKIPPED: test videosu üretilemedi");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        let mgr = ConvertQueueManager::new(&storage);
+        let ja = mgr.enqueue(a.clone(), restored.clone());
+        let jb = mgr.enqueue(b.clone(), restored);
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while mgr.has_active() && std::time::Instant::now() < deadline {
+            let _ = mgr.poll_events();
+            thread::sleep(Duration::from_millis(30));
+        }
+        let _ = mgr.poll_events();
+        mgr.sync_journal();
+        assert!(!mgr.has_active());
+        assert_eq!(
+            ja.snapshot().2.expect("ja outcome").status,
+            ConvertStatus::Completed
+        );
+        assert_eq!(
+            jb.snapshot().2.expect("jb outcome").status,
+            ConvertStatus::Completed
+        );
+        assert!(!has_partial_files(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restored_orphan_queue_starts_paused_with_saved_options() {
+        let dir = temp_dir("orphan-paused");
+        let storage = dir.join("storage");
+        let sample = dir.join("clip.mp4");
+        std::fs::write(&sample, b"fake").expect("write clip");
+
+        let dead_pid = 999_999u32;
+        let dead_journal = QueueJournal::new(storage.join(JOURNAL_FOLDER), dead_pid);
+        let path_str = sample.to_string_lossy().into_owned();
+        dead_journal
+            .update(
+                "convert",
+                vec![JournalJob {
+                    path: path_str.clone(),
+                    target_mb: 0.0,
+                    ceiling: true,
+                    options: None,
+                }],
+            )
+            .expect("write dead journal");
+        let mut saved = HashMap::new();
+        let custom_opts = ConvertUiOptions {
+            container: "webm".to_string(),
+            video_codec_id: "libvpx-vp9".to_string(),
+            audio_codec: Some("libopus".to_string()),
+            crf: 30,
+            ..ConvertUiOptions::default()
+        };
+        saved.insert(path_str.to_uppercase(), custom_opts.clone());
+        preset_files::write_text(
+            &storage.join(QUEUE_OPTIONS_FILE),
+            &serde_json::to_string(&saved).expect("json"),
+        )
+        .expect("write options");
+
+        let mgr = ConvertQueueManager::new(&storage);
+        let restored = mgr.restore_orphans();
+        assert_eq!(restored, 1);
+        assert!(mgr.paused());
+        assert!(mgr.running().is_empty());
+        let pending = mgr.pending();
+        assert_eq!(pending.len(), 1);
+        assert!(!pending[0].needs_options);
+        assert_eq!(pending[0].options, custom_opts);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
