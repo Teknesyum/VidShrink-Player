@@ -2,7 +2,10 @@ use super::*;
 use gpui::{WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, size};
 use std::sync::Mutex as StdMutex;
 use vidshrink_core::engine::retry::megabytes;
+use vidshrink_recorder::app_audio;
 use vidshrink_recorder::audio::AudioSourceRole;
+use vidshrink_recorder::desktop;
+use vidshrink_recorder::hotkeys::{Action as HotkeyAction, Event as HotkeyEvent};
 use vidshrink_recorder::replay::SECONDS_CHOICES as REPLAY_SECONDS_CHOICES;
 use vidshrink_recorder::system_audio::SystemAudioState;
 use vidshrink_recorder::{
@@ -161,7 +164,10 @@ impl VidShrinkApp {
         self.recorder_screens = enumerate_screens();
         self.recorder_windows = enumerate_window_titles();
         self.recorder_dda = enumerate_dda_outputs();
-        self.recorder_worker.refresh_devices(invalidate_devices);
+        self.recorder_worker.refresh_devices(
+            invalidate_devices,
+            self.recorder_settings.system_audio_name.clone(),
+        );
         if self.recorder_settings.target == RecorderTargetKind::Device
             && let Some(ref dev) = self.recorder_settings.device_name
         {
@@ -252,7 +258,10 @@ impl VidShrinkApp {
 
     pub(super) fn start_recorder_flow(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
         let snap = self.recorder_worker.snapshot();
-        if snap.phase != RecorderPhase::Idle || self.recorder_countdown_until.is_some() {
+        if snap.phase != RecorderPhase::Idle
+            || snap.starting
+            || self.recorder_countdown_until.is_some()
+        {
             return Err(crate::i18n::tr("recorder.strip.live"));
         }
         let (request, output) = self.recorder_validation().map_err(|errs| errs.join(" "))?;
@@ -260,13 +269,11 @@ impl VidShrinkApp {
         if countdown > 0 {
             self.recorder_countdown_until =
                 Some(Instant::now() + Duration::from_secs(u64::from(countdown)));
-            self.recorder_pending_start = Some((request, output));
+            self.recorder_pending_start = true;
             cx.notify();
             return Ok(());
         }
-        let fmt = crate::i18n::tr("recorder.chapter.title");
-        self.recorder_worker.start(request, output, fmt);
-        cx.notify();
+        self.launch_recorder_session(request, output, cx);
         Ok(())
     }
 
@@ -275,20 +282,247 @@ impl VidShrinkApp {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let snap = self.recorder_worker.snapshot();
-        if snap.phase != RecorderPhase::Idle || self.recorder_countdown_until.is_some() {
+        if snap.phase != RecorderPhase::Idle
+            || snap.starting
+            || self.recorder_countdown_until.is_some()
+        {
             return Err(crate::i18n::tr("recorder.strip.live"));
         }
         let (request, output) = self.recorder_validation().map_err(|errs| errs.join(" "))?;
-        let fmt = crate::i18n::tr("recorder.chapter.title");
-        self.recorder_worker.start(request, output, fmt);
-        cx.notify();
+        self.launch_recorder_session(request, output, cx);
         Ok(())
+    }
+
+    fn launch_recorder_session(
+        &mut self,
+        request: vidshrink_recorder::RecorderRequest,
+        output: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let fmt = crate::i18n::tr("recorder.chapter.title");
+        let icon_state = desktop::icon_state_path(&self.settings_file);
+        self.recorder_worker.start(
+            request,
+            output,
+            fmt,
+            self.recorder_settings.hide_desktop_icons,
+            icon_state,
+        );
+        self.recorder_input_hooks.start_for_recording(
+            self.recorder_settings.show_clicks,
+            self.recorder_settings.cursor_highlight,
+            self.recorder_settings.show_keys,
+            self.recorder_settings.keys_shortcuts_only,
+        );
+        if self.recorder_input_hooks.is_active() {
+            self.open_input_overlay_window(cx);
+        }
+        {
+            let mut pr = self
+                .recorder_prompter_state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if !pr.text.trim().is_empty() {
+                pr.playing = true;
+            }
+        }
+        cx.notify();
     }
 
     pub(super) fn cancel_recorder_countdown(&mut self, cx: &mut Context<Self>) {
         self.recorder_countdown_until = None;
-        self.recorder_pending_start = None;
+        self.recorder_pending_start = false;
         cx.notify();
+    }
+
+    pub(super) fn sync_recorder_level_monitor(&mut self) {
+        if self.bench.is_some() {
+            return;
+        }
+        let visible = self.active_tab == AppTab::Recorder;
+        let mic_name = self.recorder_settings.microphone_name.clone();
+        let sys_name = self
+            .recorder_settings
+            .system_audio_name
+            .clone()
+            .filter(|n| n != app_audio::PLACEHOLDER_NAME);
+        let snap = self.recorder_worker.snapshot();
+        let key = (
+            visible,
+            mic_name.clone(),
+            sys_name.clone(),
+            snap.devices.audio.len(),
+        );
+        if self.recorder_level_key.as_ref() == Some(&key) {
+            return;
+        }
+        self.recorder_level_key = Some(key);
+        if !visible {
+            self.recorder_worker.set_level_monitoring(false, None, None);
+            return;
+        }
+        let mic = mic_name.as_deref().and_then(|name| {
+            snap.devices
+                .audio
+                .iter()
+                .find(|d| d.role == AudioSourceRole::Microphone && d.name == name)
+                .cloned()
+        });
+        let sys = sys_name.as_deref().and_then(|name| {
+            snap.devices
+                .audio
+                .iter()
+                .find(|d| d.role == AudioSourceRole::SystemAudio && d.name == name)
+                .cloned()
+        });
+        self.recorder_worker
+            .set_level_monitoring(mic.is_some() || sys.is_some(), mic, sys);
+    }
+
+    fn poll_recorder_hotkeys(&mut self, cx: &mut Context<Self>) -> bool {
+        let events = self.recorder_hotkeys.poll_events();
+        if events.is_empty() {
+            return false;
+        }
+        for ev in events {
+            match ev {
+                HotkeyEvent::Pressed(HotkeyAction::Toggle) => {
+                    let snap = self.recorder_worker.snapshot();
+                    match snap.phase {
+                        RecorderPhase::Idle => {
+                            if let Err(err) = self.start_recorder_flow(cx) {
+                                self.show_osd(err);
+                            }
+                        }
+                        RecorderPhase::Running => self.recorder_worker.pause(),
+                        RecorderPhase::Paused => self.recorder_worker.resume(),
+                        _ => {}
+                    }
+                }
+                HotkeyEvent::Pressed(HotkeyAction::Stop) => {
+                    if self.recorder_countdown_until.is_some() {
+                        self.cancel_recorder_countdown(cx);
+                    } else if self.recorder_worker.snapshot().phase != RecorderPhase::Idle {
+                        self.recorder_worker.finish();
+                    }
+                }
+                HotkeyEvent::Pressed(HotkeyAction::Discard) => {
+                    if self.recorder_worker.snapshot().phase != RecorderPhase::Idle {
+                        self.recorder_worker.cancel_session();
+                    }
+                }
+                HotkeyEvent::Pressed(HotkeyAction::ReplaySave) => {
+                    if self.recorder_worker.snapshot().replay_running {
+                        self.save_recorder_replay(cx);
+                    }
+                }
+                HotkeyEvent::Pressed(HotkeyAction::Chapter) => {
+                    if self.recorder_worker.snapshot().phase == RecorderPhase::Running {
+                        self.recorder_worker.mark_chapter();
+                    }
+                }
+                HotkeyEvent::Pressed(HotkeyAction::PushToTalk) => {
+                    if self.recorder_settings.push_to_talk
+                        && self.recorder_ptt.press_key() == Some(true)
+                    {
+                        self.recorder_worker.set_microphone(true);
+                    }
+                }
+                HotkeyEvent::Released(HotkeyAction::PushToTalk) => {
+                    if self.recorder_ptt.release_key() == Some(false) {
+                        self.recorder_worker.set_microphone(false);
+                    }
+                }
+                _ => {}
+            }
+        }
+        true
+    }
+
+    fn poll_recorder_auxiliary_windows(&mut self, _cx: &mut Context<Self>) -> bool {
+        let mut changed = false;
+        let snap = self.recorder_worker.snapshot();
+
+        if snap.phase == RecorderPhase::Idle
+            && !snap.starting
+            && self.recorder_input_hooks.is_active()
+        {
+            self.recorder_input_hooks.stop();
+            self.recorder_overlay_close
+                .store(true, std::sync::atomic::Ordering::Release);
+            if self.recorder_ptt.reset().is_some() {
+                self.recorder_worker.set_microphone(false);
+            }
+        } else if self.recorder_input_hooks.is_active() && self.recorder_input_hooks.poll() {
+            *self
+                .recorder_overlay_state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = self.recorder_input_hooks.state.clone();
+        }
+
+        let (mini_pause, mini_stop, mini_ptt_down, mini_ptt_up, mini_expand) = {
+            let mut m = self
+                .recorder_mini_state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            m.phase = snap.phase;
+            m.elapsed = format_ticks_mmss(snap.progress.captured_ticks);
+            m.push_to_talk_enabled = self.recorder_settings.push_to_talk
+                && self.recorder_settings.microphone_name.is_some();
+            m.mic_open = snap.mic_open;
+            (
+                std::mem::take(&mut m.pending_toggle_pause),
+                std::mem::take(&mut m.pending_stop),
+                std::mem::take(&mut m.pending_ptt_press),
+                std::mem::take(&mut m.pending_ptt_release),
+                std::mem::take(&mut m.pending_expand),
+            )
+        };
+        if mini_pause {
+            if snap.phase == RecorderPhase::Paused {
+                self.recorder_worker.resume();
+            } else if snap.phase == RecorderPhase::Running {
+                self.recorder_worker.pause();
+            }
+            changed = true;
+        }
+        if mini_stop {
+            self.recorder_worker.finish();
+            changed = true;
+        }
+        if mini_ptt_down && self.recorder_ptt.press_button() == Some(true) {
+            self.recorder_worker.set_microphone(true);
+            changed = true;
+        }
+        if mini_ptt_up && self.recorder_ptt.release_button() == Some(false) {
+            self.recorder_worker.set_microphone(false);
+            changed = true;
+        }
+        if mini_expand {
+            self.active_tab = AppTab::Recorder;
+            changed = true;
+        }
+
+        let prompter_dirty = {
+            let mut p = self
+                .recorder_prompter_state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if p.dirty {
+                p.dirty = false;
+                Some((p.text.clone(), p.step, p.size_idx, p.line_visible))
+            } else {
+                None
+            }
+        };
+        if let Some((text, step, size_idx, line_visible)) = prompter_dirty {
+            self.recorder_settings.prompter_text = text;
+            self.recorder_settings.prompter_step = step;
+            self.recorder_settings.prompter_size = size_idx;
+            self.recorder_settings.prompter_line = line_visible;
+            self.persist_recorder_settings();
+        }
+        changed
     }
 
     pub(super) fn watch_recorder(cx: &mut Context<Self>) {
@@ -299,13 +533,16 @@ impl VidShrinkApp {
                     .timer(Duration::from_millis(150))
                     .await;
                 let alive = this.update(cx, |app, cx| {
+                    app.sync_recorder_level_monitor();
+                    let hk = app.poll_recorder_hotkeys(cx);
+                    let aux = app.poll_recorder_auxiliary_windows(cx);
                     let counting = app.recorder_countdown_until.is_some();
                     let active = app.tick_recorder(cx);
                     if app.bench.is_none() {
                         app.sleep_blocker.set_active(SleepOwner::Recorder, active);
                     }
                     let now = app.recorder_worker.fingerprint();
-                    if counting || now != last {
+                    if counting || hk || aux || now != last {
                         last = now;
                         cx.notify();
                     }
@@ -338,9 +575,12 @@ impl VidShrinkApp {
             active = true;
             if Instant::now() >= until {
                 self.recorder_countdown_until = None;
-                if let Some((request, output)) = self.recorder_pending_start.take() {
-                    let fmt = crate::i18n::tr("recorder.chapter.title");
-                    self.recorder_worker.start(request, output, fmt);
+                if self.recorder_pending_start {
+                    self.recorder_pending_start = false;
+                    match self.recorder_validation() {
+                        Ok((request, output)) => self.launch_recorder_session(request, output, cx),
+                        Err(errs) => self.show_osd(errs.join(" ")),
+                    }
                 }
                 cx.notify();
             }
@@ -577,30 +817,92 @@ impl VidShrinkApp {
                 && self.recorder_settings.microphone_name.is_some()
             {
                 let mic_open = snap.mic_open;
-                strip_buttons = strip_buttons.child(action_button(
-                    "rec-ptt-btn",
-                    if mic_open {
-                        crate::i18n::tr("rust.ui.recorder.ptt_hold")
-                    } else {
-                        crate::i18n::tr("rust.ui.recorder.ptt_muted")
-                    },
-                    mic_open,
-                    cx.listener(move |this, _, _, cx| {
-                        this.recorder_worker.set_microphone(!mic_open);
-                        cx.notify();
-                    }),
-                ));
+                strip_buttons = strip_buttons.child(
+                    div()
+                        .id("rec-ptt-btn")
+                        .role(Role::Button)
+                        .aria_label(SharedString::from(crate::i18n::tr(
+                            "recorder.audio.push-to-talk",
+                        )))
+                        .cursor_pointer()
+                        .px(px(tema::SPACE_3))
+                        .py(px(tema::SPACE_1 + 2.0))
+                        .rounded(px(tema::RADIUS))
+                        .bg(if mic_open {
+                            pal.renk_1.to_hsla()
+                        } else {
+                            pal.surface.to_hsla()
+                        })
+                        .text_color(if mic_open {
+                            pal.on_renk_1.to_hsla()
+                        } else {
+                            pal.text_body.to_hsla()
+                        })
+                        .border_1()
+                        .border_color(if mic_open {
+                            pal.renk_1.to_hsla()
+                        } else {
+                            pal.border_default.to_hsla()
+                        })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                if this.recorder_ptt.press_button() == Some(true) {
+                                    this.recorder_worker.set_microphone(true);
+                                    cx.notify();
+                                }
+                            }),
+                        )
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                if this.recorder_ptt.release_button() == Some(false) {
+                                    this.recorder_worker.set_microphone(false);
+                                    cx.notify();
+                                }
+                            }),
+                        )
+                        .child(if mic_open {
+                            crate::i18n::tr("rust.ui.recorder.ptt_hold")
+                        } else {
+                            crate::i18n::tr("rust.ui.recorder.ptt_muted")
+                        }),
+                );
             }
+            strip_buttons = strip_buttons.child(action_button(
+                "rec-open-mini",
+                crate::i18n::tr("recorder.mini.offer"),
+                false,
+                cx.listener(|this, _, _, cx| this.open_recorder_mini_window(cx)),
+            ));
         }
 
         if self.recorder_settings.target != RecorderTargetKind::AudioOnly {
-            strip_buttons = strip_buttons.child(action_button(
-                "rec-snapshot",
-                crate::i18n::tr("recorder.strip.snapshot"),
-                false,
-                cx.listener(|this, _, _, cx| this.take_recorder_snapshot(cx)),
-            ));
+            if snap.snapshot_busy {
+                strip_buttons = strip_buttons.child(action_button(
+                    "rec-snapshot-cancel",
+                    crate::i18n::tr("rust.ui.recorder.cancel_snapshot"),
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        this.recorder_worker.cancel_snapshot();
+                        cx.notify();
+                    }),
+                ));
+            } else {
+                strip_buttons = strip_buttons.child(action_button(
+                    "rec-snapshot",
+                    crate::i18n::tr("recorder.strip.snapshot"),
+                    false,
+                    cx.listener(|this, _, _, cx| this.take_recorder_snapshot(cx)),
+                ));
+            }
         }
+        strip_buttons = strip_buttons.child(action_button(
+            "rec-open-prompter",
+            crate::i18n::tr("recorder.prompter.title"),
+            false,
+            cx.listener(|this, _, _, cx| this.open_recorder_prompter_window(cx)),
+        ));
 
         let control_strip = div()
             .p(px(tema::SPACE_3))
@@ -1257,6 +1559,71 @@ impl VidShrinkApp {
                 }),
             ))
             .child(action_button(
+                "rec-hide-icons",
+                crate::i18n::tr("recorder.option.hide-desktop-icons"),
+                self.recorder_settings.hide_desktop_icons,
+                cx.listener(move |this, _, _, cx| {
+                    if !locked {
+                        this.recorder_settings.hide_desktop_icons =
+                            !this.recorder_settings.hide_desktop_icons;
+                        this.persist_recorder_settings();
+                        cx.notify();
+                    }
+                }),
+            ))
+            .child(action_button(
+                "rec-show-clicks",
+                crate::i18n::tr("recorder.option.show-clicks"),
+                self.recorder_settings.show_clicks,
+                cx.listener(move |this, _, _, cx| {
+                    if !locked {
+                        this.recorder_settings.show_clicks = !this.recorder_settings.show_clicks;
+                        this.persist_recorder_settings();
+                        cx.notify();
+                    }
+                }),
+            ))
+            .child(action_button(
+                "rec-cursor-hi",
+                crate::i18n::tr("recorder.option.cursor-highlight"),
+                self.recorder_settings.cursor_highlight,
+                cx.listener(move |this, _, _, cx| {
+                    if !locked {
+                        this.recorder_settings.cursor_highlight =
+                            !this.recorder_settings.cursor_highlight;
+                        this.persist_recorder_settings();
+                        cx.notify();
+                    }
+                }),
+            ))
+            .child(action_button(
+                "rec-show-keys",
+                crate::i18n::tr("recorder.option.show-keys"),
+                self.recorder_settings.show_keys,
+                cx.listener(move |this, _, _, cx| {
+                    if !locked {
+                        this.recorder_settings.show_keys = !this.recorder_settings.show_keys;
+                        this.persist_recorder_settings();
+                        cx.notify();
+                    }
+                }),
+            ))
+            .when(self.recorder_settings.show_keys, |row| {
+                row.child(action_button(
+                    "rec-keys-sc-only",
+                    crate::i18n::tr("recorder.keys.shortcuts-only"),
+                    self.recorder_settings.keys_shortcuts_only,
+                    cx.listener(move |this, _, _, cx| {
+                        if !locked {
+                            this.recorder_settings.keys_shortcuts_only =
+                                !this.recorder_settings.keys_shortcuts_only;
+                            this.persist_recorder_settings();
+                            cx.notify();
+                        }
+                    }),
+                ))
+            })
+            .child(action_button(
                 "rec-output-browse",
                 format!(
                     "{}: {}",
@@ -1353,11 +1720,26 @@ impl VidShrinkApp {
             .filter(|d| d.role == AudioSourceRole::SystemAudio)
             .enumerate()
         {
+            if dev.name == app_audio::PLACEHOLDER_NAME {
+                sys_row = sys_row.child(
+                    div()
+                        .px(px(tema::SPACE_2))
+                        .py(px(tema::SPACE_1))
+                        .rounded(px(tema::RADIUS))
+                        .bg(pal.surface.to_hsla())
+                        .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                        .text_color(pal.text_muted.to_hsla())
+                        .child(crate::i18n::tr("recorder.audio.app.requires")),
+                );
+                continue;
+            }
             let active =
                 self.recorder_settings.system_audio_name.as_deref() == Some(dev.name.as_str());
             let name = dev.name.clone();
             let display = if dev.name == vidshrink_recorder::audio::LOOPBACK_NAME {
                 crate::i18n::tr("recorder.audio.loopback")
+            } else if let Some(app_name) = app_audio::process_name(&dev.name) {
+                crate::i18n::tr_fmt("recorder.audio.app", &[app_name])
             } else {
                 dev.name.clone()
             };
@@ -1406,8 +1788,82 @@ impl VidShrinkApp {
             .child(scale_row)
             .child(countdown_row)
             .child(toggles_row)
+            .when(self.recorder_settings.show_keys, |col| {
+                col.child(
+                    div()
+                        .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                        .text_color(pal.text_muted.to_hsla())
+                        .child(crate::i18n::tr("recorder.keys.shortcuts-only-hint")),
+                )
+            })
             .child(mic_row)
-            .child(sys_row);
+            .when(self.recorder_settings.microphone_name.is_some(), |col| {
+                let w = (snap.mic_level.clamp(0.0, 1.0) * 180.0) as f32;
+                col.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(tema::SPACE_2))
+                        .child(
+                            div()
+                                .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                                .text_color(pal.text_muted.to_hsla())
+                                .child(crate::i18n::tr("recorder.audio.level.microphone")),
+                        )
+                        .child(
+                            div()
+                                .w(px(180.0))
+                                .h(px(6.0))
+                                .rounded(px(3.0))
+                                .bg(pal.surface.to_hsla())
+                                .child(
+                                    div()
+                                        .w(px(w))
+                                        .h(px(6.0))
+                                        .rounded(px(3.0))
+                                        .bg(pal.renk_1.to_hsla()),
+                                ),
+                        ),
+                )
+            })
+            .child(sys_row)
+            .when(
+                self.recorder_settings
+                    .system_audio_name
+                    .as_deref()
+                    .is_some_and(|n| n != app_audio::PLACEHOLDER_NAME),
+                |col| {
+                    let w = (snap.sys_level.clamp(0.0, 1.0) * 180.0) as f32;
+                    col.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(tema::SPACE_2))
+                            .child(
+                                div()
+                                    .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                                    .text_color(pal.text_muted.to_hsla())
+                                    .child(crate::i18n::tr("recorder.audio.level.system")),
+                            )
+                            .child(
+                                div()
+                                    .w(px(180.0))
+                                    .h(px(6.0))
+                                    .rounded(px(3.0))
+                                    .bg(pal.surface.to_hsla())
+                                    .child(
+                                        div()
+                                            .w(px(w))
+                                            .h(px(6.0))
+                                            .rounded(px(3.0))
+                                            .bg(pal.renk_2.to_hsla()),
+                                    ),
+                            ),
+                    )
+                },
+            );
 
         let mut replay_secs_row = div()
             .flex()
@@ -1473,12 +1929,7 @@ impl VidShrinkApp {
                 .and_then(|n| n.to_str())
                 .unwrap_or("recording")
                 .to_string();
-            let total_bytes: u64 = res
-                .files
-                .iter()
-                .filter_map(|p| std::fs::metadata(p).ok().map(|m| m.len()))
-                .sum();
-            let mb_str = format!("{:.2}", megabytes(total_bytes));
+            let mb_str = format!("{:.2}", megabytes(res.total_bytes));
             let title = if res.partial_error.is_some() {
                 crate::i18n::tr_fmt(
                     "recorder.output.done-partial",

@@ -11,11 +11,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use vidshrink_core::naming::{self, NameDate};
 use vidshrink_ffmpeg::tools::{Cancel, Tools};
+use vidshrink_recorder::app_audio;
 use vidshrink_recorder::audio::{
-    self, AudioCaptureSelection, AudioFilterOptions, AudioSourceRole, AudioTrackLayout,
+    self, AudioCaptureDevice, AudioCaptureSelection, AudioFilterOptions, AudioSourceRole,
+    AudioTrackLayout,
 };
+use vidshrink_recorder::desktop::DesktopIconGuard;
 use vidshrink_recorder::devices::{CaptureDeviceList, CaptureDevices, unloaded};
 use vidshrink_recorder::ffmpeg::FfmpegBackend;
+use vidshrink_recorder::hotkeys;
 use vidshrink_recorder::replay::{self, ReplayRecorder};
 use vidshrink_recorder::session::{
     Progress, RecordOutcome, RecorderSession, RecordingBackend, State, find_orphan_captures,
@@ -30,6 +34,7 @@ use vidshrink_recorder::{
     RecorderScale, RecorderTargetKind, ScreenBounds, arguments,
 };
 
+use crate::recorder_helpers::{AudioLevelMonitor, RealLevelReader};
 use crate::storage::write_atomic;
 
 pub const RECORDER_SETTINGS_FILE: &str = "recorder-settings.json";
@@ -40,6 +45,7 @@ pub const FPS_CHOICES: [i32; 4] = [15, 24, 30, 60];
 pub const SCALE_CHOICES: [(i32, i32); 4] = [(0, 0), (1920, 1080), (1280, 720), (854, 480)];
 const HDR_TO_SDR_DEFAULT_MARKER: &str = "hdrToSdrDefaultOn";
 const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(80);
+const SHUTDOWN_DELIVER_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -78,6 +84,17 @@ pub struct RecorderSettings {
     pub countdown_seconds: u32,
     pub replay_seconds: u32,
     pub name_pattern: Option<String>,
+    pub hide_desktop_icons: bool,
+    pub hotkeys: String,
+    pub show_clicks: bool,
+    pub cursor_highlight: bool,
+    pub show_keys: bool,
+    pub keys_shortcuts_only: bool,
+    pub prompter_text: String,
+    pub prompter_step: i32,
+    pub prompter_size: usize,
+    pub prompter_mirror: bool,
+    pub prompter_line: bool,
 }
 
 impl Default for RecorderSettings {
@@ -116,6 +133,17 @@ impl Default for RecorderSettings {
             countdown_seconds: 0,
             replay_seconds: replay::DEFAULT_SECONDS,
             name_pattern: None,
+            hide_desktop_icons: false,
+            hotkeys: hotkeys::write(&hotkeys::defaults()).unwrap_or_default(),
+            show_clicks: false,
+            cursor_highlight: false,
+            show_keys: false,
+            keys_shortcuts_only: true,
+            prompter_text: String::new(),
+            prompter_step: 3,
+            prompter_size: 1,
+            prompter_mirror: false,
+            prompter_line: true,
         }
     }
 }
@@ -309,6 +337,42 @@ impl RecorderSettings {
         {
             s.name_pattern = Some(v.to_string());
         }
+        if let Some(v) = obj.get("hideDesktopIcons").and_then(|v| v.as_bool()) {
+            s.hide_desktop_icons = v;
+        }
+        if let Some(v) = obj.get("hotkeys").and_then(|v| v.as_str())
+            && let Some(parsed) = hotkeys::read(v)
+            && let Some(written) = hotkeys::write(&parsed)
+        {
+            s.hotkeys = written;
+        }
+        if let Some(v) = obj.get("showClicks").and_then(|v| v.as_bool()) {
+            s.show_clicks = v;
+        }
+        if let Some(v) = obj.get("cursorHighlight").and_then(|v| v.as_bool()) {
+            s.cursor_highlight = v;
+        }
+        if let Some(v) = obj.get("showKeys").and_then(|v| v.as_bool()) {
+            s.show_keys = v;
+        }
+        if let Some(v) = obj.get("keysShortcutsOnly").and_then(|v| v.as_bool()) {
+            s.keys_shortcuts_only = v;
+        }
+        if let Some(v) = obj.get("prompterText").and_then(|v| v.as_str()) {
+            s.prompter_text = v.to_string();
+        }
+        if let Some(v) = obj.get("prompterStep").and_then(|v| v.as_i64()) {
+            s.prompter_step = (v as i32).clamp(1, 10);
+        }
+        if let Some(v) = obj.get("prompterSize").and_then(|v| v.as_u64()) {
+            s.prompter_size = (v as usize).min(2);
+        }
+        if let Some(v) = obj.get("prompterMirror").and_then(|v| v.as_bool()) {
+            s.prompter_mirror = v;
+        }
+        if let Some(v) = obj.get("prompterLine").and_then(|v| v.as_bool()) {
+            s.prompter_line = v;
+        }
         s
     }
 
@@ -479,10 +543,17 @@ pub fn build_recorder_request(
             .cloned()
     });
     let sys = settings.system_audio_name.as_deref().and_then(|name| {
+        if name == app_audio::PLACEHOLDER_NAME {
+            return None;
+        }
         devices
             .audio
             .iter()
-            .find(|d| d.role == AudioSourceRole::SystemAudio && d.name == name)
+            .find(|d| {
+                d.role == AudioSourceRole::SystemAudio
+                    && d.name == name
+                    && d.name != app_audio::PLACEHOLDER_NAME
+            })
             .cloned()
     });
     let selection = AudioCaptureSelection {
@@ -625,12 +696,14 @@ pub enum RecorderPhase {
 #[derive(Debug, Clone)]
 pub struct FinishedRecording {
     pub files: Vec<PathBuf>,
+    pub total_bytes: u64,
     pub partial_error: Option<String>,
 }
 
 #[derive(Debug, Clone)]
 pub struct RecorderSnapshot {
     pub phase: RecorderPhase,
+    pub starting: bool,
     pub progress: Progress,
     pub system_audio_state: Option<SystemAudioState>,
     pub devices: CaptureDeviceList,
@@ -644,15 +717,19 @@ pub struct RecorderSnapshot {
     pub orphans: Vec<PathBuf>,
     pub marks_count: usize,
     pub mic_open: bool,
+    pub mic_level: f64,
+    pub sys_level: f64,
     pub last_error: Option<String>,
     pub status_note: Option<String>,
     pub delivery_busy: bool,
+    pub snapshot_busy: bool,
 }
 
 impl Default for RecorderSnapshot {
     fn default() -> Self {
         Self {
             phase: RecorderPhase::Idle,
+            starting: false,
             progress: Progress::default(),
             system_audio_state: None,
             devices: unloaded(HostPlatform::current()),
@@ -666,16 +743,39 @@ impl Default for RecorderSnapshot {
             orphans: Vec::new(),
             marks_count: 0,
             mic_open: false,
+            mic_level: 0.0,
+            sys_level: 0.0,
             last_error: None,
             status_note: None,
             delivery_busy: false,
+            snapshot_busy: false,
         }
     }
+}
+
+pub trait IconGuard: Send {
+    fn restore(&mut self);
+}
+
+struct RealIconGuard(DesktopIconGuard);
+
+impl IconGuard for RealIconGuard {
+    fn restore(&mut self) {
+        let _ = self.0.restore();
+    }
+}
+
+fn hide_real_icons(state: &Path) -> Option<Box<dyn IconGuard>> {
+    DesktopIconGuard::hide(state)
+        .ok()
+        .flatten()
+        .map(|g| Box::new(RealIconGuard(g)) as Box<dyn IconGuard>)
 }
 
 enum WorkerCommand {
     RefreshDevices {
         invalidate: bool,
+        remembered_system_audio: Option<String>,
     },
     LoadCameraModes {
         device: String,
@@ -684,6 +784,8 @@ enum WorkerCommand {
         request: Box<RecorderRequest>,
         output: PathBuf,
         chapter_title_fmt: String,
+        hide_desktop_icons: bool,
+        icon_state_path: Option<PathBuf>,
     },
     Pause,
     Resume,
@@ -718,6 +820,11 @@ enum WorkerCommand {
         target: PathBuf,
         cancel: Cancel,
     },
+    SetLevelMonitoring {
+        active: bool,
+        mic: Option<AudioCaptureDevice>,
+        sys: Option<AudioCaptureDevice>,
+    },
     Shutdown,
 }
 
@@ -725,43 +832,78 @@ pub struct RecorderWorker {
     tx: mpsc::Sender<WorkerCommand>,
     snapshot: Arc<Mutex<RecorderSnapshot>>,
     active_cancel: Arc<Mutex<Option<Cancel>>>,
+    snapshot_cancel: Arc<Mutex<Option<Cancel>>>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl RecorderWorker {
     pub fn spawn_ffmpeg() -> Self {
-        Self::spawn_with_factory(
+        Self::spawn_with_hooks(
             || {
                 let tools = Tools::locate(None).map_err(|e| io::Error::other(e.to_string()))?;
                 Ok(FfmpegBackend::new(tools))
             },
             |backend, probe, cancel| backend.probe(probe, cancel),
+            hide_real_icons,
+            SHUTDOWN_DELIVER_TIMEOUT,
         )
     }
 
+    #[cfg(test)]
     pub fn spawn_with_factory<B, F, P>(make_backend: F, probe_fn: P) -> Self
     where
         B: RecordingBackend + Send + 'static,
-        F: FnMut() -> io::Result<B> + Send + 'static,
+        F: Fn() -> io::Result<B> + Send + Sync + 'static,
         P: Fn(&B, vidshrink_recorder::devices::DeviceProbe<'_>, &Cancel) -> Option<String>
             + Send
+            + Sync
             + 'static,
+    {
+        Self::spawn_with_hooks(make_backend, probe_fn, |_| None, SHUTDOWN_DELIVER_TIMEOUT)
+    }
+
+    pub fn spawn_with_hooks<B, F, P, G>(
+        make_backend: F,
+        probe_fn: P,
+        hide_icons: G,
+        shutdown_timeout: Duration,
+    ) -> Self
+    where
+        B: RecordingBackend + Send + 'static,
+        F: Fn() -> io::Result<B> + Send + Sync + 'static,
+        P: Fn(&B, vidshrink_recorder::devices::DeviceProbe<'_>, &Cancel) -> Option<String>
+            + Send
+            + Sync
+            + 'static,
+        G: Fn(&Path) -> Option<Box<dyn IconGuard>> + Send + 'static,
     {
         let (tx, rx) = mpsc::channel();
         let snapshot = Arc::new(Mutex::new(RecorderSnapshot::default()));
         let active_cancel: Arc<Mutex<Option<Cancel>>> = Arc::new(Mutex::new(None));
+        let snapshot_cancel: Arc<Mutex<Option<Cancel>>> = Arc::new(Mutex::new(None));
         let bg_snap = Arc::clone(&snapshot);
         let bg_cancel = Arc::clone(&active_cancel);
+        let bg_snap_cancel = Arc::clone(&snapshot_cancel);
         let thread = thread::Builder::new()
             .name("vidshrink-recorder-worker".to_string())
             .spawn(move || {
-                worker_loop(rx, bg_snap, bg_cancel, make_backend, probe_fn);
+                worker_loop(
+                    rx,
+                    bg_snap,
+                    bg_cancel,
+                    bg_snap_cancel,
+                    Arc::new(make_backend),
+                    Arc::new(probe_fn),
+                    hide_icons,
+                    shutdown_timeout,
+                );
             })
             .ok();
         Self {
             tx,
             snapshot,
             active_cancel,
+            snapshot_cancel,
             thread,
         }
     }
@@ -780,19 +922,35 @@ impl RecorderWorker {
         )
     }
 
-    pub fn refresh_devices(&self, invalidate: bool) {
-        let _ = self.tx.send(WorkerCommand::RefreshDevices { invalidate });
+    pub fn refresh_devices(&self, invalidate: bool, remembered_system_audio: Option<String>) {
+        let _ = self.tx.send(WorkerCommand::RefreshDevices {
+            invalidate,
+            remembered_system_audio,
+        });
     }
 
     pub fn load_camera_modes(&self, device: String) {
         let _ = self.tx.send(WorkerCommand::LoadCameraModes { device });
     }
 
-    pub fn start(&self, request: RecorderRequest, output: PathBuf, chapter_title_fmt: String) {
+    pub fn start(
+        &self,
+        request: RecorderRequest,
+        output: PathBuf,
+        chapter_title_fmt: String,
+        hide_desktop_icons: bool,
+        icon_state_path: Option<PathBuf>,
+    ) {
+        self.snapshot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .starting = true;
         let _ = self.tx.send(WorkerCommand::Start {
             request: Box::new(request),
             output,
             chapter_title_fmt,
+            hide_desktop_icons,
+            icon_state_path,
         });
     }
 
@@ -836,11 +994,37 @@ impl RecorderWorker {
 
     pub fn take_snapshot(&self, request: Option<RecorderRequest>, output: PathBuf) {
         let cancel = Cancel::default();
+        *self
+            .snapshot_cancel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(cancel.clone());
         let _ = self.tx.send(WorkerCommand::Snapshot {
             request: request.map(Box::new),
             output,
             cancel,
         });
+    }
+
+    pub fn cancel_snapshot(&self) {
+        if let Some(cancel) = self
+            .snapshot_cancel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            cancel.cancel();
+        }
+    }
+
+    pub fn set_level_monitoring(
+        &self,
+        active: bool,
+        mic: Option<AudioCaptureDevice>,
+        sys: Option<AudioCaptureDevice>,
+    ) {
+        let _ = self
+            .tx
+            .send(WorkerCommand::SetLevelMonitoring { active, mic, sys });
     }
 
     pub fn start_replay(&self, request: RecorderRequest, folder: PathBuf, seconds: u32) {
@@ -894,22 +1078,42 @@ impl Drop for RecorderWorker {
     }
 }
 
-fn worker_loop<B, F, P>(
+#[allow(clippy::too_many_arguments)]
+fn worker_loop<B, F, P, G>(
     rx: mpsc::Receiver<WorkerCommand>,
     snapshot: Arc<Mutex<RecorderSnapshot>>,
     active_cancel: Arc<Mutex<Option<Cancel>>>,
-    mut make_backend: F,
-    probe_fn: P,
+    snapshot_cancel: Arc<Mutex<Option<Cancel>>>,
+    make_backend: Arc<F>,
+    probe_fn: Arc<P>,
+    hide_icons: G,
+    shutdown_timeout: Duration,
 ) where
     B: RecordingBackend + Send + 'static,
-    F: FnMut() -> io::Result<B>,
-    P: Fn(&B, vidshrink_recorder::devices::DeviceProbe<'_>, &Cancel) -> Option<String>,
+    F: Fn() -> io::Result<B> + Send + Sync + 'static,
+    P: Fn(&B, vidshrink_recorder::devices::DeviceProbe<'_>, &Cancel) -> Option<String>
+        + Send
+        + Sync
+        + 'static,
+    G: Fn(&Path) -> Option<Box<dyn IconGuard>>,
 {
     let mut session: Option<RecorderSession<B>> = None;
     let mut replay_rec: Option<ReplayRecorder<B>> = None;
-    let mut device_cache = CaptureDevices::default();
+    let device_cache = Arc::new(Mutex::new(CaptureDevices::default()));
     let platform = HostPlatform::current();
     let mut held = false;
+    let mut icon_guard: Option<Box<dyn IconGuard>> = None;
+    let mut last_poll_error: Option<String> = None;
+    let mut level_monitor = AudioLevelMonitor::<RealLevelReader>::default();
+    let mut level_want_active = false;
+    let mut level_want_mic: Option<AudioCaptureDevice> = None;
+    let mut level_want_sys: Option<AudioCaptureDevice> = None;
+
+    let release_icons = |guard: &mut Option<Box<dyn IconGuard>>| {
+        if let Some(mut g) = guard.take() {
+            g.restore();
+        }
+    };
 
     loop {
         let cmd = match rx.recv_timeout(WORKER_POLL_INTERVAL) {
@@ -920,46 +1124,93 @@ fn worker_loop<B, F, P>(
 
         if let Some(cmd) = cmd {
             match cmd {
-                WorkerCommand::RefreshDevices { invalidate } => {
-                    if invalidate {
-                        device_cache.invalidate();
-                    }
+                WorkerCommand::RefreshDevices {
+                    invalidate,
+                    remembered_system_audio,
+                } => {
                     {
                         let mut s = snapshot.lock().unwrap_or_else(|e| e.into_inner());
                         s.devices_loading = true;
                     }
-                    let cancel = Cancel::default();
-                    let list = match make_backend() {
-                        Ok(backend) => device_cache
-                            .list(platform, |p| probe_fn(&backend, p, &cancel))
-                            .clone(),
-                        Err(_) => unloaded(platform),
-                    };
-                    let mut s = snapshot.lock().unwrap_or_else(|e| e.into_inner());
-                    s.devices = list;
-                    s.devices_loading = false;
+                    let snap_bg = Arc::clone(&snapshot);
+                    let cache_bg = Arc::clone(&device_cache);
+                    let make_bg = Arc::clone(&make_backend);
+                    let probe_bg = Arc::clone(&probe_fn);
+                    let _ = thread::Builder::new()
+                        .name("vidshrink-recorder-probe".to_string())
+                        .spawn(move || {
+                            let cancel = Cancel::default();
+                            let mut list = {
+                                let mut cache = cache_bg.lock().unwrap_or_else(|e| e.into_inner());
+                                if invalidate {
+                                    cache.invalidate();
+                                }
+                                match make_bg() {
+                                    Ok(backend) => cache
+                                        .list(platform, |p| probe_bg(&backend, p, &cancel))
+                                        .clone(),
+                                    Err(_) => unloaded(platform),
+                                }
+                            };
+                            let supported = app_audio::supported();
+                            let sessions = if supported {
+                                app_audio::list()
+                            } else {
+                                Vec::new()
+                            };
+                            list.audio = app_audio::compose(
+                                &list.audio,
+                                supported,
+                                &sessions,
+                                std::process::id() as i32,
+                                remembered_system_audio.as_deref(),
+                            );
+                            let mut s = snap_bg.lock().unwrap_or_else(|e| e.into_inner());
+                            s.devices = list;
+                            s.devices_loading = false;
+                        });
                 }
                 WorkerCommand::LoadCameraModes { device } => {
-                    let cancel = Cancel::default();
-                    let modes = match make_backend() {
-                        Ok(backend) => device_cache
-                            .modes_of(platform, &device, |p| probe_fn(&backend, p, &cancel))
-                            .to_vec(),
-                        Err(_) => Vec::new(),
-                    };
-                    let mut s = snapshot.lock().unwrap_or_else(|e| e.into_inner());
-                    s.camera_modes = modes;
+                    let snap_bg = Arc::clone(&snapshot);
+                    let cache_bg = Arc::clone(&device_cache);
+                    let make_bg = Arc::clone(&make_backend);
+                    let probe_bg = Arc::clone(&probe_fn);
+                    let _ = thread::Builder::new()
+                        .name("vidshrink-recorder-cam-modes".to_string())
+                        .spawn(move || {
+                            let cancel = Cancel::default();
+                            let modes = {
+                                let mut cache = cache_bg.lock().unwrap_or_else(|e| e.into_inner());
+                                match make_bg() {
+                                    Ok(backend) => cache
+                                        .modes_of(platform, &device, |p| {
+                                            probe_bg(&backend, p, &cancel)
+                                        })
+                                        .to_vec(),
+                                    Err(_) => Vec::new(),
+                                }
+                            };
+                            let mut s = snap_bg.lock().unwrap_or_else(|e| e.into_inner());
+                            s.camera_modes = modes;
+                        });
                 }
                 WorkerCommand::Start {
                     request,
                     output,
                     chapter_title_fmt,
+                    hide_desktop_icons,
+                    icon_state_path,
                 } => {
                     if session.is_some() {
+                        snapshot.lock().unwrap_or_else(|e| e.into_inner()).starting = false;
                         continue;
                     }
+                    level_monitor.deactivate();
                     if let Some(parent) = output.parent() {
                         let _ = fs::create_dir_all(parent);
+                    }
+                    if hide_desktop_icons && let Some(ref state_path) = icon_state_path {
+                        icon_guard = hide_icons(state_path);
                     }
                     match make_backend()
                         .and_then(|backend| RecorderSession::start(backend, *request, &output))
@@ -969,7 +1220,9 @@ fn worker_loop<B, F, P>(
                             let prog = started.progress();
                             let sys_state = started.system_audio_state();
                             session = Some(started);
+                            last_poll_error = None;
                             let mut s = snapshot.lock().unwrap_or_else(|e| e.into_inner());
+                            s.starting = false;
                             s.phase = RecorderPhase::Running;
                             s.progress = prog;
                             s.system_audio_state = sys_state;
@@ -979,10 +1232,19 @@ fn worker_loop<B, F, P>(
                             s.mic_open = false;
                         }
                         Err(err) => {
+                            release_icons(&mut icon_guard);
                             let mut s = snapshot.lock().unwrap_or_else(|e| e.into_inner());
+                            s.starting = false;
                             s.phase = RecorderPhase::Idle;
                             s.last_error = Some(err.to_string());
                         }
+                    }
+                    if level_want_active {
+                        level_monitor.sync_ffmpeg(
+                            true,
+                            level_want_mic.as_ref(),
+                            level_want_sys.as_ref(),
+                        );
                     }
                 }
                 WorkerCommand::Pause => {
@@ -1016,10 +1278,13 @@ fn worker_loop<B, F, P>(
                     }
                 }
                 WorkerCommand::Finish { cancel } => {
+                    release_icons(&mut icon_guard);
                     held = finish_active_session(&mut session, &snapshot, &active_cancel, &cancel);
                 }
                 WorkerCommand::CancelSession => {
                     held = false;
+                    last_poll_error = None;
+                    release_icons(&mut icon_guard);
                     if let Some(mut sess) = session.take() {
                         let res = sess.cancel();
                         let mut s = snapshot.lock().unwrap_or_else(|e| e.into_inner());
@@ -1069,6 +1334,10 @@ fn worker_loop<B, F, P>(
                     output,
                     cancel,
                 } => {
+                    {
+                        let mut s = snapshot.lock().unwrap_or_else(|e| e.into_inner());
+                        s.snapshot_busy = true;
+                    }
                     if let Some(parent) = output.parent() {
                         let _ = fs::create_dir_all(parent);
                     }
@@ -1083,7 +1352,9 @@ fn worker_loop<B, F, P>(
                             "snapshot requires request",
                         ))
                     };
+                    *snapshot_cancel.lock().unwrap_or_else(|e| e.into_inner()) = None;
                     let mut s = snapshot.lock().unwrap_or_else(|e| e.into_inner());
+                    s.snapshot_busy = false;
                     match res {
                         Ok(saved) => {
                             let fname = saved
@@ -1094,6 +1365,9 @@ fn worker_loop<B, F, P>(
                             s.last_snapshot_path = Some(saved);
                             s.status_note =
                                 Some(crate::i18n::tr_fmt("recorder.snapshot.saved", &[&fname]));
+                            s.last_error = None;
+                        }
+                        Err(err) if err.kind() == io::ErrorKind::Interrupted => {
                             s.last_error = None;
                         }
                         Err(err) => {
@@ -1146,6 +1420,8 @@ fn worker_loop<B, F, P>(
                     s.delivery_busy = false;
                     match res {
                         Ok(saved) => {
+                            let total_bytes =
+                                fs::metadata(&saved.path).map(|m| m.len()).unwrap_or(0);
                             let fname = saved
                                 .path
                                 .file_name()
@@ -1155,6 +1431,7 @@ fn worker_loop<B, F, P>(
                             s.last_replay_path = Some(saved.path.clone());
                             s.last_result = Some(FinishedRecording {
                                 files: vec![saved.path],
+                                total_bytes,
                                 partial_error: None,
                             });
                             s.status_note =
@@ -1197,6 +1474,8 @@ fn worker_loop<B, F, P>(
                     s.delivery_busy = false;
                     match res {
                         Ok(recovered) => {
+                            let total_bytes =
+                                fs::metadata(&recovered).map(|m| m.len()).unwrap_or(0);
                             let fname = recovered
                                 .file_name()
                                 .and_then(|n| n.to_str())
@@ -1205,6 +1484,7 @@ fn worker_loop<B, F, P>(
                             s.orphans.retain(|p| p != &source);
                             s.last_result = Some(FinishedRecording {
                                 files: vec![recovered],
+                                total_bytes,
                                 partial_error: None,
                             });
                             s.status_note =
@@ -1219,10 +1499,41 @@ fn worker_loop<B, F, P>(
                         }
                     }
                 }
+                WorkerCommand::SetLevelMonitoring { active, mic, sys } => {
+                    level_want_active = active;
+                    level_want_mic = mic;
+                    level_want_sys = sys;
+                    level_monitor.sync_ffmpeg(
+                        active,
+                        level_want_mic.as_ref(),
+                        level_want_sys.as_ref(),
+                    );
+                    if !active {
+                        let mut s = snapshot.lock().unwrap_or_else(|e| e.into_inner());
+                        s.mic_level = 0.0;
+                        s.sys_level = 0.0;
+                    }
+                }
                 WorkerCommand::Shutdown => {
-                    if !held {
+                    level_monitor.deactivate();
+                    release_icons(&mut icon_guard);
+                    if !held && session.is_some() {
                         let cancel = register_cancel(&active_cancel);
+                        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                        let done_bg = Arc::clone(&done);
+                        let cancel_bg = cancel.clone();
+                        let _ = thread::spawn(move || {
+                            let deadline = std::time::Instant::now() + shutdown_timeout;
+                            while !done_bg.load(std::sync::atomic::Ordering::Acquire) {
+                                if std::time::Instant::now() >= deadline {
+                                    cancel_bg.cancel();
+                                    break;
+                                }
+                                thread::sleep(Duration::from_millis(20));
+                            }
+                        });
                         finish_active_session(&mut session, &snapshot, &active_cancel, &cancel);
+                        done.store(true, std::sync::atomic::Ordering::Release);
                     }
                     drop(session.take());
                     if let Some(mut rep) = replay_rec.take() {
@@ -1239,6 +1550,7 @@ fn worker_loop<B, F, P>(
             let sys_state = sess.system_audio_state();
             match poll_res {
                 Ok(prog) => {
+                    last_poll_error = None;
                     let mut s = snapshot.lock().unwrap_or_else(|e| e.into_inner());
                     s.progress = prog;
                     s.system_audio_state = sys_state;
@@ -1250,13 +1562,27 @@ fn worker_loop<B, F, P>(
                     };
                 }
                 Err(err) => {
-                    let mut s = snapshot.lock().unwrap_or_else(|e| e.into_inner());
-                    s.last_error = Some(err.to_string());
+                    let msg = err.to_string();
+                    if last_poll_error.as_deref() != Some(msg.as_str()) {
+                        last_poll_error = Some(msg.clone());
+                        let mut s = snapshot.lock().unwrap_or_else(|e| e.into_inner());
+                        s.last_error = Some(msg);
+                    }
                 }
             }
             if state == State::Stopped {
+                release_icons(&mut icon_guard);
                 let cancel = register_cancel(&active_cancel);
                 held = finish_active_session(&mut session, &snapshot, &active_cancel, &cancel);
+            }
+        }
+
+        if level_want_active {
+            let (mic_l, sys_l) = level_monitor.poll();
+            let mut s = snapshot.lock().unwrap_or_else(|e| e.into_inner());
+            if (s.mic_level - mic_l).abs() > 0.005 || (s.sys_level - sys_l).abs() > 0.005 {
+                s.mic_level = mic_l;
+                s.sys_level = sys_l;
             }
         }
 
@@ -1301,6 +1627,11 @@ fn finish_active_session<B: RecordingBackend>(
                 RecordOutcome::Complete => None,
                 RecordOutcome::Partial(exit) => Some(format!("ffmpeg ({})", exit.code)),
             };
+            let total_bytes: u64 = result
+                .files
+                .iter()
+                .filter_map(|p| fs::metadata(p).ok().map(|m| m.len()))
+                .sum();
             let mut s = snapshot.lock().unwrap_or_else(|e| e.into_inner());
             s.phase = RecorderPhase::Idle;
             s.delivery_busy = false;
@@ -1316,6 +1647,7 @@ fn finish_active_session<B: RecordingBackend>(
             };
             s.last_result = Some(FinishedRecording {
                 files: result.files,
+                total_bytes,
                 partial_error,
             });
         }
@@ -1497,7 +1829,13 @@ mod tests {
         };
         let mut worker =
             RecorderWorker::spawn_with_factory(move || Ok(backend.clone()), |_, _, _| None);
-        worker.start(sample_request(), output.clone(), "Chapter {0}".into());
+        worker.start(
+            sample_request(),
+            output.clone(),
+            "Chapter {0}".into(),
+            false,
+            None,
+        );
         assert!(wait_until(Duration::from_secs(3), || {
             worker.snapshot().phase == RecorderPhase::Running
         }));
@@ -1533,7 +1871,13 @@ mod tests {
         };
         let mut worker =
             RecorderWorker::spawn_with_factory(move || Ok(backend.clone()), |_, _, _| None);
-        worker.start(sample_request(), output.clone(), "Chapter {0}".into());
+        worker.start(
+            sample_request(),
+            output.clone(),
+            "Chapter {0}".into(),
+            false,
+            None,
+        );
         assert!(wait_until(Duration::from_secs(3), || {
             worker.snapshot().phase == RecorderPhase::Running
         }));
@@ -1556,7 +1900,13 @@ mod tests {
         };
         let mut worker =
             RecorderWorker::spawn_with_factory(move || Ok(backend.clone()), |_, _, _| None);
-        worker.start(sample_request(), output.clone(), "Chapter {0}".into());
+        worker.start(
+            sample_request(),
+            output.clone(),
+            "Chapter {0}".into(),
+            false,
+            None,
+        );
         assert!(wait_until(Duration::from_secs(4), || {
             worker.snapshot().phase == RecorderPhase::Idle
                 && worker.snapshot().last_result.is_some()
@@ -1572,7 +1922,13 @@ mod tests {
         let backend = backend.clone();
         let worker =
             RecorderWorker::spawn_with_factory(move || Ok(backend.clone()), |_, _, _| None);
-        worker.start(sample_request(), output.to_path_buf(), "Chapter {0}".into());
+        worker.start(
+            sample_request(),
+            output.to_path_buf(),
+            "Chapter {0}".into(),
+            false,
+            None,
+        );
         assert!(wait_until(Duration::from_secs(3), || {
             worker.snapshot().phase == RecorderPhase::Running
         }));
@@ -1658,7 +2014,13 @@ mod tests {
         };
         let mut worker =
             RecorderWorker::spawn_with_factory(move || Ok(backend.clone()), |_, _, _| None);
-        worker.start(sample_request(), output.clone(), "Chapter {0}".into());
+        worker.start(
+            sample_request(),
+            output.clone(),
+            "Chapter {0}".into(),
+            false,
+            None,
+        );
         assert!(wait_until(Duration::from_secs(3), || {
             worker.snapshot().phase == RecorderPhase::Running
         }));
@@ -1724,7 +2086,7 @@ mod tests {
             ..RecorderRequest::default()
         };
         let mut worker = RecorderWorker::spawn_ffmpeg();
-        worker.start(req, output.clone(), "Chapter {0}".into());
+        worker.start(req, output.clone(), "Chapter {0}".into(), false, None);
         assert!(
             wait_until(Duration::from_secs(15), || {
                 worker.snapshot().phase == RecorderPhase::Running
@@ -1765,5 +2127,150 @@ mod tests {
         worker.shutdown();
         let _ = fs::remove_dir_all(&dir);
         assert!(!output.exists(), "output file must be deleted after probe");
+    }
+
+    #[test]
+    fn icon_guard_restored_on_finish_cancel_crash_and_shutdown() {
+        use std::sync::atomic::AtomicUsize;
+
+        struct FakeGuard(Arc<AtomicUsize>);
+        impl IconGuard for FakeGuard {
+            fn restore(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        impl Drop for FakeGuard {
+            fn drop(&mut self) {}
+        }
+
+        for mode in ["finish", "cancel", "crash", "shutdown"] {
+            let dir = temp_rec_dir(&format!("icons-{mode}"));
+            let output = dir.join("rec.mp4");
+            let state_marker = dir.join("masaustu-simgeleri.gizlendi");
+            let restores = Arc::new(AtomicUsize::new(0));
+            let restores_cb = Arc::clone(&restores);
+            let backend = FakeBackend {
+                fail_on_poll: Arc::new(AtomicBool::new(mode == "crash")),
+                fail_delivery: Arc::new(AtomicBool::new(false)),
+                block_delivery: Arc::new(AtomicBool::new(false)),
+            };
+            let mut worker = RecorderWorker::spawn_with_hooks(
+                move || Ok(backend.clone()),
+                |_, _, _| None,
+                move |_| Some(Box::new(FakeGuard(Arc::clone(&restores_cb))) as Box<dyn IconGuard>),
+                Duration::from_secs(2),
+            );
+            worker.start(
+                sample_request(),
+                output.clone(),
+                "Chapter {0}".into(),
+                true,
+                Some(state_marker),
+            );
+            let launched = worker.snapshot();
+            assert!(launched.starting || launched.phase != RecorderPhase::Idle);
+            assert!(wait_until(Duration::from_secs(3), || {
+                worker.snapshot().phase == RecorderPhase::Running
+            }));
+            match mode {
+                "finish" => {
+                    worker.finish();
+                    assert!(wait_until(Duration::from_secs(3), || {
+                        worker.snapshot().phase == RecorderPhase::Idle
+                    }));
+                }
+                "cancel" => {
+                    worker.cancel_session();
+                    assert!(wait_until(Duration::from_secs(3), || {
+                        worker.snapshot().phase == RecorderPhase::Idle
+                    }));
+                }
+                "crash" => {
+                    assert!(wait_until(Duration::from_secs(4), || {
+                        worker.snapshot().phase == RecorderPhase::Idle
+                    }));
+                }
+                "shutdown" => {
+                    worker.shutdown();
+                }
+                _ => unreachable!(),
+            }
+            worker.shutdown();
+            assert_eq!(
+                restores.load(Ordering::SeqCst),
+                1,
+                "icon guard must be restored on {mode}"
+            );
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn shutdown_delivery_timeout_leaves_orphan_recoverable() {
+        #[derive(Clone)]
+        struct SlowDeliverBackend;
+        impl RecordingBackend for SlowDeliverBackend {
+            type Process = FakeProcess;
+            fn start(&mut self, args: &[String], _timeout: Duration) -> io::Result<Self::Process> {
+                let out = args.last().map(PathBuf::from).unwrap_or_default();
+                if let Some(parent) = out.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                fs::write(&out, b"fake-mkv-header")?;
+                Ok(FakeProcess {
+                    output_path: out,
+                    fail_on_poll: false,
+                    stopped: false,
+                    polls: 0,
+                })
+            }
+            fn run(&mut self, _args: &[String], cancel: &Cancel) -> io::Result<Exit> {
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                while std::time::Instant::now() < deadline {
+                    if cancel.is_canceled() {
+                        return Err(io::Error::new(io::ErrorKind::Interrupted, "canceled"));
+                    }
+                    thread::sleep(Duration::from_millis(15));
+                }
+                Ok(Exit {
+                    code: 0,
+                    stderr_tail: String::new(),
+                })
+            }
+            fn has_packet(&mut self, path: &Path, _cancel: &Cancel) -> io::Result<bool> {
+                Ok(path.is_file())
+            }
+        }
+
+        let dir = temp_rec_dir("shutdown-timeout");
+        let output = dir.join("slow.mp4");
+        let mut worker = RecorderWorker::spawn_with_hooks(
+            || Ok(SlowDeliverBackend),
+            |_, _, _| None,
+            |_| None,
+            Duration::from_millis(150),
+        );
+        worker.start(
+            sample_request(),
+            output.clone(),
+            "Chapter {0}".into(),
+            false,
+            None,
+        );
+        assert!(wait_until(Duration::from_secs(3), || {
+            worker.snapshot().phase == RecorderPhase::Running
+        }));
+        let started = std::time::Instant::now();
+        worker.shutdown();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "shutdown must not wait indefinitely"
+        );
+        assert!(!output.exists());
+        assert!(
+            !find_orphan_captures(&dir).unwrap_or_default().is_empty(),
+            "timed-out shutdown must leave orphan capture recoverable"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

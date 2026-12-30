@@ -1,4 +1,6 @@
+use std::io;
 use std::path::{Path, PathBuf};
+use vidshrink_core::playlist::{self as core_playlist, PathStyle, PlaylistEntry};
 
 const MEDIA_EXTENSIONS: [&str; 19] = [
     "mp4", "mkv", "webm", "mov", "avi", "m4v", "ts", "mts", "m2ts", "flv", "wmv", "mpg", "mpeg",
@@ -65,9 +67,66 @@ pub fn find_folder_neighbor(current: &Path, backward: bool) -> Option<PathBuf> {
     }
 }
 
+pub fn parse_playlist_bytes(bytes: &[u8], extension: &str, base_dir: &Path) -> Vec<PathBuf> {
+    let text = core_playlist::decode(bytes, 1254);
+    parse_playlist_text(&text, extension, base_dir)
+}
+
+pub fn parse_playlist_text(text: &str, extension: &str, base_dir: &Path) -> Vec<PathBuf> {
+    let folder = base_dir.to_string_lossy();
+    core_playlist::parse(text, extension, &folder, PathStyle::NATIVE)
+        .into_iter()
+        .map(PathBuf::from)
+        .collect()
+}
+
+pub fn read_playlist_file(path: &Path) -> io::Result<Vec<PathBuf>> {
+    let bytes = std::fs::read(path)?;
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("m3u8");
+    let base = path.parent().unwrap_or_else(|| Path::new("."));
+    Ok(parse_playlist_bytes(&bytes, ext, base))
+}
+
+pub fn format_m3u8(items: &[PathBuf], base_dir: Option<&Path>) -> String {
+    let entries: Vec<PlaylistEntry> = items
+        .iter()
+        .map(|p| PlaylistEntry::new(p.to_string_lossy().into_owned()))
+        .collect();
+    let folder = base_dir
+        .map(|d| d.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    core_playlist::format(&entries, &folder, PathStyle::NATIVE)
+}
+
+pub fn write_m3u8_file(path: &Path, items: &[PathBuf]) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let content = format_m3u8(items, path.parent());
+    std::fs::write(path, content)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn playlist_roundtrip_uses_core_parser_and_formatter() {
+        let dir = std::env::temp_dir().join(format!("vidshrink-pl-rt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let a = dir.join("one.mp4");
+        let b = dir.join("sub").join("two.mkv");
+        let m3u_path = dir.join("list.m3u8");
+        write_m3u8_file(&m3u_path, &[a.clone(), b.clone()]).expect("write m3u8");
+        let reloaded = read_playlist_file(&m3u_path).expect("read m3u8");
+        assert_eq!(reloaded, vec![a.clone(), b.clone()]);
+
+        let pls = "[playlist]\nFile1=one.mp4\nTitle1=Clip\nFile2=sub/two.mkv\nNumberOfEntries=2\n";
+        let from_pls = parse_playlist_text(pls, "pls", &dir);
+        assert_eq!(from_pls, vec![a, b]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn finds_sorted_previous_and_next_media_files() {

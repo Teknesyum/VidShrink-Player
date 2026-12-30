@@ -660,11 +660,116 @@ impl VidShrinkApp {
                     ))),
             )
             .child(update_section)
+            .child(self.render_hotkeys_section(cx))
             .child(lang_section)
             .child(controls)
             .child(scale_row)
             .child(theme_section)
             .child(list)
+            .into_any_element()
+    }
+
+    fn render_hotkeys_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let pal = palette();
+        let mut rows = div().flex().flex_row().flex_wrap().gap(px(tema::SPACE_1));
+        for (idx, binding) in self.recorder_hotkeys.bindings().iter().copied().enumerate() {
+            let action = binding.action();
+            let editing = self.recorder_hotkey_editing == Some(action);
+            let label = if editing {
+                format!(
+                    "{}: {}",
+                    crate::recorder_helpers::hotkey_action_label(action),
+                    crate::i18n::tr("rust.ui.recorder.press_key")
+                )
+            } else {
+                format!(
+                    "{}: {}",
+                    crate::recorder_helpers::hotkey_action_label(action),
+                    crate::recorder_helpers::format_binding_label(binding)
+                )
+            };
+            rows = rows.child(action_button(
+                ("set-hk", idx),
+                label,
+                editing,
+                cx.listener(move |this, _, _, cx| {
+                    this.recorder_hotkey_editing = if this.recorder_hotkey_editing == Some(action) {
+                        None
+                    } else {
+                        Some(action)
+                    };
+                    this.recorder_hotkey_error = None;
+                    cx.notify();
+                }),
+            ));
+        }
+
+        let failed_list: Vec<String> = self
+            .recorder_hotkeys
+            .failed()
+            .iter()
+            .copied()
+            .map(crate::recorder_helpers::format_binding_label)
+            .collect();
+
+        div()
+            .p(px(tema::SPACE_3))
+            .rounded(px(tema::RADIUS))
+            .bg(pal.panel.to_hsla())
+            .border_1()
+            .border_color(pal.border_default.to_hsla())
+            .flex()
+            .flex_col()
+            .gap(px(tema::SPACE_2))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(tema::SPACE_2))
+                    .child(
+                        div()
+                            .text_size(sp(tema::FONT_SIZE_2))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text_body.to_hsla())
+                            .child(crate::i18n::tr("recorder.hotkeys.title")),
+                    )
+                    .child(action_button(
+                        "set-hk-reset",
+                        crate::i18n::tr("recorder.hotkeys.reset"),
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.recorder_hotkeys.reset_defaults();
+                            this.recorder_settings.hotkeys = this.recorder_hotkeys.serialize();
+                            this.recorder_hotkey_editing = None;
+                            this.recorder_hotkey_error = None;
+                            this.persist_recorder_settings();
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .child(rows)
+            .when_some(self.recorder_hotkey_error.clone(), |col, err| {
+                col.child(
+                    div()
+                        .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                        .text_color(pal.renk_1.to_hsla())
+                        .child(SharedString::from(err)),
+                )
+            })
+            .when(!failed_list.is_empty(), |col| {
+                col.child(
+                    div()
+                        .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                        .text_color(pal.text_muted.to_hsla())
+                        .child(SharedString::from(crate::i18n::tr_fmt(
+                            "recorder.hotkey.taken",
+                            &[&failed_list.join(", ")],
+                        ))),
+                )
+            })
             .into_any_element()
     }
 }

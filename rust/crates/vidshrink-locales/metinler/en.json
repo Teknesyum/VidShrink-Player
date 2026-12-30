@@ -511,5 +511,7 @@
   "rust.ui.recorder.scale_original": "Original",
   "rust.ui.recorder.scale_title": "Scale",
   "rust.ui.recorder.dismiss": "Dismiss",
-  "rust.ui.recorder.mark_count": "Marks: {0}"
+  "rust.ui.recorder.mark_count": "Marks: {0}",
+  "rust.ui.recorder.press_key": "Press a key...",
+  "rust.ui.recorder.cancel_snapshot": "Cancel snapshot"
 }

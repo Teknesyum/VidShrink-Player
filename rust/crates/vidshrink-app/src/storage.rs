@@ -530,46 +530,19 @@ impl PlayerQueueStore {
         self.items.get(next).cloned()
     }
 
+    #[cfg(test)]
     pub fn parse_playlist_text(text: &str, base_dir: &Path) -> Vec<PathBuf> {
-        let mut out = Vec::new();
-        for raw in text.lines() {
-            let line = raw.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            let target = if let Some((k, v)) = line.split_once('=') {
-                let kl = k.trim().to_ascii_lowercase();
-                if kl.starts_with("file") && kl[4..].chars().all(|c| c.is_ascii_digit()) {
-                    v.trim()
-                } else {
-                    continue;
-                }
-            } else if line.starts_with('[') {
-                continue;
-            } else {
-                line
-            };
-            if target.is_empty() {
-                continue;
-            }
-            let p = Path::new(target);
-            let resolved = if p.is_absolute() {
-                p.to_path_buf()
-            } else {
-                base_dir.join(p)
-            };
-            out.push(resolved);
-        }
-        out
+        let ext = if text.contains("[playlist]") {
+            "pls"
+        } else {
+            "m3u8"
+        };
+        crate::playlist::parse_playlist_text(text, ext, base_dir)
     }
 
+    #[cfg(test)]
     pub fn to_m3u8(&self) -> String {
-        let mut buf = String::from("#EXTM3U\n");
-        for item in &self.items {
-            buf.push_str(&item.to_string_lossy());
-            buf.push('\n');
-        }
-        buf
+        crate::playlist::format_m3u8(&self.items, None)
     }
 }
 

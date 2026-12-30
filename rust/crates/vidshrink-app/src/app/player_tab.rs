@@ -491,13 +491,8 @@ impl VidShrinkApp {
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await
                 && let Some(file) = paths.into_iter().next()
-                && let Ok(text) = std::fs::read_to_string(&file)
+                && let Ok(entries) = crate::playlist::read_playlist_file(&file)
             {
-                let base = file
-                    .parent()
-                    .unwrap_or_else(|| Path::new("."))
-                    .to_path_buf();
-                let entries = PlayerQueueStore::parse_playlist_text(&text, &base);
                 let _ = this.update(cx, |app, cx| {
                     let added = app.queue_store.add_paths(&entries);
                     app.persist_queue();
@@ -516,8 +511,7 @@ impl VidShrinkApp {
             return;
         }
         let target = self.storage_dir.join("vidshrink-liste.m3u8");
-        let _ = std::fs::create_dir_all(&self.storage_dir);
-        match std::fs::write(&target, self.queue_store.to_m3u8()) {
+        match crate::playlist::write_m3u8_file(&target, &self.queue_store.items) {
             Ok(()) => self.show_osd(format!("Liste kaydedildi: {}", target.display())),
             Err(err) => self.show_osd(format!("Liste kaydedilemedi: {err}")),
         }

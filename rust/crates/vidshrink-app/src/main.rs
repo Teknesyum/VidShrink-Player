@@ -9,6 +9,7 @@ mod i18n;
 mod instance;
 mod playlist;
 mod recorder;
+mod recorder_helpers;
 mod recorder_targets;
 mod shrink;
 mod storage;

@@ -2,6 +2,7 @@ mod convert_tab;
 mod editor_tab;
 mod player_tab;
 mod recorder_tab;
+mod recorder_windows;
 mod settings_tab;
 mod shrink_tab;
 
@@ -18,6 +19,9 @@ use crate::i18n::{UiStrings, app_version};
 use crate::instance::{InstanceBridge, InstanceCommand};
 use crate::playlist::{collect_media_paths, find_folder_neighbor};
 use crate::recorder::{RecorderPhase, RecorderSettings, RecorderWorker};
+use crate::recorder_helpers::{
+    HotkeyController, InputHookController, InputOverlayState, PushToTalkState, gpui_key_to_vk,
+};
 use crate::recorder_targets::{enumerate_dda_outputs, enumerate_screens, enumerate_window_titles};
 use crate::shrink::{
     MeasuredPlanEntry, PendingOvershoot, PreviewMeasureHandle, ProbeCache, ShrinkBatchHandle,
@@ -36,6 +40,7 @@ use gpui::{
     img, prelude::*, px,
 };
 use image::{Frame, RgbaImage};
+use recorder_windows::{MiniSharedState, PrompterSharedState};
 use smallvec::smallvec;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -294,8 +299,19 @@ pub struct VidShrinkApp {
     recorder_windows: Vec<String>,
     recorder_dda: Vec<vidshrink_recorder::DdaOutput>,
     recorder_countdown_until: Option<Instant>,
-    recorder_pending_start: Option<(vidshrink_recorder::RecorderRequest, PathBuf)>,
+    recorder_pending_start: bool,
     recorder_region_pick: Arc<std::sync::Mutex<Option<vidshrink_recorder::RecorderRegion>>>,
+    recorder_hotkeys: HotkeyController,
+    recorder_hotkey_editing: Option<vidshrink_recorder::hotkeys::Action>,
+    recorder_hotkey_error: Option<String>,
+    recorder_ptt: PushToTalkState,
+    recorder_input_hooks: InputHookController,
+    recorder_overlay_state: Arc<std::sync::Mutex<InputOverlayState>>,
+    recorder_overlay_close: Arc<std::sync::atomic::AtomicBool>,
+    recorder_mini_state: Arc<std::sync::Mutex<MiniSharedState>>,
+    recorder_prompter_state: Arc<std::sync::Mutex<PrompterSharedState>>,
+    recorder_level_key: Option<(bool, Option<String>, Option<String>, usize)>,
+    window_was_active: bool,
     app_started_at: Instant,
 }
 
@@ -407,11 +423,16 @@ impl VidShrinkApp {
         } else {
             RecorderSettings::load_from(&window_dir)
         };
+        let mut recorder_hotkeys = HotkeyController::from_stored(&recorder_settings.hotkeys);
         let recorder_worker = RecorderWorker::spawn_ffmpeg();
         let (recorder_screens, recorder_windows, recorder_dda) = if is_bench {
             (Vec::new(), Vec::new(), Vec::new())
         } else {
-            recorder_worker.refresh_devices(false);
+            if let Some(icon_state) = vidshrink_recorder::desktop::icon_state_path(&settings_file) {
+                let _ = vidshrink_recorder::desktop::recover_icons(&icon_state);
+            }
+            recorder_hotkeys.register_now();
+            recorder_worker.refresh_devices(false, recorder_settings.system_audio_name.clone());
             recorder_worker.scan_orphans(recorder_settings.resolved_output_dir(&storage_dir));
             (
                 enumerate_screens(),
@@ -419,6 +440,15 @@ impl VidShrinkApp {
                 enumerate_dda_outputs(),
             )
         };
+        let prompter_shared = Arc::new(std::sync::Mutex::new(PrompterSharedState {
+            text: recorder_settings.prompter_text.clone(),
+            step: recorder_settings.prompter_step,
+            size_idx: recorder_settings.prompter_size,
+            line_visible: recorder_settings.prompter_line,
+            playing: false,
+            dirty: false,
+            should_close: false,
+        }));
         let now = Instant::now();
 
         let mut app = Self {
@@ -531,8 +561,19 @@ impl VidShrinkApp {
             recorder_windows,
             recorder_dda,
             recorder_countdown_until: None,
-            recorder_pending_start: None,
+            recorder_pending_start: false,
             recorder_region_pick: Arc::new(std::sync::Mutex::new(None)),
+            recorder_hotkeys,
+            recorder_hotkey_editing: None,
+            recorder_hotkey_error: None,
+            recorder_ptt: PushToTalkState::default(),
+            recorder_input_hooks: InputHookController::default(),
+            recorder_overlay_state: Arc::new(std::sync::Mutex::new(InputOverlayState::default())),
+            recorder_overlay_close: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            recorder_mini_state: Arc::new(std::sync::Mutex::new(MiniSharedState::default())),
+            recorder_prompter_state: prompter_shared,
+            recorder_level_key: None,
+            window_was_active: true,
             app_started_at: now,
         };
 
@@ -767,6 +808,41 @@ impl VidShrinkApp {
         let key = ev.keystroke.key.as_str();
         let ctrl = ev.keystroke.modifiers.control;
         let alt = ev.keystroke.modifiers.alt;
+
+        if let Some(action) = self.recorder_hotkey_editing {
+            if key == "escape" {
+                self.recorder_hotkey_editing = None;
+                self.recorder_hotkey_error = None;
+                cx.notify();
+                return;
+            }
+            if let Some(vk) = gpui_key_to_vk(key) {
+                let mut mods = 0u8;
+                if ctrl {
+                    mods |= vidshrink_recorder::hotkeys::CONTROL;
+                }
+                if alt {
+                    mods |= vidshrink_recorder::hotkeys::ALT;
+                }
+                if ev.keystroke.modifiers.shift {
+                    mods |= vidshrink_recorder::hotkeys::SHIFT;
+                }
+                match self.recorder_hotkeys.update_binding(action, vk, mods) {
+                    Ok(()) => {
+                        self.recorder_settings.hotkeys = self.recorder_hotkeys.serialize();
+                        self.recorder_hotkey_editing = None;
+                        self.recorder_hotkey_error = None;
+                        self.persist_recorder_settings();
+                    }
+                    Err(err) => {
+                        self.recorder_hotkey_error = Some(err);
+                    }
+                }
+                cx.notify();
+                return;
+            }
+            return;
+        }
 
         if self.active_tab == AppTab::Shrink && self.shrink_size_editing {
             match key {
@@ -1216,6 +1292,33 @@ impl VidShrinkApp {
 
 impl Drop for VidShrinkApp {
     fn drop(&mut self) {
+        if self.recorder_ptt.reset().is_some() {
+            self.recorder_worker.set_microphone(false);
+        }
+        self.recorder_hotkeys.unregister();
+        self.recorder_input_hooks.stop();
+        self.recorder_overlay_close
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.recorder_mini_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .should_close = true;
+        {
+            let mut pr = self
+                .recorder_prompter_state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if pr.dirty {
+                pr.dirty = false;
+                self.recorder_settings.prompter_text = pr.text.clone();
+                self.recorder_settings.prompter_step = pr.step;
+                self.recorder_settings.prompter_size = pr.size_idx;
+                self.recorder_settings.prompter_line = pr.line_visible;
+                self.persist_recorder_settings();
+            }
+            pr.should_close = true;
+        }
+        self.recorder_worker.set_level_monitoring(false, None, None);
         self.recorder_worker.shutdown();
         self.editor.flush_autosave(&self.storage_dir);
         self.update_ui.install_on_exit();
@@ -1365,6 +1468,12 @@ impl vidshrink_instance::control::ControlHost for AppControlHost<'_, '_> {
 
 impl Render for VidShrinkApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let active_now = window.is_window_active();
+        if self.window_was_active && !active_now && self.recorder_ptt.window_focus_lost().is_some()
+        {
+            self.recorder_worker.set_microphone(false);
+        }
+        self.window_was_active = active_now;
         self.poll_instance_commands(cx);
         if self.bench.is_none() {
             let target_rem = 16.0 * self.settings.ui_scale;

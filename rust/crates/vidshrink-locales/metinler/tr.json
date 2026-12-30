@@ -511,5 +511,7 @@
   "rust.ui.recorder.scale_original": "Orijinal",
   "rust.ui.recorder.scale_title": "Ölçek",
   "rust.ui.recorder.dismiss": "Gizle",
-  "rust.ui.recorder.mark_count": "İşaret: {0}"
+  "rust.ui.recorder.mark_count": "İşaret: {0}",
+  "rust.ui.recorder.press_key": "Tuşa bas...",
+  "rust.ui.recorder.cancel_snapshot": "Kare almayı iptal et"
 }
