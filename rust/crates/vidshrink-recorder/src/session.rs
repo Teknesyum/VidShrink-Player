@@ -10,12 +10,12 @@ pub(crate) mod files;
 mod progress;
 
 use files::{Auxiliary, Stage, deliver, ffmpeg_error, invalid, run, size, text, vacant};
-pub use files::{find_orphan_captures, recover};
+pub use files::{find_orphan_captures, recover, recover_with_cancel};
 pub use progress::read_progress_line;
 
 pub(crate) const START: Duration = Duration::from_secs(15);
 pub(crate) const STOP: Duration = Duration::from_secs(10);
-const DELIVER: Duration = Duration::from_secs(60);
+pub use vidshrink_ffmpeg::tools::Cancel;
 const PREFIX: &str = ".vidshrink-record-";
 static SERIAL: AtomicU64 = AtomicU64::new(0);
 
@@ -47,7 +47,7 @@ impl Progress {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Exit {
     pub code: i32,
     pub stderr_tail: String,
@@ -68,7 +68,8 @@ pub trait RecordingProcess {
 pub trait RecordingBackend {
     type Process: RecordingProcess;
     fn start(&mut self, args: &[String], timeout: Duration) -> io::Result<Self::Process>;
-    fn run(&mut self, args: &[String], timeout: Duration) -> io::Result<Exit>;
+    fn run(&mut self, args: &[String], cancel: &Cancel) -> io::Result<Exit>;
+    fn has_packet(&mut self, path: &Path, cancel: &Cancel) -> io::Result<bool>;
 }
 
 #[derive(Debug)]
@@ -76,6 +77,13 @@ pub struct RecordResult {
     pub files: Vec<PathBuf>,
     pub progress: Progress,
     pub marks_lost: usize,
+    pub outcome: RecordOutcome,
+}
+
+#[derive(Debug)]
+pub enum RecordOutcome {
+    Complete,
+    Partial(Exit),
 }
 
 pub struct RecorderSession<B: RecordingBackend> {
@@ -184,7 +192,13 @@ impl<B: RecordingBackend> RecorderSession<B> {
             return Ok(None);
         }
         self.marks.push(mark);
-        Ok(Some(self.marks.len()))
+        Ok(Some(
+            1 + self
+                .marks
+                .iter()
+                .filter(|item| item.part == mark.part)
+                .count(),
+        ))
     }
 
     pub fn clear_marks(&mut self) {
@@ -208,21 +222,32 @@ impl<B: RecordingBackend> RecorderSession<B> {
     }
 
     pub fn finish(&mut self) -> io::Result<RecordResult> {
+        self.finish_with_cancel(&Cancel::default())
+    }
+
+    pub fn finish_with_cancel(&mut self, cancel: &Cancel) -> io::Result<RecordResult> {
+        files::check_cancel(cancel)?;
         if matches!(self.state, State::Finished | State::Canceled) {
             return Err(invalid("recording already closed"));
         }
         self.stop_segment()?;
         self.state = State::Stopped;
-        self.check_failure()?;
-        if self.segments.is_empty() {
-            return Err(io::Error::other("no recording"));
+        let mut selected = Vec::new();
+        for (index, path) in self.segments.iter().enumerate() {
+            if self.failure.is_none() || self.backend.has_packet(path, cancel)? {
+                selected.push(index);
+            }
         }
-        let count = self.segments.len();
-        let split = self.request.split.is_some_and(|split| split.is_set()) && count > 1;
+        if selected.is_empty() {
+            self.check_failure()?;
+            return Err(io::Error::other("no playable recording"));
+        }
+        let split =
+            self.request.split.is_some_and(|split| split.is_set()) && self.segments.len() > 1;
         let mut files = Vec::new();
         let mut written = 0;
         if split {
-            for index in 0..count {
+            for &index in &selected {
                 let ext = arguments::extension(self.request.container);
                 let stem = self
                     .target
@@ -236,6 +261,7 @@ impl<B: RecordingBackend> RecorderSession<B> {
                     &target,
                     index,
                     self.durations[index],
+                    cancel,
                 );
                 match result {
                     Ok(count) => written += count,
@@ -249,12 +275,13 @@ impl<B: RecordingBackend> RecorderSession<B> {
                 files.push(target);
             }
         } else {
-            let source = self.assemble()?;
+            let source = self.assemble(&selected, cancel)?;
             written += self.deliver(
                 source,
                 &self.target.clone(),
                 0,
                 self.completed.captured_ticks,
+                cancel,
             )?;
             files.push(self.target.clone());
         }
@@ -265,6 +292,10 @@ impl<B: RecordingBackend> RecorderSession<B> {
             files,
             progress: self.completed,
             marks_lost: self.marks.len().saturating_sub(written),
+            outcome: self
+                .failure
+                .clone()
+                .map_or(RecordOutcome::Complete, RecordOutcome::Partial),
         })
     }
 
@@ -319,6 +350,7 @@ impl<B: RecordingBackend> RecorderSession<B> {
             Err(error) => {
                 if size(&source)? > 0 {
                     self.segments.push(source);
+                    self.durations.push(0);
                     self.failure = Some(Exit {
                         code: -1,
                         stderr_tail: error.to_string(),
@@ -369,14 +401,14 @@ impl<B: RecordingBackend> RecorderSession<B> {
         Ok(())
     }
 
-    fn assemble(&mut self) -> io::Result<PathBuf> {
-        if self.segments.len() == 1 {
-            return Ok(self.segments[0].clone());
+    fn assemble(&mut self, selected: &[usize], cancel: &Cancel) -> io::Result<PathBuf> {
+        if let [index] = selected {
+            return Ok(self.segments[*index].clone());
         }
         let list = self.stage.path.join("parts.txt");
         let mut entries = String::new();
-        for part in &self.segments {
-            let name = part
+        for &index in selected {
+            let name = self.segments[index]
                 .file_name()
                 .and_then(|name| name.to_str())
                 .ok_or_else(|| invalid("invalid segment filename"))?;
@@ -403,6 +435,7 @@ impl<B: RecordingBackend> RecorderSession<B> {
                 text(&capture)?,
             ]),
             &capture,
+            cancel,
         )?;
         Ok(capture)
     }
@@ -413,8 +446,13 @@ impl<B: RecordingBackend> RecorderSession<B> {
         target: &Path,
         part: usize,
         duration: i64,
+        cancel: &Cancel,
     ) -> io::Result<usize> {
-        let chapters = crate::chapters::for_part(&self.marks, part, duration, &self.title_format);
+        let chapters = if self.failure.is_none() {
+            crate::chapters::for_part(&self.marks, part, duration, &self.title_format)
+        } else {
+            Vec::new()
+        };
         let count = deliver(
             &mut self.backend,
             &source,
@@ -422,6 +460,7 @@ impl<B: RecordingBackend> RecorderSession<B> {
             self.request.fps,
             &self.stage.path,
             &chapters,
+            cancel,
         )?;
         Ok(count)
     }

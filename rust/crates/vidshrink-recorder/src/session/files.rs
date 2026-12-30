@@ -1,4 +1,5 @@
 use super::*;
+use std::io::{Read, Write};
 
 pub(crate) struct Stage {
     pub path: PathBuf,
@@ -90,12 +91,44 @@ pub(crate) fn vacant(path: &Path) -> io::Result<()> {
     }
 }
 
+pub(crate) fn check_cancel(cancel: &Cancel) -> io::Result<()> {
+    if cancel.is_canceled() {
+        Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "recording delivery canceled",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+pub(crate) fn copy_bytes(
+    input: &mut impl Read,
+    output: &mut impl Write,
+    cancel: &Cancel,
+) -> io::Result<u64> {
+    let mut bytes = 0;
+    let mut buffer = vec![0; 256 * 1024];
+    loop {
+        check_cancel(cancel)?;
+        let count = input.read(&mut buffer)?;
+        if count == 0 {
+            return Ok(bytes);
+        }
+        output.write_all(&buffer[..count])?;
+        bytes += count as u64;
+    }
+}
+
 pub(crate) fn run(
     backend: &mut impl RecordingBackend,
     command: &[String],
     output: &Path,
+    cancel: &Cancel,
 ) -> io::Result<()> {
-    let exit = backend.run(command, DELIVER)?;
+    check_cancel(cancel)?;
+    let exit = backend.run(command, cancel)?;
+    check_cancel(cancel)?;
     if exit.code != 0 {
         return Err(ffmpeg_error(&exit));
     }
@@ -112,7 +145,9 @@ pub(crate) fn deliver(
     fps: i32,
     stage: &Path,
     chapters: &[vidshrink_core::engine::chapters::OutputChapter],
+    cancel: &Cancel,
 ) -> io::Result<usize> {
+    check_cancel(cancel)?;
     vacant(target)?;
     let container = arguments::container_of(text(target)?)
         .ok_or_else(|| invalid("unsupported delivery container"))?;
@@ -122,14 +157,15 @@ pub(crate) fn deliver(
         let metadata = stage.join(format!("chapters-{id}.txt"));
         fs::write(&metadata, crate::chapters::metadata(chapters))?;
         let command = crate::chapters::build_remux(text(source)?, text(&metadata)?, text(&output)?);
-        if run(backend, &command, &output).is_ok() {
-            publish(&output, target)?;
+        if run(backend, &command, &output, cancel).is_ok() {
+            publish(&output, target, cancel)?;
             return Ok(chapters.len() - 1);
         }
+        check_cancel(cancel)?;
     }
     match container {
         RecorderContainer::Mkv => {
-            publish(source, target)?;
+            publish(source, target, cancel)?;
             return Ok(0);
         }
         RecorderContainer::Gif => {
@@ -152,6 +188,7 @@ pub(crate) fn deliver(
                     text(&output)?,
                 ]),
                 &output,
+                cancel,
             )?;
         }
         RecorderContainer::Mp4 | RecorderContainer::Mov => {
@@ -159,14 +196,16 @@ pub(crate) fn deliver(
                 backend,
                 &arguments::build_matroska_delivery(text(source)?, text(&output)?),
                 &output,
+                cancel,
             )?;
         }
     }
-    publish(&output, target)?;
+    publish(&output, target, cancel)?;
     Ok(0)
 }
 
-pub(crate) fn publish(source: &Path, target: &Path) -> io::Result<()> {
+pub(crate) fn publish(source: &Path, target: &Path, cancel: &Cancel) -> io::Result<()> {
+    check_cancel(cancel)?;
     match fs::hard_link(source, target) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
@@ -176,7 +215,8 @@ pub(crate) fn publish(source: &Path, target: &Path) -> io::Result<()> {
                 .write(true)
                 .create_new(true)
                 .open(target)?;
-            let result = io::copy(&mut input, &mut output).and_then(|_| output.sync_all());
+            let result =
+                copy_bytes(&mut input, &mut output, cancel).and_then(|_| output.sync_all());
             drop(output);
             if result.is_err() {
                 let _ = fs::remove_file(target);
@@ -247,11 +287,26 @@ pub fn recover(
     source: &Path,
     target: &Path,
 ) -> io::Result<PathBuf> {
-    let parent = source.parent();
-    let lock = match parent.filter(|p| {
+    recover_with_cancel(backend, source, target, &Cancel::default())
+}
+
+pub fn recover_with_cancel(
+    backend: &mut impl RecordingBackend,
+    source: &Path,
+    target: &Path,
+    cancel: &Cancel,
+) -> io::Result<PathBuf> {
+    check_cancel(cancel)?;
+    let parent = source.parent().filter(|p| {
         p.file_name()
-            .is_some_and(|name| name.to_string_lossy().starts_with(PREFIX))
-    }) {
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix(PREFIX))
+            .and_then(|name| name.split_once('-'))
+            .is_some_and(|(pid, serial)| {
+                pid.parse::<u32>().is_ok() && serial.parse::<u64>().is_ok()
+            })
+    });
+    let lock = match parent {
         Some(parent) => Some(lock_stage(parent)?.ok_or_else(|| {
             io::Error::new(io::ErrorKind::WouldBlock, "recording is still active")
         })?),
@@ -268,11 +323,33 @@ pub fn recover(
         return Err(invalid("recovery target must be MP4, MOV or MKV"));
     }
     let mut stage = Stage::new(&target)?;
-    let result = deliver(backend, source, &target, 30, &stage.path, &[]);
+    let result = deliver(backend, source, &target, 30, &stage.path, &[], cancel);
     stage.remove()?;
     result?;
-    drop(lock);
-    fs::remove_file(source)?;
+    if let Some(parent) = parent {
+        fs::remove_file(source)?;
+        if fs::read_dir(parent)?
+            .collect::<Result<Vec<_>, _>>()?
+            .iter()
+            .all(|entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                entry.file_type().is_ok_and(|kind| kind.is_file())
+                    && (matches!(name.as_ref(), "active" | "joined.mkv" | "parts.txt")
+                        || name.starts_with("delivery-")
+                        || name.starts_with("chapters-"))
+            })
+        {
+            Stage {
+                path: parent.to_path_buf(),
+                lock,
+            }
+            .remove()?;
+        }
+    } else {
+        drop(lock);
+        fs::remove_file(source)?;
+    }
     Ok(target)
 }
 

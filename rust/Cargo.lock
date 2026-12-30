@@ -5111,6 +5111,7 @@ dependencies = [
  "serde",
  "serde_json",
  "vidshrink-core",
+ "vidshrink-ffmpeg",
 ]
 
 [[package]]
