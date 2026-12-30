@@ -1,16 +1,23 @@
+pub mod app_audio;
 pub mod arguments;
 pub mod audio;
 pub mod auto_plan;
 pub mod chapters;
+pub mod desktop;
 pub mod devices;
 pub mod ffmpeg;
 pub mod geometry;
 pub mod hdr;
+pub mod hotkeys;
+pub mod input;
+pub mod level;
 pub mod replay;
 pub mod session;
 pub mod snapshot;
 pub mod system_audio;
 
+#[cfg(windows)]
+mod message_worker;
 mod request;
 
 pub use request::*;
@@ -26,4 +33,23 @@ fn contains_ignore_case(values: &[&str], value: &str) -> bool {
 
 fn nonblank(value: Option<&str>) -> Option<&str> {
     value.filter(|s| !s.trim().is_empty())
+}
+
+#[cfg(windows)]
+fn windows_version() -> Option<(u32, u32)> {
+    use windows::Wdk::System::SystemServices::RtlGetVersion;
+    use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
+
+    let mut version = OSVERSIONINFOW {
+        dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: Sürüm yapısı çağrı boyunca yazılabilir ve API için doğru boyuttadır.
+    unsafe { RtlGetVersion(&mut version).ok().ok()? };
+    Some((version.dwMajorVersion, version.dwBuildNumber))
+}
+
+#[cfg(not(windows))]
+fn windows_version() -> Option<(u32, u32)> {
+    None
 }

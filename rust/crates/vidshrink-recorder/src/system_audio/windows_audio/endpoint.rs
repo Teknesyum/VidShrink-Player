@@ -43,6 +43,10 @@ impl Apartment {
         }
     }
 
+    pub(super) fn sessions(&self) -> Vec<crate::app_audio::AppAudioSession> {
+        super::process::list_sessions(&self.0)
+    }
+
     pub(super) fn is_current(&self, app: Option<&str>, open: &str) -> bool {
         if let Some(app) = app {
             return open

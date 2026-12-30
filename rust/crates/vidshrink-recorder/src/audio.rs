@@ -334,15 +334,18 @@ fn verify<'a>(
         )))
 }
 
-pub(crate) fn ordinal_ignore_case(a: &str, b: &str) -> bool {
-    fn uppercase(c: char) -> char {
-        let mut upper = c.to_uppercase();
-        let first = upper.next().unwrap_or(c);
-        if upper.next().is_some() || (first.is_ascii() && !c.is_ascii()) {
-            c
-        } else {
-            first
-        }
+pub(crate) fn ordinal_uppercase(c: char) -> char {
+    let mut upper = c.to_uppercase();
+    let first = upper.next().unwrap_or(c);
+    if upper.next().is_some() || (first.is_ascii() && !c.is_ascii()) {
+        c
+    } else {
+        first
     }
-    a.chars().map(uppercase).eq(b.chars().map(uppercase))
+}
+
+pub(crate) fn ordinal_ignore_case(a: &str, b: &str) -> bool {
+    a.chars()
+        .map(ordinal_uppercase)
+        .eq(b.chars().map(ordinal_uppercase))
 }

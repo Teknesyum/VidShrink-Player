@@ -7,6 +7,9 @@ use crate::audio::LOOPBACK_PIPE;
 #[cfg(windows)]
 mod windows_audio;
 
+#[cfg(windows)]
+pub(crate) use windows_audio::list_sessions;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SystemAudioState {
     Capturing,
