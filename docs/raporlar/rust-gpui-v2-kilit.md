@@ -470,3 +470,10 @@ Beş düzeltme ve `Live` üstündeki üretim bağdaştırıcısı kodda yerinde.
 - **Antigravity, `ag/ayar-ve-pencere`:** yukarıdaki üç madde; `shrink.rs` içindeki disk ölçümü yerine `vidshrink_ffmpeg::disk`; duraklat/sürdür düğmesi (`Cancel::pause/resume`); açılışta `leftovers::cleanup`; tek örnek ve yeni pencere (`vidshrink-instance`); ardından Kaydedici sekmesi (`docs/olcumler/rust-kaydedici-arayuz.md`).
 - **Codex, `codex/sistem-sesi`:** Windows sistem sesi, bas-konuş, ekran görüntüsü.
 - **Claude, `claude/tur14`:** yeni metinlerin İngilizcesi, eski `core/timeline.rs`in kaldırılması, sonra altyazı ailesi (yedinci turdaki eksik listesi).
+
+### Düzeltme: limit ve rapor düzeni
+
+- İş bölümü limitlere bakılmadan yapılmıştı. 17.20 ölçümü (5 saatlik kalan): Codex %0, açılış 19.25; Antigravity %63; Claude %24, açılış 18.50.
+- Antigravity orta boy tek görev alır, Kaydedici sekmesi sonraki göreve kaldı. Codex 19.25'ten sonra `codex/kayit-ses` dalındaki yarım işinden devam eder; `codex/sistem-sesi` dalı açılmadı.
+- 378 metnin Türkçesi ve İngilizcesi `vidshrink-locales/metinler` altında, `claude/tur14` dalında.
+- Görev ve raporlar bundan sonra `docs/isler/` altındaki dosyalarda.
