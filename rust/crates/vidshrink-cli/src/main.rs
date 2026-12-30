@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use vidshrink_cli::convert::{self, ConvertRequest};
 use vidshrink_cli::edit::{self, EditRequest};
+use vidshrink_cli::watch::{self, WatchRequest};
 use vidshrink_cli::{
     CropMode, Request, USAGE, carried_output, exit, exit_code, parse, unique_output,
 };
@@ -15,6 +16,9 @@ use vidshrink_core::engine::crop;
 use vidshrink_core::engine::plan::EncodeMode;
 use vidshrink_core::engine::retry::megabytes;
 use vidshrink_core::engine::streams::{OutputContainer, extension_of};
+use vidshrink_core::engine::watch::{
+    STATE_FILE_NAME, WatchEnd, WatchFolder, WatchOptions, WatchOutcome,
+};
 use vidshrink_core::sayi::bicim;
 use vidshrink_ffmpeg::attempts::{EncodeError, EncodeJob};
 use vidshrink_ffmpeg::capabilities::Capabilities;
@@ -28,6 +32,8 @@ use vidshrink_ffmpeg::measure::{MeasureStage, Meter, scene_seconds};
 use vidshrink_ffmpeg::probe_media;
 use vidshrink_ffmpeg::runner::Runner;
 use vidshrink_ffmpeg::tools::{Cancel, Tools};
+use vidshrink_ffmpeg::watch::{DiskHost, IGNORE_CASE, full_path, open_disk_state, same_folder};
+use vidshrink_update::paths::Folders;
 
 const SAME_OUTPUT: &str = "çıktı, kaynak dosyanın kendisi olamaz";
 const SPACE_MULTIPLIER: f64 = 3.0;
@@ -37,6 +43,13 @@ enum Job {
     Shrink(Request),
     Convert(Box<ConvertRequest>),
     Edit(EditRequest),
+    Watch(WatchRequest),
+}
+
+struct Shrunk {
+    code: u8,
+    output: Option<PathBuf>,
+    error: Option<String>,
 }
 
 fn read(args: &[String]) -> Result<Job, String> {
@@ -45,6 +58,7 @@ fn read(args: &[String]) -> Result<Job, String> {
             convert::parse(&args[1..]).map(|r| Job::Convert(Box::new(r)))
         }
         Some("teslim" | "export") => edit::parse(&args[1..]).map(Job::Edit),
+        Some("izle" | "watch") => watch::parse(&args[1..]).map(Job::Watch),
         _ => parse(args).map(Job::Shrink),
     }
 }
@@ -71,9 +85,10 @@ fn main() -> ExitCode {
         eprintln!("Ctrl+C dinlenemiyor: {error}");
     }
     let outcome = match &request {
-        Job::Shrink(request) => shrink(request, &cancel),
+        Job::Shrink(request) => shrink(request, None, &cancel).map(|s| s.code),
         Job::Convert(request) => convert_file(request, &cancel),
         Job::Edit(request) => deliver(request, &cancel),
+        Job::Watch(request) => watch_folder(request, &cancel),
     };
     let code = outcome.unwrap_or_else(|message| {
         if cancel.is_canceled() {
@@ -106,12 +121,17 @@ fn show(progress: &EncodeProgress) {
 fn output_path(
     request: &Request,
     input: &Path,
+    folder: Option<&Path>,
     container: OutputContainer,
 ) -> std::io::Result<PathBuf> {
+    let beside = match (folder, input.file_name()) {
+        (Some(folder), Some(name)) => folder.join(name),
+        _ => input.to_path_buf(),
+    };
     match &request.output {
         Some(path) => Ok(carried_output(&absolute(path)?, container)),
         None => Ok(unique_output(
-            input,
+            &beside,
             "_shrunk",
             extension_of(container),
             Path::exists,
@@ -288,7 +308,83 @@ fn deliver(request: &EditRequest, cancel: &Cancel) -> Result<u8, String> {
     Ok(exit::IN_BAND)
 }
 
-fn shrink(request: &Request, cancel: &Cancel) -> Result<u8, String> {
+fn watch_folder(request: &WatchRequest, cancel: &Cancel) -> Result<u8, String> {
+    let folder = full_path(&request.folder).map_err(|e| e.to_string())?;
+    let output = full_path(&request.output).map_err(|e| e.to_string())?;
+    if !folder.is_dir() {
+        return Err(format!("izlenecek klasör yok: {}", folder.display()));
+    }
+    if same_folder(&folder, &output).map_err(|e| e.to_string())? {
+        eprintln!(
+            "çıktı klasörü izlenen klasörden farklı olmalı; yoksa çıktılar yeniden küçültülür"
+        );
+        return Ok(exit::USAGE);
+    }
+    std::fs::create_dir_all(&output).map_err(|e| e.to_string())?;
+    let fallback = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Folders::locate(exe.parent()?))
+        .map(|folders| folders.settings_file().with_file_name("izle"));
+    let state = open_disk_state(&folder, &output, fallback.as_deref())
+        .map_err(|e| format!("durum dosyası okunamadı: {e}"))?;
+    if let Some(backup) = &state.corrupt_backup {
+        eprintln!("durum dosyası okunamadı; {backup} olarak saklandı, liste boş başlıyor");
+    }
+    if !state.writable {
+        eprintln!("{}", watch::state_not_saved(&state.path, "-"));
+    } else if Path::new(&state.path) != folder.join(STATE_FILE_NAME) {
+        eprintln!("izlenen klasöre yazılamıyor; durum dosyası {}", state.path);
+    }
+    let options = WatchOptions {
+        folder: folder.to_string_lossy().into_owned(),
+        state_path: state.path,
+        interval_ticks: request.interval_ticks,
+        stable_ticks: request.interval_ticks,
+        once: request.once,
+        ignore_case: IGNORE_CASE,
+    };
+    let mut watcher = WatchFolder::new(options, state.state);
+    eprintln!(
+        "izleniyor: {} -> {}. Durdurmak için Ctrl+C.",
+        folder.display(),
+        output.display()
+    );
+    let end = watcher.run(
+        &DiskHost { cancel },
+        |path| {
+            let file = Request {
+                input: path.into(),
+                ..request.shrink.clone()
+            };
+            let run = shrink(&file, Some(&output), cancel).unwrap_or_else(|message| Shrunk {
+                code: exit::ERROR,
+                output: None,
+                error: Some(message),
+            });
+            WatchOutcome {
+                exit_code: run.code.into(),
+                success: matches!(
+                    run.code,
+                    exit::IN_BAND | exit::UNDER_BAND | exit::CEILING_EXCEEDED
+                ),
+                output: run.output.map(|p| p.to_string_lossy().into_owned()),
+                error: run.error,
+            }
+        },
+        &mut |event| eprintln!("{}", watch::message(&event)),
+    );
+    let collided = watcher.collided_count();
+    if collided > 0 {
+        eprintln!("{collided} dosya ad çakışması yüzünden atlandı");
+    }
+    Ok(match end {
+        WatchEnd::Canceled => exit::CANCELED,
+        WatchEnd::Finished if watcher.failed_count() > 0 || collided > 0 => exit::WATCH_FAILURES,
+        WatchEnd::Finished => exit::IN_BAND,
+    })
+}
+
+fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<Shrunk, String> {
     let tools = Tools::locate(None).map_err(|e| e.to_string())?;
     let input = absolute(&request.input).map_err(|e| e.to_string())?;
     let info = probe_media(&tools, &input, false, cancel).map_err(|e| e.to_string())?;
@@ -336,10 +432,14 @@ fn shrink(request: &Request, cancel: &Cancel) -> Result<u8, String> {
         .streams
         .as_ref()
         .map_or(OutputContainer::Mp4, |s| s.container);
-    let output = output_path(request, &input, container).map_err(|e| e.to_string())?;
+    let output = output_path(request, &input, folder, container).map_err(|e| e.to_string())?;
     if same_file(&input, &output) {
         eprintln!("{SAME_OUTPUT}");
-        return Ok(exit::USAGE);
+        return Ok(Shrunk {
+            code: exit::USAGE,
+            output: None,
+            error: Some(SAME_OUTPUT.to_owned()),
+        });
     }
     let needed = request.target_mb * SPACE_MULTIPLIER + SPACE_BUFFER_MB;
     if free_mb(&output).is_some_and(|free| free < needed) {
@@ -409,5 +509,9 @@ fn shrink(request: &Request, cancel: &Cancel) -> Result<u8, String> {
             bicim(request.target_mb, "0.##")
         );
     }
-    Ok(exit_code(&result))
+    Ok(Shrunk {
+        code: exit_code(&result),
+        output: Some(result.output_path).filter(|p| p.is_file()),
+        error: result.error,
+    })
 }

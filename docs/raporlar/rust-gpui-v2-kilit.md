@@ -401,3 +401,34 @@ Antigravity ve Codex işe başlamadan dallarını `origin/rust/v2` ile birleşti
 Bitti ölçüsü: kodda gömülü arayüz metni kalmaz, Türkçe ve İngilizce ile birlikte sağdan sola bir dil denenir, kurulu bir kopyada başlatıcısız açılan uygulama başlatıcıya devreder.
 
 `vidshrink-app` içindeki `Cargo.toml` ve `build.rs` dosyalarına Claude bir commit attı (`9fb0f769d`): exe simgesi ve sürüm bilgisi `vidshrink-resource`tan gelir. Dosyaların sahibi yine Antigravity'dir.
+
+
+### `ag/duzenleyici` denetimi (`fde1529cb`)
+
+Kod okundu, 2. madde ölçüldü. Üç düzeltme birleşmeden önce gerekir:
+
+1. **Yarım kalan kuyruk kendiliğinden kodlamaya başlıyor.** `app.rs:346-350` önceki oturumdan kalan işleri `ConvertUiOptions::default()` ile ekliyor. Uygulama açılır açılmaz, kullanıcının seçmediği ayarlarla kodlama başlar. C# tarafında kuyruk duraklatılmış döner (`ShrinkJobWindow.Restore`, `SetPaused(true, ...)`). Beklenen: kuyruk duraklatılmış gelir, iş kendi ayarlarıyla döner; ayar saklanamıyorsa iş "ayarı seçilmeli" diye bekler. Ayar için `JournalJob`a alan gerekiyorsa Claude ekler.
+2. **Düzenlemeden sonra önizleme başa atlıyor.** `editor.rs`, `rebuild_preview`: `open_async`in hemen ardından gelen `seek` kayboluyor. Ölçüm: 20 saniyelik klipte 12. saniyeye gitme, düz dosyada ve `edl://` adresinde üçer denemenin altısında da 0,000'da kaldı; dosya açıldıktan sonra gönderilen aynı komut altısında da 12,000 verdi. `seek` `Ok` döndüğü için hata görünmüyor. Beklenen: hedef saklanır, `MPV_EVENT_FILE_LOADED` gelince uygulanır (ya da `loadfile` `start` seçeneğiyle açılır); testi gerçek bir EDL ile konumu ölçer.
+3. **Kapanırken son düzenleme kayboluyor.** Otomatik kayıt `AUTOSAVE_DELAY` bekliyor, kapanışta bekleyen kayıt yazılmıyor. Beklenen: pencere kapanırken ve kaynak değişirken bekleyen proje yazılır.
+
+Küçükler: `EditorExportHandle` düşünce iş iptal olmuyor; ffmpeg yokken testler sessizce geçiyor, `SKIPPED` yazmalı.
+
+### `codex/oturum` denetimi (`7b5fd03a1`)
+
+Kod C# karşılığıyla satır satır okundu. Hiçbir arayüz henüz kullanmadığı için birleştirildi; düzeltmeler üstüne gelir. Raporda düştüğü yazılan iki `vidshrink-update` testi bu makinede geçiyor.
+
+1. **Uzun kayıt teslim edilemiyor.** `session.rs`, `DELIVER` = 60 saniye. Bütün teslim komutları (parça birleştirme, `+faststart` ile taşıma, bölüm yazımı, GIF çevirisi, kurtarma) bu sınıra bağlı. Onlarca GB'lık kayıt ya da birkaç dakikalık GIF bu sürede bitmeyebilir; yeniden denemek ve `recover` da aynı sınıra takılır. C# tarafında sınır yok. Beklenen: teslimde toplam süre sınırı olmaz, iptal edilebilir.
+2. **Anında tekrar son saniyeleri kaybediyor.** `ReplayRecorder::save` süren parçayı dışarıda bırakıyor; olaydan hemen sonra basılınca son 0-2 saniye dosyada yok, ilk iki saniyede de hata dönüyor. C# süren parçayı da kopyalar. Beklenen: süren parçanın o ana kadar yazılan kısmı da eklenir, boyu ve zamanı değişti diye reddedilmez.
+3. **İşaret numarası farklı.** `mark()` toplam işaret sayısını döndürüyor (ilk işarette 1); C# o parçadaki bölüm numarasını döndürüyor (ilk işarette 2).
+4. **Çöken kayıtta teslim yok.** `finish` ffmpeg hata koduyla kapandıysa yalnız hata veriyor; C# izlenebilir kısmı `Partial` olarak teslim ediyor. Oturum yaşadığı sürece kilidi tuttuğundan aynı süreçten `recover` da çalışmaz. Beklenen: `finish` kısmi sonucu teslim eder ve bunu sonuçta bildirir.
+5. **Boş klasör kalıyor.** `recover` son parçayı da alınca `.vidshrink-record-*` klasörü kullanıcının klasöründe duruyor.
+
+Taşınmamış olanlar: Windows sistem sesi (`LoopbackFeed.cs`, `SystemAudioCapture`), bas-konuş (`SetMicrophone`), ekran görüntüsü (`CaptureAsync`, `DeviceFrame`).
+
+Codex'in beklediği süreç katmanı `vidshrink_ffmpeg::live::Live`: borulu stdin (`write`), sürekli boşaltılan iki çıktı, `q` ile kapanış (`finish`), süre sınırlı `wait` ve `abort`, Windows'ta uygulamayla birlikte kapanma. `finish` süre dolunca `None` döner, süreci kendisi öldürmez; ardından `abort` çağrılır.
+
+### Sıradaki işler
+
+- **Codex, `codex/kayit-ses` (`origin/rust/v2` üstünden):** yukarıdaki beş düzeltme; `Live` ile üretim `RecordingBackend` ve `DeviceProbe` bağdaştırıcısı; sonra sistem sesi, bas-konuş ve ekran görüntüsü.
+- **Antigravity:** `ag/duzenleyici` düzeltmeleri, 7.6, ardından Kaydedici sekmesi (`docs/olcumler/rust-kaydedici-arayuz.md`; bağdaştırıcı birleşince başlar).
+- **Claude:** yayın hattı.

@@ -195,10 +195,19 @@ mod job {
 }
 
 pub fn spawn(program: &Path, args: &[String], priority: EncodePriority) -> io::Result<Child> {
+    spawn_with(program, args, priority, Stdio::null())
+}
+
+pub(crate) fn spawn_with(
+    program: &Path,
+    args: &[String],
+    priority: EncodePriority,
+    stdin: Stdio,
+) -> io::Result<Child> {
     let mut command = Command::new(program);
     command
         .args(args)
-        .stdin(Stdio::null())
+        .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     configure(&mut command, priority);

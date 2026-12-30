@@ -57,6 +57,23 @@ impl Moment {
         format!("{:02}:{:02}", minutes / 60, minutes % 60)
     }
 
+    pub fn utc_text(self) -> String {
+        let text = Self::new(self.utc_ticks, 0).to_string();
+        let shown = text.trim_end_matches("+00:00").trim_end_matches('0');
+        let (whole, fraction) = shown.split_once('.').unwrap_or((shown, ""));
+        if fraction.is_empty() {
+            format!("{whole}Z")
+        } else {
+            format!("{whole}.{fraction}Z")
+        }
+    }
+
+    pub fn compact_text(self) -> String {
+        let text = self.to_string();
+        let digits: String = text.chars().filter(char::is_ascii_digit).take(14).collect();
+        format!("{}-{}", &digits[..8], &digits[8..])
+    }
+
     fn local_ticks(self) -> i64 {
         self.utc_ticks + i64::from(self.offset_minutes) * TICKS_PER_MINUTE
     }
