@@ -448,3 +448,25 @@ Açılış devri, eski veri göçü çağrısı, gerçek sürüm, dil seçici, s
 ### Yayın hattı (7.7)
 
 `rust-yayin.yml` elle, sürüm numarasıyla başlatılır: Rust CI'ı yeşil olmayan kodu reddeder, paketi `rust-paket.yml` ile derleyip dener, çevrimdışı arşivi `tools/rust-paket/Cevrimdisi.sh` ile kurar, arşivi internetsiz makinede kurmayı dener ve **taslak** sürüm açar. Yayımlamaz: Rust'ın macOS ve Linux paketi yok, "en son" sürüm yapılırsa o kullanıcıların güncelleyicisi ve kurucusu paket bulamaz.
+
+## Sekizinci tur (2026-12-30)
+
+### `codex/kayit-ses` denetimi (`42a897f7e`)
+
+Beş düzeltme ve `Live` üstündeki üretim bağdaştırıcısı kodda yerinde. Kalan: sistem sesi, bas-konuş, ekran görüntüsü.
+
+### `ag/arayuz-dili` denetimi (`8ec5e1d0c`)
+
+Önceki denetimin düzeltmeleri yerinde: önizleme konumu, otomatik kayıt (kapanışta ve kaynak değişince), duraklatılmış kuyruk, düşen kurulumun yeniden denenmesi, yeniden açılış, çıkışta kurulum, 0.0.3 ayar göçü, durum metinleri. Yeni bulgular:
+
+1. **Kapatılmış otomatik güncelleme dinlenmiyor.** `update_ui.rs`, `start_silent_auto_update` ne `autoUpdate` ayarına ne `VIDSHRINK_UPDATE_DISABLED` değişkenine bakıyor. Kullanıcı kapatmış olsa da paket iner ve çıkışta kurulur. Beklenen: `Settings::read(...).auto_update` kapalıysa ya da değişken `1` ise başlamaz; Ayarlar'da aç/kapat düğmesi olur. Rust sürümü yayınlanmadan önce şart.
+2. **Koruma testi dosyaların çoğunu taramıyor.** Tarama ilk `#[cfg(test)]` satırında duruyor. `app.rs`'te o satır 120, `shrink.rs`'te 414; Türkçe harfli 56 ve 15 gömülü metin bu yüzden görünmüyor. Beklenen: tarama yalnız test modülünü atlar. Türkçe harf taşımayan metinler de ("Tam", "Ses Yok", "Otomatik kaydedildi.", "Kapat", "Hedef: Doldur") anahtara bağlanır.
+3. **Kuyruk ayarı ortak dosyada.** `convert-queue-options.json` açık bütün pencerelerin ortak dosyası, biri ötekininkini siler. Beklenen: `JournalJob.options` kullanılır, dosya kalkar. Birleştirmede alan `None` olarak eklendi.
+
+378 `rust.ui.*` anahtarının yalnız Türkçesi var; başka dilde Türkçe görünüyor. Metinler `vidshrink-locales`e Claude tarafından eklenir.
+
+### Sıradaki işler
+
+- **Antigravity, `ag/ayar-ve-pencere`:** yukarıdaki üç madde; `shrink.rs` içindeki disk ölçümü yerine `vidshrink_ffmpeg::disk`; duraklat/sürdür düğmesi (`Cancel::pause/resume`); açılışta `leftovers::cleanup`; tek örnek ve yeni pencere (`vidshrink-instance`); ardından Kaydedici sekmesi (`docs/olcumler/rust-kaydedici-arayuz.md`).
+- **Codex, `codex/sistem-sesi`:** Windows sistem sesi, bas-konuş, ekran görüntüsü.
+- **Claude, `claude/tur14`:** yeni metinlerin İngilizcesi, eski `core/timeline.rs`in kaldırılması, sonra altyazı ailesi (yedinci turdaki eksik listesi).
