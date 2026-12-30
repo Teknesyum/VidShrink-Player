@@ -22,15 +22,13 @@ use vidshrink_core::sayi::bicim;
 use vidshrink_ffmpeg::attempts::{EncodeError, EncodeJob, OvershootChoice, RetryPrompt};
 use vidshrink_ffmpeg::capabilities::Capabilities;
 use vidshrink_ffmpeg::command::EncodeProgress;
+use vidshrink_ffmpeg::disk;
 use vidshrink_ffmpeg::measure::{MeasureStage, Meter, scene_seconds};
 use vidshrink_ffmpeg::probe_media;
 use vidshrink_ffmpeg::probes::resolve_filters;
 use vidshrink_ffmpeg::runner::Runner;
 use vidshrink_ffmpeg::tools::{Cancel, Tools};
 use vidshrink_ffmpeg::trimmer;
-
-const SPACE_MULTIPLIER: f64 = 3.0;
-const SPACE_BUFFER_MB: f64 = 200.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ShrinkCodec {
@@ -45,13 +43,13 @@ pub enum ShrinkCodec {
 impl ShrinkCodec {
     pub const ALL: [Self; 5] = [Self::Auto, Self::H264, Self::Hevc, Self::Av1, Self::Vp9];
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            Self::Auto => "Otomatik",
-            Self::H264 => "H.264",
-            Self::Hevc => "HEVC",
-            Self::Av1 => "AV1",
-            Self::Vp9 => "VP9",
+            Self::Auto => crate::i18n::tr("rust.ui.common.auto"),
+            Self::H264 => "H.264".to_string(),
+            Self::Hevc => "HEVC".to_string(),
+            Self::Av1 => "AV1".to_string(),
+            Self::Vp9 => "VP9".to_string(),
         }
     }
 }
@@ -181,13 +179,13 @@ pub struct ShrinkPreview {
     pub source_mb: f64,
     pub source_codec: String,
     pub plan_codec: String,
-    pub plan_mode: &'static str,
+    pub plan_mode: String,
     pub plan_width: i32,
     pub plan_height: i32,
     pub plan_fps: f64,
     pub video_bitrate_k: i32,
     pub audio_bitrate_k: i32,
-    pub regime_label: &'static str,
+    pub regime_label: String,
     pub predicted_quality: f64,
     pub advice_notes: Vec<String>,
     pub measured: bool,
@@ -196,30 +194,28 @@ pub struct ShrinkPreview {
     pub detected_crop: Option<CropRect>,
 }
 
-fn advice_text(code: AdviceCode) -> &'static str {
+fn advice_text(code: AdviceCode) -> String {
     match code {
-        AdviceCode::BudgetIsGenerous => "Bütçe geniş; yüksek kalite korunabilir.",
-        AdviceCode::QualityCeilingReached => "Kaynak kalite tavanına ulaşıldı.",
-        AdviceCode::CodecUpgradeRecommended => "Daha iyi kalite için modern kodek önerilir.",
-        AdviceCode::HardwareCodecCostsQuality => "Donanım kodlayıcı kaliteyi bir miktar düşürür.",
-        AdviceCode::ResolutionReduced => "Hedef boyut için çözünürlük düşürüldü.",
-        AdviceCode::FrameRateReduced => "Hedef boyut için kare hızı düşürüldü.",
-        AdviceCode::AudioReduced => "Hedef bütçe için ses bit hızı düşürüldü.",
-        AdviceCode::AudioMono => "Ses yer açmak için mono yapıldı.",
-        AdviceCode::TargetEnforcedTwoPass => "Hedef boyut için 2-geçişli kodlama seçildi.",
-        AdviceCode::ExtremeRatioWarning => {
-            "Aşırı sıkıştırma oranı: kalite kaybı belirgin olabilir."
-        }
-        AdviceCode::ContentIsSimple => "İçerik sade; kolay sıkışıyor.",
-        AdviceCode::ContentIsComplex => "İçerik hareketli/karmaşık; bit bütçesi zorlanıyor.",
-        AdviceCode::ScaleSavesLittle => "Çözünürlük düşürmek çok az alan kazandırıyor.",
-        AdviceCode::ScaleSavesMuch => "Çözünürlük düşürmek belirgin alan kazandırıyor.",
-        AdviceCode::TargetBelowCodecFloor => "Hedef boyut kodeğin güvenli alt sınırının altında.",
-        AdviceCode::FrameRateCutForFloor => "Alt sınıra sığmak için FPS azaltıldı.",
-        AdviceCode::MotionCutIsCheap => "FPS azaltmak bu klipte düşük maliyetli.",
-        AdviceCode::MotionCutIsExpensive => "FPS azaltmak akıcılığı belirgin azaltır.",
-        AdviceCode::EncoderFallback => "Seçili kodlayıcı bulunamadı; yedeğe geçildi.",
-        AdviceCode::HdrTonemapped => "HDR görüntü SDR renk alanına dönüştürülecek.",
+        AdviceCode::BudgetIsGenerous => crate::i18n::tr("rust.ui.shrink.t335"),
+        AdviceCode::QualityCeilingReached => crate::i18n::tr("rust.ui.shrink.t336"),
+        AdviceCode::CodecUpgradeRecommended => crate::i18n::tr("rust.ui.shrink.t337"),
+        AdviceCode::HardwareCodecCostsQuality => crate::i18n::tr("rust.ui.shrink.t338"),
+        AdviceCode::ResolutionReduced => crate::i18n::tr("rust.ui.shrink.t339"),
+        AdviceCode::FrameRateReduced => crate::i18n::tr("rust.ui.shrink.t340"),
+        AdviceCode::AudioReduced => crate::i18n::tr("rust.ui.shrink.t341"),
+        AdviceCode::AudioMono => crate::i18n::tr("rust.ui.shrink.t342"),
+        AdviceCode::TargetEnforcedTwoPass => crate::i18n::tr("rust.ui.shrink.t343"),
+        AdviceCode::ExtremeRatioWarning => crate::i18n::tr("rust.ui.shrink.t344"),
+        AdviceCode::ContentIsSimple => crate::i18n::tr("rust.ui.shrink.t345"),
+        AdviceCode::ContentIsComplex => crate::i18n::tr("rust.ui.shrink.t346"),
+        AdviceCode::ScaleSavesLittle => crate::i18n::tr("rust.ui.shrink.t347"),
+        AdviceCode::ScaleSavesMuch => crate::i18n::tr("rust.ui.shrink.t348"),
+        AdviceCode::TargetBelowCodecFloor => crate::i18n::tr("rust.ui.shrink.t349"),
+        AdviceCode::FrameRateCutForFloor => crate::i18n::tr("rust.ui.shrink.t350"),
+        AdviceCode::MotionCutIsCheap => crate::i18n::tr("rust.ui.shrink.t351"),
+        AdviceCode::MotionCutIsExpensive => crate::i18n::tr("rust.ui.shrink.t352"),
+        AdviceCode::EncoderFallback => crate::i18n::tr("rust.ui.shrink.t353"),
+        AdviceCode::HdrTonemapped => crate::i18n::tr("rust.ui.shrink.t354"),
     }
 }
 
@@ -255,7 +251,7 @@ impl PreviewMeasureHandle {
         let cancel = Cancel::default();
         let state = Arc::new(Mutex::new(PreviewMeasureState {
             running: true,
-            stage: "Ölçüm hazırlanıyor...".to_string(),
+            stage: crate::i18n::tr("rust.ui.shrink_tab.t136"),
             result: None,
         }));
         let bg_cancel = cancel.clone();
@@ -305,7 +301,7 @@ pub fn measure_and_plan(
 ) -> Result<MeasuredPlanEntry, String> {
     let mut plan_opts = ui_opts.to_plan_options(info.duration_seconds);
     if ui_opts.auto_resolve_filters {
-        on_stage("Tarama yapısı yoklanıyor...");
+        on_stage(&crate::i18n::tr("rust.ui.shrink.t355"));
         plan_opts.filters =
             resolve_filters(tools, info, &plan_opts.filters, cancel).map_err(|e| e.to_string())?;
     }
@@ -315,7 +311,7 @@ pub fn measure_and_plan(
         cancel,
     };
     if let Some(mode) = ui_opts.auto_crop {
-        on_stage("Siyah kenarlar aranıyor...");
+        on_stage(&crate::i18n::tr("rust.ui.shrink.t356"));
         let samples = meter.crop_samples(info).map_err(|e| e.to_string())?;
         plan_opts.filters.crop = match mode {
             ShrinkCropMode::Auto => crop::decide(&samples, info.width, info.height),
@@ -325,14 +321,15 @@ pub fn measure_and_plan(
         };
     }
     let (profile, scene_count, scene_secs) = if ui_opts.measure {
-        on_stage("Sahneler taranıyor...");
+        on_stage(&crate::i18n::tr("rust.ui.shrink.t357"));
         let scenes = meter.scenes(info).map_err(|e| e.to_string())?;
         let prof = meter
             .profile(info, &plan_opts, scenes.as_deref(), |st| {
-                on_stage(match st {
-                    MeasureStage::Probing => "Zorluk ölçülüyor...",
-                    MeasureStage::Calibrating => "Kalite ayarlanıyor...",
-                });
+                let msg = match st {
+                    MeasureStage::Probing => crate::i18n::tr("rust.ui.shrink.t358"),
+                    MeasureStage::Calibrating => crate::i18n::tr("rust.ui.shrink.t359"),
+                };
+                on_stage(&msg);
             })
             .map_err(|e| e.to_string())?;
         let count = scenes.as_ref().map_or(0, Vec::len);
@@ -349,15 +346,15 @@ pub fn measure_and_plan(
         .unwrap_or(0.0);
     let regime = CompressionRegime::of(source_mb, ui_opts.target_mb);
     let regime_label = match regime {
-        CompressionRegime::Light => "Hafif",
-        CompressionRegime::Balanced => "Dengeli",
-        CompressionRegime::Aggressive => "Agresif",
-        CompressionRegime::Extreme => "Aşırı",
+        CompressionRegime::Light => crate::i18n::tr("rust.ui.shrink.regime_light"),
+        CompressionRegime::Balanced => crate::i18n::tr("rust.ui.shrink.regime_balanced"),
+        CompressionRegime::Aggressive => crate::i18n::tr("rust.ui.shrink.regime_aggressive"),
+        CompressionRegime::Extreme => crate::i18n::tr("rust.ui.shrink.t360"),
     };
     let plan_mode = match p.mode {
-        EncodeMode::Crf => "CRF",
-        EncodeMode::TwoPass => "2-Geçiş",
-        EncodeMode::PassThrough => "Doğrudan Kopya",
+        EncodeMode::Crf => "CRF".to_string(),
+        EncodeMode::TwoPass => crate::i18n::tr("rust.ui.shrink.t361"),
+        EncodeMode::PassThrough => crate::i18n::tr("rust.ui.shrink.t362"),
     };
     let preview = ShrinkPreview {
         source_width: info.width,
@@ -453,15 +450,15 @@ pub enum ShrinkStatus {
 }
 
 impl ShrinkStatus {
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            Self::Pending => "Bekliyor",
-            Self::Running => "İşleniyor",
-            Self::InBand => "Hedef bantta",
-            Self::UnderBand => "Hedefin altında",
-            Self::CeilingExceeded => "Hedef aşıldı",
-            Self::Canceled => "İptal edildi",
-            Self::Failed => "Hata",
+            Self::Pending => crate::i18n::tr("rust.ui.shrink.status_pending"),
+            Self::Running => crate::i18n::tr("rust.ui.shrink.status_running"),
+            Self::InBand => crate::i18n::tr("rust.ui.shrink.status_in_band"),
+            Self::UnderBand => crate::i18n::tr("rust.ui.shrink.status_under_band"),
+            Self::CeilingExceeded => crate::i18n::tr("rust.ui.shrink.status_ceiling_exceeded"),
+            Self::Canceled => crate::i18n::tr("rust.ui.shrink.status_canceled"),
+            Self::Failed => crate::i18n::tr("rust.ui.shrink.status_failed"),
         }
     }
 }
@@ -553,7 +550,7 @@ impl ShrinkBatchHandle {
             active_index: None,
             items,
             progress: Some(ShrinkProgressSnapshot {
-                stage: "Hazırlanıyor".to_string(),
+                stage: crate::i18n::tr("rust.ui.shrink.preparing"),
                 fraction: 0.0,
                 remaining: None,
                 output_mb: 0.0,
@@ -578,7 +575,8 @@ impl ShrinkBatchHandle {
                     if bg_cancel.is_canceled() {
                         let mut guard = bg_state.lock().unwrap_or_else(|e| e.into_inner());
                         guard.items[idx].status = ShrinkStatus::Canceled;
-                        guard.items[idx].message = Some("İptal edildi.".to_string());
+                        guard.items[idx].message =
+                            Some(crate::i18n::tr("rust.ui.shrink.canceled_dot"));
                         continue;
                     }
                     let input_path = {
@@ -586,7 +584,7 @@ impl ShrinkBatchHandle {
                         guard.active_index = Some(idx);
                         guard.items[idx].status = ShrinkStatus::Running;
                         guard.progress = Some(ShrinkProgressSnapshot {
-                            stage: "Hazırlanıyor".to_string(),
+                            stage: crate::i18n::tr("rust.ui.shrink.preparing"),
                             fraction: 0.0,
                             remaining: None,
                             output_mb: 0.0,
@@ -633,6 +631,18 @@ impl ShrinkBatchHandle {
     pub fn cancel(&self) {
         self.cancel.cancel();
         self.decision_cv.notify_all();
+    }
+
+    pub fn pause(&self) {
+        self.cancel.pause();
+    }
+
+    pub fn resume(&self) {
+        self.cancel.resume();
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.cancel.is_paused()
     }
 
     pub fn snapshot(&self) -> BatchSnapshot {
@@ -697,7 +707,7 @@ pub fn trim_output_manual(
     cancel: &Cancel,
 ) -> Result<(PathBuf, f64), String> {
     if cancel.is_canceled() {
-        return Err("Kırpma iptal edildi.".to_string());
+        return Err(crate::i18n::tr("rust.ui.shrink.trim_canceled"));
     }
     let tools = Tools::locate(None).map_err(|e| e.to_string())?;
     let ext = input.extension().and_then(|e| e.to_str()).unwrap_or("mp4");
@@ -705,8 +715,8 @@ pub fn trim_output_manual(
     let target_bytes = (target_mb * 1024.0 * 1024.0).max(1.0) as u64;
     match trimmer::trim(&tools, input, &output, target_bytes, side, cancel) {
         Ok(Some((_plan, bytes))) => Ok((output, megabytes(bytes))),
-        Ok(None) => Err("Kayıpsız kırpma hedef boyuta sığdıramadı.".to_string()),
-        Err(EncodeError::Canceled) => Err("Kırpma iptal edildi.".to_string()),
+        Ok(None) => Err(crate::i18n::tr("rust.ui.shrink.trim_cannot_fit")),
+        Err(EncodeError::Canceled) => Err(crate::i18n::tr("rust.ui.shrink.trim_canceled")),
         Err(err) => Err(err.to_string()),
     }
 }
@@ -749,7 +759,7 @@ pub fn run_shrink_with_cache(
     };
 
     if !input_path.is_file() {
-        return fail("Seçilen dosya bulunamadı.".to_string());
+        return fail(crate::i18n::tr("rust.ui.shrink.file_not_found"));
     }
 
     let tools = match Tools::locate(None) {
@@ -803,7 +813,10 @@ pub fn run_shrink_with_cache(
     if let Some(dir) = options.output_dir.as_deref()
         && let Err(err) = std::fs::create_dir_all(dir)
     {
-        return fail(format!("Çıktı klasörü oluşturulamadı: {err}"));
+        return fail(crate::i18n::tr_fmt(
+            "rust.ui.shrink.output_dir_failed",
+            &[&err.to_string()],
+        ));
     }
     let output = unique_output_path_in(
         &input,
@@ -815,17 +828,17 @@ pub fn run_shrink_with_cache(
         (Ok(a), Ok(b)) if a == b
     );
     if same || input == output {
-        return fail("Çıktı, kaynak dosyanın kendisi olamaz.".to_string());
+        return fail(crate::i18n::tr("rust.ui.shrink.output_same_as_input"));
     }
 
-    let needed = target_mb * SPACE_MULTIPLIER + SPACE_BUFFER_MB;
-    if let Some(free) = available_space_mb(&output)
-        && free < needed
+    if let Ok(free) = disk::free_bytes(&output)
+        && !disk::has_enough_space(free, target_mb)
     {
-        return fail(format!(
-            "Diskte en az {} MB boş yer gerekiyor (mevcut: {} MB).",
-            bicim(needed, "0"),
-            bicim(free, "0")
+        let needed_mb = megabytes(disk::required_bytes(target_mb));
+        let free_mb = megabytes(free);
+        return fail(crate::i18n::tr_fmt(
+            "rust.ui.shrink.disk_space_low",
+            &[&bicim(needed_mb, "0"), &bicim(free_mb, "0")],
         ));
     }
 
@@ -898,7 +911,7 @@ pub fn run_shrink_with_cache(
                 output_mb: 0.0,
                 output_path: None,
                 target_mb,
-                message: Some("İşlem iptal edildi; yarım dosya bırakılmadı.".to_string()),
+                message: Some(crate::i18n::tr("rust.ui.shrink.canceled_clean")),
             };
         }
         Err(err) => return fail(err.to_string()),
@@ -923,40 +936,6 @@ pub fn run_shrink_with_cache(
         target_mb,
         message: result.error,
     }
-}
-
-#[cfg(target_os = "windows")]
-fn available_space_mb(output: &Path) -> Option<f64> {
-    use std::os::windows::ffi::OsStrExt;
-    unsafe extern "system" {
-        fn GetDiskFreeSpaceExW(
-            lpDirectoryName: *const u16,
-            lpFreeBytesAvailableToCaller: *mut u64,
-            lpTotalNumberOfBytes: *mut u64,
-            lpTotalNumberOfFreeBytes: *mut u64,
-        ) -> i32;
-    }
-    let dir = output.parent()?;
-    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
-    let mut free_bytes: u64 = 0;
-    let ok = unsafe {
-        GetDiskFreeSpaceExW(
-            wide.as_ptr(),
-            &mut free_bytes,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        )
-    };
-    if ok != 0 {
-        Some(megabytes(free_bytes))
-    } else {
-        None
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-fn available_space_mb(_output: &Path) -> Option<f64> {
-    None
 }
 
 #[cfg(test)]
@@ -1292,6 +1271,9 @@ mod tests {
         cancel.cancel();
         let err = trim_output_manual(Path::new("nonexistent.mp4"), 1.0, TrimSide::End, &cancel)
             .expect_err("canceled trim must fail cleanly");
-        assert!(err.contains("iptal"));
+        let expected = ["tr", "en"].map(|language| {
+            crate::i18n::UiStrings::load_for(Some(language)).t("rust.ui.shrink.trim_canceled")
+        });
+        assert!(expected.contains(&err), "{err}");
     }
 }

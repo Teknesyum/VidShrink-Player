@@ -3,33 +3,67 @@
 mod app;
 mod bench;
 mod convert;
+mod editor;
 mod gestures;
+mod i18n;
+mod instance;
 mod playlist;
 mod shrink;
 mod storage;
+mod update_ui;
 
 use app::VidShrinkApp;
 use bench::BenchConfig;
 use gpui::{
     App, AppContext, Bounds, QuitMode, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
-use std::path::PathBuf;
+
+fn run_startup_hooks() -> bool {
+    #[cfg(windows)]
+    {
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(app_dir) = exe.parent()
+        {
+            let raw_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+            if matches!(
+                vidshrink_update::launch::hand_over(app_dir, &raw_args),
+                Ok(true)
+            ) {
+                return true;
+            }
+            vidshrink_setup::legacy::on_start(app_dir);
+        }
+    }
+    false
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let bench_config = BenchConfig::from_args(&args);
-    let initial_media = if bench_config.is_some() {
-        None
+    if bench_config.is_none() && run_startup_hooks() {
+        return;
+    }
+    if bench_config.is_none() {
+        vidshrink_ffmpeg::leftovers::cleanup();
+    }
+    let (initial_targets, instance_bridge) = if bench_config.is_some() {
+        (Vec::new(), None)
     } else {
-        args.get(1)
-            .filter(|a| !a.starts_with("--"))
-            .map(PathBuf::from)
+        match instance::startup(&args, &storage::app_data_dir()) {
+            instance::StartupDecision::Forwarded => return,
+            instance::StartupDecision::Launch {
+                initial_targets,
+                bridge,
+            } => (initial_targets, Some(*bridge)),
+        }
     };
 
+    let bridge_slot = std::sync::Mutex::new(instance_bridge);
     gpui_platform::application()
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {
             let bounds = Bounds::centered(None, size(px(1440.0), px(880.0)), cx);
+            let bridge = bridge_slot.lock().unwrap_or_else(|e| e.into_inner()).take();
             let opening = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Maximized(bounds)),
@@ -42,9 +76,9 @@ fn main() {
                     ..Default::default()
                 },
                 move |window, cx| {
-                    let media = initial_media.clone();
+                    let targets = initial_targets.clone();
                     let bench = bench_config.clone();
-                    cx.new(|cx| VidShrinkApp::new(media, bench, window, cx))
+                    cx.new(|cx| VidShrinkApp::new(targets, bench, bridge, window, cx))
                 },
             );
             cx.spawn(async move |cx| {

@@ -1,353 +1,928 @@
 use super::*;
+use crate::editor::{
+    EditorExportHandle, EditorExportStatus, THUMB_HEIGHT, format_ticks, load_editor_peaks,
+    load_editor_source, mode_label, save_editor_project, step_ticks, unique_editor_output,
+};
+use vidshrink_core::edit::export::ExportMode;
+use vidshrink_core::edit::seconds;
+use vidshrink_ffmpeg::edit_projects::AUTOSAVE_DELAY;
 
 impl VidShrinkApp {
-    pub(super) fn toggle_editor_play(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn open_editor_dialog(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(crate::i18n::tr("rust.ui.editor_tab.t272").into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(first) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |app, cx| {
+                    app.open_editor_source(first, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn open_editor_source(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self
+            .editor
+            .export_handle
+            .as_ref()
+            .is_some_and(|h| h.snapshot().0)
+        {
+            self.status_line = crate::i18n::tr("rust.ui.editor_tab.t273");
+            cx.notify();
+            return;
+        }
+        if let Some(prev) = self.editor.peaks_cancel.take() {
+            prev.cancel();
+        }
+        self.editor.flush_autosave(&self.storage_dir);
+        self.editor_playing = false;
+        self.focus.release(SurfaceId::Editor);
+        self.editor.loading = true;
+        self.editor.load_error = None;
+        self.editor.peaks = None;
+        self.editor.thumb_images.clear();
+        self.editor.export_last_outcome = None;
+        self.editor.export_last_progress = None;
+        self.status_line = crate::i18n::tr("rust.ui.editor_tab.t274");
+        cx.notify();
+
+        let storage_dir = self.storage_dir.clone();
+        let target = path.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { load_editor_source(&target, &storage_dir) });
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.editor.loading = false;
+                match res {
+                    Ok(loaded) => {
+                        let source_str = loaded.source_str.clone();
+                        app.editor.source_path = Some(loaded.source_path);
+                        app.editor.source_info = Some(loaded.info);
+                        app.editor.sources = loaded.sources;
+                        app.editor.timeline = loaded.timeline;
+                        app.editor.export_mode = loaded.mode;
+                        app.editor.audio_track = loaded.audio_track;
+                        app.editor.selected_clip = 0;
+                        app.editor.playhead_ticks = 0;
+                        app.editor.autosave_dirty_since = None;
+                        app.editor.last_autosave_note = if loaded.restored_from_autosave {
+                            Some(crate::i18n::tr("rust.ui.editor_tab.t275"))
+                        } else {
+                            None
+                        };
+                        app.editor.ensure_thumb_queue();
+                        if let Some(ref q) = app.editor.thumb_queue {
+                            q.open(Some(&source_str), THUMB_HEIGHT);
+                        }
+                        if let Err(err) = app.editor.rebuild_preview(false) {
+                            app.editor.load_error = Some(err);
+                        }
+                        app.start_editor_peaks(source_str, cx);
+                        app.status_line = if loaded.restored_from_autosave {
+                            crate::i18n::tr("rust.ui.editor_tab.t276")
+                        } else {
+                            crate::i18n::tr("rust.ui.editor_tab.t277")
+                        };
+                    }
+                    Err(err) => {
+                        app.editor.load_error = Some(err.clone());
+                        app.status_line =
+                            crate::i18n::tr_fmt("rust.ui.editor_tab.t259", &[&err.to_string()]);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn start_editor_peaks(&mut self, source: String, cx: &mut Context<Self>) {
+        if let Some(prev) = self.editor.peaks_cancel.take() {
+            prev.cancel();
+        }
+        let cancel = Cancel::default();
+        self.editor.peaks_cancel = Some(cancel.clone());
+        let expected_source = source.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { load_editor_peaks(&source, &cancel) });
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+            let _ = this.update(cx, |app, cx| {
+                if app.editor.sources.first().map(String::as_str) != Some(expected_source.as_str())
+                {
+                    return;
+                }
+                app.editor.peaks_cancel = None;
+                if let Ok(peaks) = res {
+                    app.editor.peaks = Some(peaks);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn tick_editor_autosave(&mut self, cx: &mut Context<Self>) {
+        let Some(since) = self.editor.autosave_dirty_since else {
+            return;
+        };
+        if since.elapsed() < AUTOSAVE_DELAY {
+            return;
+        }
+        self.editor.autosave_dirty_since = None;
+        let Ok(project) = self.editor.build_project() else {
+            return;
+        };
+        let storage_dir = self.storage_dir.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { save_editor_project(&storage_dir, &project) });
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+            let _ = this.update(cx, |app, cx| {
+                match res {
+                    Ok(()) => {
+                        app.editor.last_autosave_note =
+                            Some(crate::i18n::tr("rust.ui.editor.autosaved"));
+                    }
+                    Err(err) => {
+                        app.editor.last_autosave_note = Some(crate::i18n::tr_fmt(
+                            "rust.ui.editor_tab.t260",
+                            &[&err.to_string()],
+                        ));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn pause_editor_internal(&mut self) {
         if self.editor_playing {
             self.editor_playing = false;
             self.focus.release(SurfaceId::Editor);
-            self.status_line = "Düzenleyici önizleme duraklatıldı.".to_string();
+        }
+        if let Some(ref engine) = self.editor.preview_engine {
+            let _ = engine.pause();
+        }
+    }
+
+    pub(super) fn toggle_editor_play(&mut self, cx: &mut Context<Self>) {
+        if self.editor.timeline.clips().is_empty() {
+            self.status_line = crate::i18n::tr("rust.ui.editor_tab.t278");
+            cx.notify();
+            return;
+        }
+        if self.editor_playing {
+            self.pause_editor_internal();
+            self.status_line = crate::i18n::tr("rust.ui.editor_tab.t279");
         } else {
             let claim = self.focus.claim(SurfaceId::Editor);
             self.player_playing = false;
             self.pause_compare_internal();
-            if let Some(engine) = &self.mpv_engine
-                && let Err(err) = engine.pause()
-            {
-                self.status_line = format!("Oynatıcı duraklatılamadı: {err}");
+            if let Some(engine) = &self.mpv_engine {
+                let _ = engine.pause();
+            }
+            if let Some(ref engine) = self.editor.preview_engine {
+                let _ = engine.play();
             }
             self.editor_playing = true;
             self.status_line = match claim.paused_previous {
-                Some(prev) => format!("Düzenleyici önizleme (duraklatıldı: {}).", prev.label()),
-                None => "Düzenleyici önizleme başlatıldı.".to_string(),
+                Some(prev) => crate::i18n::tr_fmt("rust.ui.editor_tab.t261", &[prev.label()]),
+                None => crate::i18n::tr("rust.ui.editor_tab.t280"),
             };
         }
         cx.notify();
     }
 
-    pub(super) fn toggle_inspector(&mut self, cx: &mut Context<Self>) {
-        self.inspector.toggle();
-        self.last_frame = Instant::now();
+    fn after_editor_timeline_change(&mut self, msg: String, cx: &mut Context<Self>) {
+        let count = self.editor.timeline.clips().len();
+        self.editor.selected_clip = self.editor.selected_clip.min(count.saturating_sub(1));
+        self.editor.playhead_ticks = self
+            .editor
+            .playhead_ticks
+            .clamp(0, self.editor.timeline.duration());
+        self.editor.mark_dirty();
+        let was_playing = self.editor_playing;
+        if let Err(err) = self.editor.rebuild_preview(was_playing) {
+            self.status_line = crate::i18n::tr_fmt("rust.ui.editor_tab.t262", &[&err.to_string()]);
+        } else {
+            self.status_line = msg;
+        }
         cx.notify();
     }
 
     pub(super) fn split_at_playhead(&mut self, cx: &mut Context<Self>) {
-        match self.timeline.split(self.playhead) {
-            Ok(idx) => {
-                self.selected_clip = idx;
-                self.status_line = format!("Klip {} konumunda bölündü.", self.playhead.format_tc());
+        match self.editor.timeline.split(self.editor.playhead_ticks) {
+            Ok(true) => {
+                if let Some(idx) = self
+                    .editor
+                    .timeline
+                    .clip_index_at(self.editor.playhead_ticks)
+                {
+                    self.editor.selected_clip = idx;
+                }
+                let tc = format_ticks(self.editor.playhead_ticks);
+                self.after_editor_timeline_change(
+                    crate::i18n::tr_fmt("rust.ui.editor_tab.t263", &[&tc.to_string()]),
+                    cx,
+                );
+            }
+            Ok(false) => {
+                self.status_line = crate::i18n::tr("rust.ui.editor_tab.t281");
+                cx.notify();
             }
             Err(err) => {
-                self.status_line = format!("Bölme yapılamadı: {err}");
+                self.status_line =
+                    crate::i18n::tr_fmt("rust.ui.editor_tab.t264", &[&format!("{err}")]);
+                cx.notify();
             }
         }
-        cx.notify();
     }
 
     pub(super) fn delete_selected_clip(&mut self, cx: &mut Context<Self>) {
-        match self.timeline.delete(self.selected_clip) {
+        if self.editor.timeline.clips().len() <= 1 {
+            self.status_line = crate::i18n::tr("rust.ui.editor_tab.t282");
+            cx.notify();
+            return;
+        }
+        match self.editor.timeline.delete(self.editor.selected_clip) {
             Ok(()) => {
-                let count = self.timeline.clips().len();
-                self.selected_clip = self.selected_clip.min(count.saturating_sub(1));
-                self.status_line = "Seçili klip silindi.".to_string();
+                self.after_editor_timeline_change(crate::i18n::tr("rust.ui.editor_tab.t283"), cx);
             }
             Err(err) => {
                 self.status_line = format!("Silinemedi: {err}");
+                cx.notify();
             }
         }
-        cx.notify();
+    }
+
+    pub(super) fn trim_selected_clip(
+        &mut self,
+        head: bool,
+        delta_secs: f64,
+        cx: &mut Context<Self>,
+    ) {
+        let idx = self.editor.selected_clip;
+        let Some(clip) = self.editor.timeline.clips().get(idx).cloned() else {
+            return;
+        };
+        let Ok(range) = self.editor.timeline.trim_edge_range(idx, head) else {
+            return;
+        };
+        let current = if head {
+            clip.source_start()
+        } else {
+            clip.source_end()
+        };
+        let next = (current + step_ticks(delta_secs)).clamp(range.0, range.1);
+        match self.editor.timeline.trim_edge(idx, head, next) {
+            Ok(true) => {
+                let side = if head {
+                    crate::i18n::tr("rust.ui.editor_tab.t284")
+                } else {
+                    "Sonu".to_string()
+                };
+                self.after_editor_timeline_change(
+                    crate::i18n::tr_fmt("rust.ui.editor_tab.t265", &[&side.to_string()]),
+                    cx,
+                );
+            }
+            Ok(false) => {
+                self.status_line = crate::i18n::tr("rust.ui.editor_tab.t285");
+                cx.notify();
+            }
+            Err(err) => {
+                self.status_line =
+                    crate::i18n::tr_fmt("recorder.output.quick-trim-failed", &[&format!("{err}")]);
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn move_selected_clip(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let count = self.editor.timeline.clips().len();
+        if count < 2 {
+            return;
+        }
+        let from = self.editor.selected_clip;
+        let to = (from as isize + delta).clamp(0, (count - 1) as isize) as usize;
+        match self.editor.timeline.move_clip(from, to) {
+            Ok(true) => {
+                self.editor.selected_clip = to;
+                self.after_editor_timeline_change(
+                    crate::i18n::tr_fmt("rust.ui.editor_tab.t266", &[&format!("{}", to + 1)]),
+                    cx,
+                );
+            }
+            Ok(false) => {}
+            Err(err) => {
+                self.status_line =
+                    crate::i18n::tr_fmt("rust.ui.editor_tab.t267", &[&format!("{err}")]);
+                cx.notify();
+            }
+        }
     }
 
     pub(super) fn undo(&mut self, cx: &mut Context<Self>) {
-        if self.timeline.undo() {
-            self.selected_clip = self
-                .selected_clip
-                .min(self.timeline.clips().len().saturating_sub(1));
-            self.status_line = "Son işlem geri alındı.".to_string();
-            cx.notify();
+        if self.editor.timeline.undo() {
+            self.after_editor_timeline_change(crate::i18n::tr("rust.ui.editor_tab.t286"), cx);
         }
     }
 
     pub(super) fn redo(&mut self, cx: &mut Context<Self>) {
-        if self.timeline.redo() {
-            self.selected_clip = self
-                .selected_clip
-                .min(self.timeline.clips().len().saturating_sub(1));
-            self.status_line = "İşlem yinelendi.".to_string();
+        if self.editor.timeline.redo() {
+            self.after_editor_timeline_change(crate::i18n::tr("rust.ui.editor_tab.t287"), cx);
+        }
+    }
+
+    pub(super) fn start_editor_export(&mut self, cx: &mut Context<Self>) {
+        if self
+            .editor
+            .export_handle
+            .as_ref()
+            .is_some_and(|h| h.snapshot().0)
+        {
+            return;
+        }
+        let Some(source) = self.editor.source_path.clone() else {
+            self.status_line = crate::i18n::tr("rust.ui.editor_tab.t288");
+            cx.notify();
+            return;
+        };
+        let job = match self.editor.build_export_job() {
+            Ok(j) => j,
+            Err(err) => {
+                self.status_line = err;
+                cx.notify();
+                return;
+            }
+        };
+        if let Ok(project) = self.editor.build_project() {
+            let _ = save_editor_project(&self.storage_dir, &project);
+            self.editor.autosave_dirty_since = None;
+        }
+        let output_path = unique_editor_output(&source);
+        self.editor.export_last_outcome = None;
+        self.editor.export_last_progress = None;
+        self.editor.export_handle = Some(EditorExportHandle::start(job, output_path));
+        self.status_line = crate::i18n::tr("rust.ui.editor_tab.t289");
+        cx.notify();
+    }
+
+    pub(super) fn cancel_editor_export(&mut self, cx: &mut Context<Self>) {
+        if let Some(ref handle) = self.editor.export_handle {
+            handle.cancel();
+            self.status_line = crate::i18n::tr("rust.ui.editor_tab.t290");
             cx.notify();
         }
     }
 
     pub(super) fn render_editor_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let pal = palette();
-        let drawer_width = self.inspector.width();
-        let drawer_open = self.inspector.is_open();
-        let playing = self.editor_playing;
-        let selected_clip = self.timeline.clips().get(self.selected_clip).cloned();
+        let (export_running, export_progress, export_outcome) =
+            if let Some(ref handle) = self.editor.export_handle {
+                let snap = handle.snapshot();
+                self.editor.export_last_progress = snap.1.clone();
+                if snap.2.is_some() {
+                    self.editor.export_last_outcome = snap.2.clone();
+                }
+                snap
+            } else {
+                (
+                    false,
+                    self.editor.export_last_progress.clone(),
+                    self.editor.export_last_outcome.clone(),
+                )
+            };
+        if !export_running && self.editor.export_handle.is_some() {
+            self.editor.export_handle = None;
+            if let Some(ref out) = export_outcome {
+                self.status_line = match out.status {
+                    EditorExportStatus::Completed => crate::i18n::tr_fmt(
+                        "rust.ui.editor_tab.t268",
+                        &[&format!("{:.2}", out.output_mb)],
+                    ),
+                    EditorExportStatus::Canceled => crate::i18n::tr("rust.ui.editor_tab.t291"),
+                    EditorExportStatus::Failed => out
+                        .message
+                        .clone()
+                        .unwrap_or_else(|| crate::i18n::tr("rust.ui.editor_tab.t292")),
+                };
+            }
+        }
 
-        let monitor = div()
-            .flex_1()
+        let playing = self.editor_playing;
+        let has_source = self.editor.source_path.is_some();
+        let selected_clip = self
+            .editor
+            .timeline
+            .clips()
+            .get(self.editor.selected_clip)
+            .cloned();
+        let total_ticks = self.editor.timeline.duration();
+        let playhead_ticks = self.editor.playhead_ticks;
+
+        let preview_box = if let Some(image) = self.editor.preview_surface.current_image.clone() {
+            div()
+                .flex_1()
+                .min_h(px(260.0))
+                .rounded(px(tema::RADIUS))
+                .bg(pal.app_bg.to_hsla())
+                .border_1()
+                .border_color(pal.border_default.to_hsla())
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    img(ImageSource::Render(image))
+                        .size_full()
+                        .object_fit(ObjectFit::Contain),
+                )
+        } else {
+            let msg = if self.editor.loading {
+                crate::i18n::tr("rust.ui.editor_tab.t293")
+            } else if let Some(ref err) = self.editor.load_error {
+                err.clone()
+            } else if has_source {
+                crate::i18n::tr("rust.ui.editor_tab.t294")
+            } else {
+                crate::i18n::tr("rust.ui.editor_tab.t295")
+            };
+            div()
+                .flex_1()
+                .min_h(px(260.0))
+                .rounded(px(tema::RADIUS))
+                .bg(pal.app_bg.to_hsla())
+                .border_1()
+                .border_color(pal.border_default.to_hsla())
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(tema::SPACE_2))
+                .child(
+                    div()
+                        .text_size(sp(tema::FONT_SIZE_3))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text_body.to_hsla())
+                        .child(crate::i18n::tr("rust.ui.editor_tab.t296")),
+                )
+                .child(
+                    div()
+                        .text_size(sp(tema::FONT_SIZE_1 - 1.0))
+                        .text_color(pal.text_muted.to_hsla())
+                        .child(SharedString::from(msg.to_string())),
+                )
+        };
+
+        let mut mode_row = div().flex().flex_row().flex_wrap().gap(px(tema::SPACE_1));
+        for mode in [ExportMode::Smart, ExportMode::Fast, ExportMode::Full] {
+            let active = self.editor.export_mode == mode;
+            let btn_id = match mode {
+                ExportMode::Smart => "btn-ed-mode-smart",
+                ExportMode::Fast => "btn-ed-mode-fast",
+                ExportMode::Full => "btn-ed-mode-full",
+            };
+            mode_row = mode_row.child(action_button(
+                btn_id,
+                mode_label(mode),
+                active,
+                cx.listener(move |this, _, _, cx| {
+                    if !export_running {
+                        this.editor.export_mode = mode;
+                        this.editor.mark_dirty();
+                        cx.notify();
+                    }
+                }),
+            ));
+        }
+
+        let transport = div()
             .flex()
-            .flex_col()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
             .gap(px(tema::SPACE_2))
             .child(
                 div()
-                    .flex_1()
-                    .rounded(px(tema::RADIUS))
-                    .bg(pal.app_bg.to_hsla())
-                    .border_1()
-                    .border_color(pal.border_default.to_hsla())
                     .flex()
-                    .flex_col()
+                    .flex_row()
+                    .flex_wrap()
                     .items_center()
-                    .justify_center()
                     .gap(px(tema::SPACE_1))
+                    .child(action_button(
+                        "btn-ed-open",
+                        crate::i18n::tr("rust.ui.player.t077"),
+                        !has_source,
+                        cx.listener(|this, _, _, cx| this.open_editor_dialog(cx)),
+                    ))
+                    .child(action_button(
+                        "btn-ed-play",
+                        if playing { "Duraklat" } else { "Oynat" },
+                        has_source,
+                        cx.listener(|this, _, _, cx| this.toggle_editor_play(cx)),
+                    ))
+                    .child(action_button(
+                        "btn-ed-seek-back",
+                        "-1 sn",
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            let target = this.editor.playhead_ticks - step_ticks(1.0);
+                            this.editor.seek_timeline(target);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(action_button(
+                        "btn-ed-seek-fwd",
+                        "+1 sn",
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            let target = this.editor.playhead_ticks + step_ticks(1.0);
+                            this.editor.seek_timeline(target);
+                            cx.notify();
+                        }),
+                    ))
                     .child(
                         div()
-                            .text_size(sp(tema::FONT_SIZE_3))
+                            .px(px(tema::SPACE_2))
+                            .text_size(sp(tema::FONT_SIZE_1 - 1.0))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(pal.text_body.to_hsla())
-                            .child(if playing {
-                                "Kurgu Önizleme Oynuyor"
-                            } else {
-                                "Kurgu Monitörü"
-                            }),
-                    )
-                    .child(
-                        div()
-                            .text_size(sp(tema::FONT_SIZE_1))
                             .text_color(pal.renk_1.to_hsla())
                             .child(SharedString::from(format!(
                                 "{} / {}",
-                                self.playhead.format_tc(),
-                                self.timeline.duration().format_tc()
+                                format_ticks(playhead_ticks),
+                                format_ticks(total_ticks)
                             ))),
                     ),
             )
             .child(
                 div()
-                    .h(px(46.0))
-                    .px(px(tema::SPACE_3))
-                    .rounded(px(tema::RADIUS))
-                    .bg(pal.panel.to_hsla())
-                    .border_1()
-                    .border_color(pal.border_default.to_hsla())
                     .flex()
                     .flex_row()
+                    .flex_wrap()
                     .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(tema::SPACE_2))
-                            .child(action_button(
-                                "btn-ed-play",
-                                if playing { "Duraklat" } else { "Oynat" },
-                                true,
-                                cx.listener(|this, _, _, cx| this.toggle_editor_play(cx)),
-                            ))
-                            .child(action_button(
-                                "btn-ed-split",
-                                "Böl",
-                                false,
-                                cx.listener(|this, _, _, cx| this.split_at_playhead(cx)),
-                            ))
-                            .child(action_button(
-                                "btn-ed-del",
-                                "Sil",
-                                false,
-                                cx.listener(|this, _, _, cx| this.delete_selected_clip(cx)),
-                            ))
-                            .child(action_button(
-                                "btn-ed-undo",
-                                "Geri Al",
-                                false,
-                                cx.listener(|this, _, _, cx| this.undo(cx)),
-                            ))
-                            .child(action_button(
-                                "btn-ed-redo",
-                                "Yinele",
-                                false,
-                                cx.listener(|this, _, _, cx| this.redo(cx)),
-                            )),
-                    )
+                    .gap(px(tema::SPACE_1))
                     .child(action_button(
-                        "btn-inspector-toggle",
-                        if drawer_open {
-                            "Denetçi Gizle"
-                        } else {
-                            "Denetçi Aç"
-                        },
+                        "btn-ed-split",
+                        crate::i18n::tr("rust.ui.editor_tab.t297"),
                         false,
-                        cx.listener(|this, _, _, cx| this.toggle_inspector(cx)),
+                        cx.listener(|this, _, _, cx| this.split_at_playhead(cx)),
+                    ))
+                    .child(action_button(
+                        "btn-ed-del",
+                        "Sil",
+                        false,
+                        cx.listener(|this, _, _, cx| this.delete_selected_clip(cx)),
+                    ))
+                    .child(action_button(
+                        "btn-ed-trim-head-in",
+                        crate::i18n::tr("rust.ui.editor_tab.t298"),
+                        false,
+                        cx.listener(|this, _, _, cx| this.trim_selected_clip(true, 0.5, cx)),
+                    ))
+                    .child(action_button(
+                        "btn-ed-trim-head-out",
+                        crate::i18n::tr("rust.ui.editor_tab.t299"),
+                        false,
+                        cx.listener(|this, _, _, cx| this.trim_selected_clip(true, -0.5, cx)),
+                    ))
+                    .child(action_button(
+                        "btn-ed-trim-tail-in",
+                        "Son -0.5s",
+                        false,
+                        cx.listener(|this, _, _, cx| this.trim_selected_clip(false, -0.5, cx)),
+                    ))
+                    .child(action_button(
+                        "btn-ed-trim-tail-out",
+                        "Son +0.5s",
+                        false,
+                        cx.listener(|this, _, _, cx| this.trim_selected_clip(false, 0.5, cx)),
+                    ))
+                    .child(action_button(
+                        "btn-ed-move-left",
+                        crate::i18n::tr("rust.ui.editor_tab.t300"),
+                        false,
+                        cx.listener(|this, _, _, cx| this.move_selected_clip(-1, cx)),
+                    ))
+                    .child(action_button(
+                        "btn-ed-move-right",
+                        crate::i18n::tr("rust.ui.editor_tab.t301"),
+                        false,
+                        cx.listener(|this, _, _, cx| this.move_selected_clip(1, cx)),
+                    ))
+                    .child(action_button(
+                        "btn-ed-undo",
+                        "Geri Al",
+                        false,
+                        cx.listener(|this, _, _, cx| this.undo(cx)),
+                    ))
+                    .child(action_button(
+                        "btn-ed-redo",
+                        "Yinele",
+                        false,
+                        cx.listener(|this, _, _, cx| this.redo(cx)),
                     )),
             );
 
-        let inspector_panel = if drawer_width > 1.0 {
-            let mut subtabs = div().flex().flex_row().gap(px(tema::SPACE_1));
-            for tab in InspectorTab::ALL {
-                let active = tab == self.inspector_tab;
-                subtabs = subtabs.child(
-                    div()
-                        .id(SharedString::from(format!("insp-{}", tab.label())))
-                        .cursor_pointer()
-                        .px(px(tema::SPACE_2))
-                        .py(px(tema::SPACE_1))
-                        .rounded(px(tema::RADIUS))
-                        .text_size(sp(tema::FONT_SIZE_1 - 1.0))
-                        .font_weight(if active {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .bg(if active {
-                            pal.renk_1.to_hsla()
-                        } else {
-                            pal.hover_overlay.to_hsla()
-                        })
-                        .text_color(if active {
-                            pal.on_renk_1.to_hsla()
-                        } else {
-                            pal.text_body.to_hsla()
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.inspector_tab = tab;
-                            cx.notify();
-                        }))
-                        .child(tab.label()),
-                );
-            }
-
-            let detail_text = match (self.inspector_tab, selected_clip) {
-                (InspectorTab::Clip, Some(c)) => format!(
-                    "Klip: {}\nKaynak: {}\nHız: {:.2}×\nSüre: {}",
-                    c.label,
-                    c.source_path,
-                    c.speed,
-                    c.timeline_duration().format_tc()
-                ),
-                (InspectorTab::Color, Some(c)) => format!(
-                    "Parlaklık: {:.2}\nKontrast: {:.2}\nDoygunluk: {:.2}\nSıcaklık: {:.2}",
-                    c.effects.brightness,
-                    c.effects.contrast,
-                    c.effects.saturation,
-                    c.effects.temperature
-                ),
-                (InspectorTab::Audio, Some(c)) => format!(
-                    "Ses Düzeyi: {:.0}%\nSessiz: {}",
-                    c.effects.volume * 100.0,
-                    if c.effects.muted { "Evet" } else { "Hayır" }
-                ),
-                (InspectorTab::Text, _) => "Metin katmanı ayarları yakında eklenecek.".to_string(),
-                (InspectorTab::Export, _) => {
-                    "Dışa aktarım ayarları çekirdek bağlantısından sonra açılacak.".to_string()
-                }
-                (_, None) => "Başlamak için bir video klibi yükleyin.".to_string(),
-            };
-
-            Some(
-                div()
-                    .w(px(drawer_width))
-                    .overflow_hidden()
-                    .rounded(px(tema::RADIUS))
-                    .bg(pal.panel.to_hsla())
-                    .border_1()
-                    .border_color(pal.border_default.to_hsla())
-                    .p(px(tema::SPACE_3))
-                    .flex()
-                    .flex_col()
-                    .gap(px(tema::SPACE_3))
-                    .child(
-                        div()
-                            .text_size(sp(tema::FONT_SIZE_2))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(pal.text_label.to_hsla())
-                            .child("Denetçi"),
-                    )
-                    .child(subtabs)
-                    .child(
-                        div()
-                            .flex_1()
-                            .p(px(tema::SPACE_3))
-                            .rounded(px(tema::RADIUS))
-                            .bg(pal.surface.to_hsla())
-                            .text_size(sp(tema::FONT_SIZE_1))
-                            .text_color(pal.text_body.to_hsla())
-                            .child(SharedString::from(detail_text)),
-                    ),
-            )
-        } else {
-            None
-        };
-
-        let mut upper = div()
-            .flex_1()
+        let mut export_bar = div()
             .flex()
             .flex_row()
-            .gap(px(tema::SPACE_3))
-            .child(monitor);
-        if let Some(panel) = inspector_panel {
-            upper = upper.child(panel);
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(tema::SPACE_2))
+            .p(px(tema::SPACE_2))
+            .rounded(px(tema::RADIUS))
+            .bg(pal.panel.to_hsla())
+            .border_1()
+            .border_color(pal.border_default.to_hsla())
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(tema::SPACE_2))
+                    .child(
+                        div()
+                            .text_size(sp(tema::FONT_SIZE_1 - 1.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text_muted.to_hsla())
+                            .child(crate::i18n::tr("rust.ui.editor_tab.t302")),
+                    )
+                    .child(mode_row)
+                    .when_some(self.editor.last_autosave_note.clone(), |el, note| {
+                        el.child(
+                            div()
+                                .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                                .text_color(pal.text_muted.to_hsla())
+                                .child(SharedString::from(note)),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(tema::SPACE_2))
+                    .when(!export_running, |el| {
+                        el.child(action_button(
+                            "btn-ed-export",
+                            crate::i18n::tr("rust.ui.editor_tab.t303"),
+                            has_source,
+                            cx.listener(|this, _, _, cx| this.start_editor_export(cx)),
+                        ))
+                    })
+                    .when(export_running, |el| {
+                        el.child(action_button(
+                            "btn-ed-export-cancel",
+                            crate::i18n::tr("main.action.cancel"),
+                            true,
+                            cx.listener(|this, _, _, cx| this.cancel_editor_export(cx)),
+                        ))
+                    }),
+            );
+
+        if let Some(ref prog) = export_progress {
+            let pct = (prog.fraction * 100.0).clamp(0.0, 100.0);
+            let eta = prog
+                .remaining
+                .map(|d| format!(" · kalan {} sn", d.as_secs()))
+                .unwrap_or_default();
+            let written = if prog.output_mb > 0.01 {
+                format!(" · {:.2} MB", prog.output_mb)
+            } else {
+                String::new()
+            };
+            export_bar = export_bar.child(
+                div()
+                    .w_full()
+                    .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                    .text_color(pal.renk_1.to_hsla())
+                    .child(SharedString::from(format!(
+                        "{}: %{pct:.0}{eta}{written}",
+                        prog.stage
+                    ))),
+            );
         }
 
-        let mut timeline_clips = div()
-            .flex_1()
+        if let Some(ref out) = export_outcome {
+            let accent = match out.status {
+                EditorExportStatus::Completed => pal.success.to_hsla(),
+                EditorExportStatus::Canceled => pal.warning.to_hsla(),
+                EditorExportStatus::Failed => pal.danger.to_hsla(),
+            };
+            let text = match (&out.output_path, &out.message) {
+                (Some(p), _) => crate::i18n::tr_fmt(
+                    "rust.ui.editor_tab.t269",
+                    &[
+                        &format!("{:.2}", out.output_mb),
+                        &format!("{}", p.display()),
+                    ],
+                ),
+                (None, Some(m)) => m.clone(),
+                (None, None) => crate::i18n::tr("rust.ui.convert_tab.t248"),
+            };
+            let mut out_row = div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(tema::SPACE_2))
+                .child(
+                    div()
+                        .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                        .text_color(accent)
+                        .child(SharedString::from(text)),
+                );
+            if let Some(ref p) = out.output_path {
+                let reveal = p.clone();
+                let play = p.clone();
+                out_row = out_row.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(tema::SPACE_1))
+                        .child(action_button(
+                            "btn-ed-out-reveal",
+                            crate::i18n::tr("rust.ui.convert_tab.t249"),
+                            false,
+                            cx.listener(move |this, _, _, _| this.reveal_in_folder(&reveal)),
+                        ))
+                        .child(action_button(
+                            "btn-ed-out-play",
+                            crate::i18n::tr("rust.ui.convert_tab.t250"),
+                            true,
+                            cx.listener(move |this, _, window, cx| {
+                                this.switch_tab(AppTab::Player, window, cx);
+                                this.open_media_path(play.clone(), true, cx);
+                            }),
+                        )),
+                );
+            }
+            export_bar = export_bar.child(out_row);
+        }
+
+        let mut clip_strip = div()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(tema::SPACE_1));
+            .gap(px(tema::SPACE_1))
+            .w_full()
+            .h(px(76.0))
+            .p(px(tema::SPACE_1))
+            .rounded(px(tema::RADIUS))
+            .bg(pal.app_bg.to_hsla())
+            .border_1()
+            .border_color(pal.border_default.to_hsla());
 
-        for (i, clip) in self.timeline.clips().iter().enumerate() {
-            let selected = i == self.selected_clip;
-            let start = self.timeline.clip_start(i).unwrap_or_default();
-            let mid = EditTime(start.0 + clip.timeline_duration().0 / 2);
-            timeline_clips = timeline_clips.child(
+        let total_secs = seconds(total_ticks).max(0.1);
+        for (i, clip) in self.editor.timeline.clips().iter().enumerate() {
+            let selected = i == self.editor.selected_clip;
+            let start_t = self.editor.timeline.clip_start(i).unwrap_or(0);
+            let dur_t = clip.timeline_length();
+            let mid_t = start_t + dur_t / 2;
+            let thumb_tick = clip.source_start() + clip.source_length() / 2;
+            let thumb = self.editor.thumb_images.get(&thumb_tick).cloned();
+            let frac = (seconds(dur_t) / total_secs).clamp(0.08, 1.0) as f32;
+
+            let mut item = div()
+                .id(("ed-clip", i))
+                .cursor_pointer()
+                .h_full()
+                .flex_1()
+                .w(px(frac * 640.0))
+                .px(px(tema::SPACE_2))
+                .py(px(tema::SPACE_1))
+                .rounded(px(tema::RADIUS - 2.0))
+                .bg(if selected {
+                    pal.renk_1.to_hsla()
+                } else {
+                    pal.panel.to_hsla()
+                })
+                .border_1()
+                .border_color(if selected {
+                    pal.renk_2.to_hsla()
+                } else {
+                    pal.border_decorative.to_hsla()
+                })
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(tema::SPACE_2))
+                .overflow_hidden()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.editor.selected_clip = i;
+                    this.editor.seek_timeline(mid_t);
+                    cx.notify();
+                }));
+
+            if let Some(img_arc) = thumb {
+                item = item.child(
+                    img(ImageSource::Render(img_arc))
+                        .h(px(48.0))
+                        .w(px(72.0))
+                        .rounded(px(4.0))
+                        .object_fit(ObjectFit::Cover),
+                );
+            }
+
+            item = item.child(
                 div()
-                    .id(SharedString::from(format!("clip-{}", clip.id)))
-                    .flex_grow(1.0)
-                    .h(px(64.0))
-                    .min_w(px(60.0))
-                    .px(px(tema::SPACE_3))
-                    .rounded(px(tema::RADIUS))
-                    .cursor_pointer()
-                    .bg(if selected {
-                        pal.renk_1.with_alpha(0x38).to_hsla()
-                    } else {
-                        pal.renk_3.with_alpha(0x26).to_hsla()
-                    })
-                    .border_1()
-                    .border_color(if selected {
-                        pal.renk_1.to_hsla()
-                    } else {
-                        pal.border_default.to_hsla()
-                    })
                     .flex()
                     .flex_col()
-                    .justify_center()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.selected_clip = i;
-                        this.playhead = mid;
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .text_size(sp(tema::FONT_SIZE_1))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(pal.text_body.to_hsla())
-                            .child(SharedString::from(clip.label.clone())),
-                    )
+                    .gap(px(2.0))
                     .child(
                         div()
                             .text_size(sp(tema::FONT_SIZE_1 - 2.0))
-                            .text_color(pal.text_muted.to_hsla())
-                            .child(SharedString::from(clip.timeline_duration().format_tc())),
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if selected {
+                                pal.on_renk_1.to_hsla()
+                            } else {
+                                pal.text_body.to_hsla()
+                            })
+                            .child(SharedString::from(format!("Klip {}", i + 1))),
+                    )
+                    .child(
+                        div()
+                            .text_size(sp(tema::FONT_SIZE_1 - 3.0))
+                            .text_color(if selected {
+                                pal.on_renk_1.to_hsla()
+                            } else {
+                                pal.text_muted.to_hsla()
+                            })
+                            .child(SharedString::from(format!(
+                                "{} – {} ({:.1} sn)",
+                                format_ticks(clip.source_start()),
+                                format_ticks(clip.source_end()),
+                                seconds(dur_t)
+                            ))),
                     ),
+            );
+            clip_strip = clip_strip.child(item);
+        }
+
+        let mut waveform_bar = div()
+            .w_full()
+            .h(px(36.0))
+            .px(px(tema::SPACE_2))
+            .rounded(px(tema::RADIUS - 2.0))
+            .bg(pal.app_bg.to_hsla())
+            .border_1()
+            .border_color(pal.border_decorative.to_hsla())
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(2.0));
+
+        if let Some(ref peaks) = self.editor.peaks
+            && !peaks.is_empty()
+            && let Some(clip) = selected_clip.as_ref()
+            && let Ok(buckets) =
+                peaks.slice(clip.source_start(), clip.source_end(), clip.reversed(), 64)
+        {
+            let loudest = peaks.loudest().max(1) as f32;
+            for b in buckets {
+                let amp = (i32::from(b.max).abs().max(i32::from(b.min).abs()) as f32 / loudest)
+                    .clamp(0.08, 1.0);
+                waveform_bar = waveform_bar.child(
+                    div()
+                        .flex_1()
+                        .h(px(amp * 28.0))
+                        .rounded(px(1.0))
+                        .bg(pal.renk_2.to_hsla()),
+                );
+            }
+        } else {
+            waveform_bar = waveform_bar.child(
+                div()
+                    .text_size(sp(tema::FONT_SIZE_1 - 3.0))
+                    .text_color(pal.text_muted.to_hsla())
+                    .child(if has_source {
+                        crate::i18n::tr("rust.ui.editor_tab.t304")
+                    } else {
+                        crate::i18n::tr("rust.ui.editor_tab.t305")
+                    }),
             );
         }
 
         let timeline_dock = div()
-            .h(px(140.0))
             .p(px(tema::SPACE_3))
             .rounded(px(tema::RADIUS))
             .bg(pal.panel.to_hsla())
@@ -360,34 +935,55 @@ impl VidShrinkApp {
                 div()
                     .flex()
                     .flex_row()
+                    .items_center()
                     .justify_between()
                     .child(
                         div()
-                            .text_size(sp(tema::FONT_SIZE_1))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(pal.text_label.to_hsla())
-                            .child("Zaman Çizelgesi"),
-                    )
-                    .child(
-                        div()
                             .text_size(sp(tema::FONT_SIZE_1 - 1.0))
-                            .text_color(pal.text_muted.to_hsla())
-                            .child(SharedString::from(format!(
-                                "{} klip · Toplam {}",
-                                self.timeline.clips().len(),
-                                self.timeline.duration().format_tc()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text_body.to_hsla())
+                            .child(SharedString::from(crate::i18n::tr_fmt(
+                                "rust.ui.editor_tab.t270",
+                                &[
+                                    &format!("{}", self.editor.timeline.clips().len()),
+                                    &format_ticks(total_ticks).to_string(),
+                                ],
                             ))),
-                    ),
+                    )
+                    .when_some(selected_clip, |el, clip| {
+                        el.child(
+                            div()
+                                .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                                .text_color(pal.text_muted.to_hsla())
+                                .child(SharedString::from(crate::i18n::tr_fmt(
+                                    "rust.ui.editor_tab.t271",
+                                    &[
+                                        &format_ticks(clip.source_start()).to_string(),
+                                        &format_ticks(clip.source_end()).to_string(),
+                                    ],
+                                ))),
+                        )
+                    }),
             )
-            .child(timeline_clips);
+            .child(clip_strip)
+            .child(waveform_bar);
 
         div()
+            .id("editor-tab-root")
             .flex_1()
             .flex()
             .flex_col()
             .p(px(tema::SPACE_3))
-            .gap(px(tema::SPACE_3))
-            .child(upper)
+            .gap(px(tema::SPACE_2))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                let dropped = collect_media_paths(paths.paths());
+                if let Some(first) = dropped.into_iter().next() {
+                    this.open_editor_source(first, cx);
+                }
+            }))
+            .child(preview_box)
+            .child(transport)
+            .child(export_bar)
             .child(timeline_dock)
             .into_any_element()
     }

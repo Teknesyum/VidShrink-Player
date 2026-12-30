@@ -376,7 +376,12 @@ impl Runner<'_> {
             let share = work_seconds(plan) / total;
             let mut scaled = |inner: &EncodeProgress| {
                 if let Some(progress) = progress.as_mut() {
-                    progress(&segment_progress(inner, done, share, started.elapsed()));
+                    progress(&segment_progress(
+                        inner,
+                        done,
+                        share,
+                        self.cancel.active_since(started),
+                    ));
                 }
             };
             self.export_edit(plan, Some(&mut scaled)).map_err(|error| {

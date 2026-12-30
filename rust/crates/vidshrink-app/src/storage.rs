@@ -10,9 +10,9 @@ pub const MIN_RESUME_SEC: f64 = 1.0;
 pub const END_MARGIN_SEC: f64 = 1.5;
 pub const BOOKMARK_MERGE_SEC: f64 = 0.5;
 
-const SETTINGS_FILE: &str = "settings-v2.json";
+pub const SETTINGS_FILE: &str = "settings-v2.json";
 const HISTORY_FILE: &str = "playback-history-v2.json";
-const QUEUE_FILE: &str = "player-queue-v2.json";
+pub const QUEUE_FILE: &str = "player-queue-v2.json";
 
 pub fn now_unix_ms() -> u64 {
     SystemTime::now()
@@ -121,6 +121,8 @@ pub struct AppSettings {
     pub theme_name: String,
     pub theme_chosen_by_user: bool,
     pub theme_follow_system: bool,
+    pub language: Option<String>,
+    pub auto_update: bool,
 }
 
 impl Default for AppSettings {
@@ -142,13 +144,72 @@ impl Default for AppSettings {
             theme_name: "Teknesyum".to_string(),
             theme_chosen_by_user: false,
             theme_follow_system: false,
+            language: None,
+            auto_update: vidshrink_core::update::Settings::defaults(
+                vidshrink_core::engine::codec::HostPlatform::current(),
+            )
+            .auto_update,
         }
     }
 }
 
 impl AppSettings {
+    #[cfg(test)]
     pub fn load_from(dir: &Path) -> Self {
-        let mut s: Self = read_json_or_default(&dir.join(SETTINGS_FILE));
+        Self::load_from_file(&dir.join(SETTINGS_FILE))
+    }
+
+    pub fn load_from_file(settings_path: &Path) -> Self {
+        let legacy = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .and_then(|app_dir| vidshrink_update::Folders::locate(&app_dir))
+            .map(|f| f.settings_file());
+        Self::load_file_with_legacy(settings_path, legacy.as_deref())
+    }
+
+    #[cfg(test)]
+    pub fn load_with_legacy(dir: &Path, legacy_file: Option<&Path>) -> Self {
+        Self::load_file_with_legacy(&dir.join(SETTINGS_FILE), legacy_file)
+    }
+
+    pub fn load_file_with_legacy(v2_path: &Path, legacy_file: Option<&Path>) -> Self {
+        let mut s: Self = if v2_path.is_file() {
+            read_json_or_default(v2_path)
+        } else {
+            let mut migrated = Self::default();
+            if let Some(path) = legacy_file
+                && let Ok(text) = fs::read_to_string(path)
+                && let Ok(val) = serde_json::from_str::<serde_json::Value>(&text)
+            {
+                if let Some(lang) = val
+                    .get("language")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                {
+                    migrated.language = Some(lang.to_string());
+                }
+                if let Some(theme) = val
+                    .get("theme")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                {
+                    migrated.theme_name = theme.to_string();
+                }
+                if let Some(chosen) = val.get("themeChosen").and_then(|v| v.as_bool()) {
+                    migrated.theme_chosen_by_user = chosen;
+                    migrated.theme_follow_system = !chosen;
+                }
+                let legacy_update = vidshrink_core::update::Settings::read(
+                    &text,
+                    vidshrink_core::engine::codec::HostPlatform::current(),
+                );
+                migrated.auto_update = legacy_update.auto_update;
+            }
+            migrated
+        };
         s.volume = s.volume.clamp(0.0, 200.0);
         s.sub_scale = s.sub_scale.clamp(0.4, 3.0);
         s.ui_scale = s.ui_scale.clamp(0.85, 1.50);
@@ -156,9 +217,26 @@ impl AppSettings {
         s
     }
 
+    #[cfg(test)]
     pub fn save_to(&self, dir: &Path) -> io::Result<()> {
+        self.save_to_file(&dir.join(SETTINGS_FILE))
+    }
+
+    pub fn save_to_file(&self, path: &Path) -> io::Result<()> {
         let bytes = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
-        write_atomic(&dir.join(SETTINGS_FILE), &bytes)
+        write_atomic(path, &bytes)
+    }
+
+    pub fn sync_update_auto_setting(auto_update: bool) {
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(app_dir) = exe.parent()
+            && let Some(folders) = vidshrink_update::Folders::locate(app_dir)
+        {
+            let path = folders.settings_file();
+            let mut upd = vidshrink_update::store::load_settings(&path);
+            upd.auto_update = auto_update;
+            let _ = vidshrink_update::store::save_settings(&path, &upd);
+        }
     }
 }
 
@@ -530,10 +608,29 @@ mod tests {
             theme_name: "Nord".to_string(),
             theme_chosen_by_user: true,
             theme_follow_system: false,
+            language: Some("tr".to_string()),
+            auto_update: false,
         };
         s.save_to(&dir).expect("save");
         let loaded = AppSettings::load_from(&dir);
         assert_eq!(loaded, s);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_loads_language_and_theme_from_legacy_003_file_when_v2_missing() {
+        let dir = temp_dir("legacy-settings");
+        let legacy = dir.join("settings.json");
+        fs::write(
+            &legacy,
+            r#"{"language":"ar","theme":"Nord","themeChosen":true}"#,
+        )
+        .expect("write legacy");
+        let loaded = AppSettings::load_with_legacy(&dir, Some(&legacy));
+        assert_eq!(loaded.language.as_deref(), Some("ar"));
+        assert_eq!(loaded.theme_name, "Nord");
+        assert!(loaded.theme_chosen_by_user);
+        assert!(!loaded.theme_follow_system);
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -24,6 +24,7 @@ use vidshrink_core::sayi::{bicim, yuvarla};
 
 use crate::attempts::unique_id;
 use crate::capabilities::Capabilities;
+use crate::leftovers::claim;
 use crate::tools::{Cancel, Captured, ToolError, Tools, run};
 
 const FAST_PRESET: &str = "veryfast";
@@ -62,6 +63,7 @@ struct TempPath(PathBuf);
 
 impl TempPath {
     fn new(kind: &str, extension: &str) -> Self {
+        claim();
         let name = format!("vidshrink_{kind}_{}.{extension}", unique_id());
         Self(env::temp_dir().join(name))
     }
@@ -457,7 +459,7 @@ impl Meter<'_> {
             };
             self.quality_sample(info, draft, &plan.windows[i / 2], crf, speed)
         })?;
-        let elapsed = started.elapsed().as_secs_f64();
+        let elapsed = self.cancel.active_since(started).as_secs_f64();
         let pairs: Vec<_> = samples
             .as_chunks::<2>()
             .0

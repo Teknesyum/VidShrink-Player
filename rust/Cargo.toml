@@ -13,6 +13,7 @@ members = [
     "crates/vidshrink-locales",
     "crates/vidshrink-setup",
     "crates/vidshrink-resource",
+    "crates/vidshrink-instance",
 ]
 
 [workspace.package]
@@ -24,6 +25,7 @@ license = "AGPL-3.0-or-later"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 thiserror = "2"
+fs4 = "0.13"
 libloading = "0.8"
 parking_lot = "0.12"
 image = { version = "0.25.10", default-features = false }

@@ -23,9 +23,9 @@ impl VidShrinkApp {
         self.settings.media_controls = !self.settings.media_controls;
         self.persist_settings();
         self.show_osd(if self.settings.media_controls {
-            "Ortam tuşları (SMTC) açık — yeniden başlatmada etkinleşir."
+            crate::i18n::tr("rust.ui.settings.t308")
         } else {
-            "Ortam tuşları (SMTC) kapalı — yeniden başlatmada etkinleşir."
+            crate::i18n::tr("rust.ui.settings.t309")
         });
         cx.notify();
     }
@@ -34,9 +34,9 @@ impl VidShrinkApp {
         self.settings.auto_resume = !self.settings.auto_resume;
         self.persist_settings();
         self.show_osd(if self.settings.auto_resume {
-            "Kaldığı yerden devam: Açık"
+            crate::i18n::tr("rust.ui.settings.t310")
         } else {
-            "Kaldığı yerden devam: Kapalı"
+            crate::i18n::tr("rust.ui.settings.t311")
         });
         cx.notify();
     }
@@ -45,7 +45,10 @@ impl VidShrinkApp {
         let clamped = scale.clamp(0.85, 1.50);
         self.settings.ui_scale = clamped;
         self.persist_settings();
-        self.show_osd(format!("Arayüz ölçeği kaydedildi: %{:.0}", clamped * 100.0));
+        self.show_osd(crate::i18n::tr_fmt(
+            "rust.ui.settings.t306",
+            &[&format!("{:.0}", clamped * 100.0)],
+        ));
         cx.notify();
     }
 
@@ -70,7 +73,7 @@ impl VidShrinkApp {
             let _ = engine.set_subtitle_scale(1.0);
         }
         self.persist_settings();
-        self.show_osd("Ayarlar varsayılana sıfırlandı.");
+        self.show_osd(crate::i18n::tr("rust.ui.settings.t312"));
         cx.notify();
     }
 
@@ -104,32 +107,82 @@ impl VidShrinkApp {
         self.player_drawer.set_reduced_motion(self.reduced_motion);
         self.chrome.set_reduced_motion(self.reduced_motion);
         self.show_osd(if self.reduced_motion {
-            "İndirgenmiş hareket: Açık"
+            crate::i18n::tr("rust.ui.settings.t313")
         } else {
-            "İndirgenmiş hareket: Kapalı"
+            crate::i18n::tr("rust.ui.settings.t314")
         });
+        cx.notify();
+    }
+
+    pub(super) fn select_language(&mut self, code: Option<String>, cx: &mut Context<Self>) {
+        self.settings.language = code;
+        self.strings = UiStrings::load_for(self.settings.language.as_deref());
+        crate::i18n::set_active(&self.strings);
+        self.persist_settings();
+        self.show_osd(format!(
+            "{}: {}",
+            self.strings.t("main.language.name"),
+            self.strings.code()
+        ));
+        cx.notify();
+    }
+
+    pub(super) fn toggle_auto_update(&mut self, cx: &mut Context<Self>) {
+        self.settings.auto_update = !self.settings.auto_update;
+        AppSettings::sync_update_auto_setting(self.settings.auto_update);
+        self.persist_settings();
+        self.show_osd(if self.settings.auto_update {
+            crate::i18n::tr("rust.ui.settings.auto_update_on")
+        } else {
+            crate::i18n::tr("rust.ui.settings.auto_update_off")
+        });
+        cx.notify();
+    }
+
+    pub(super) fn trigger_update_action(&mut self, cx: &mut Context<Self>) {
+        let snap = self.update_ui.snapshot();
+        if snap.ready {
+            self.update_ui.apply_ready_async();
+            self.show_osd(self.strings.t("main.update.starting"));
+        } else if snap.busy {
+            self.update_ui.cancel();
+            self.show_osd(self.strings.t("main.update.cancelled"));
+        } else {
+            self.update_ui.check_and_stage();
+            self.show_osd(self.strings.t("main.update.checking"));
+        }
         cx.notify();
     }
 
     pub(super) fn render_settings_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let pal = palette();
         let hw_mode = if self.hwdec == HardwareDecoding::No {
-            "Yazılım"
+            crate::i18n::tr("main.advanced.encoder-path.software")
         } else {
-            "Otomatik Kopya"
+            crate::i18n::tr("rust.ui.common.auto_copy")
         };
+        let r_libmpv = crate::i18n::tr("rust.ui.settings.libmpv_status");
+        let r_vulkan = crate::i18n::tr("rust.ui.settings.t315");
+        let r_vulkan_val = if self.vulkan_available {
+            crate::i18n::tr("rust.ui.common.present")
+        } else {
+            crate::i18n::tr("rust.ui.common.absent")
+        };
+        let r_data = crate::i18n::tr("rust.ui.settings.t316");
+        let r_focus = crate::i18n::tr("rust.ui.settings.t317");
+        let r_none = crate::i18n::tr("rust.ui.settings.t318");
         let rows = [
-            ("libmpv Durumu", self.mpv_status.as_str()),
-            (
-                "Vulkan Ton Eşleme Aygıtı",
-                if self.vulkan_available { "Var" } else { "Yok" },
-            ),
+            (r_libmpv.as_str(), self.mpv_status.as_str()),
+            (r_vulkan.as_str(), r_vulkan_val.as_str()),
             ("ffmpeg", self.ffmpeg_status.as_str()),
             ("ffprobe", self.ffprobe_status.as_str()),
-            ("Veri Klasörü", self.storage_dir.to_str().unwrap_or("—")),
+            (r_data.as_str(), self.storage_dir.to_str().unwrap_or("—")),
             (
-                "Aktif Oynatma Odağı",
-                self.focus.owner().map(SurfaceId::label).unwrap_or("Boş"),
+                r_focus.as_str(),
+                self.focus
+                    .owner()
+                    .map(SurfaceId::label)
+                    .unwrap_or(r_none.as_str()),
             ),
         ];
 
@@ -151,7 +204,7 @@ impl VidShrinkApp {
                             .flex_shrink_0()
                             .text_color(pal.text_label.to_hsla())
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(k),
+                            .child(SharedString::from(k.to_string())),
                     )
                     .child(
                         div()
@@ -173,9 +226,9 @@ impl VidShrinkApp {
             .child(action_button(
                 "set-hwdec",
                 if self.hwdec == HardwareDecoding::No {
-                    "Donanım Çözme: Yazılım"
+                    crate::i18n::tr("rust.ui.settings.t319")
                 } else {
-                    "Donanım Çözme: Otomatik Kopya"
+                    crate::i18n::tr("rust.ui.settings.t320")
                 },
                 false,
                 cx.listener(|this, _, _, cx| this.toggle_hwdec(cx)),
@@ -183,9 +236,9 @@ impl VidShrinkApp {
             .child(action_button(
                 "set-hdr",
                 if self.cached_tone_mapping {
-                    "HDR Ton Eşleme: Açık"
+                    crate::i18n::tr("rust.ui.settings.t321")
                 } else {
-                    "HDR Ton Eşleme: Kapalı"
+                    crate::i18n::tr("rust.ui.settings.t322")
                 },
                 false,
                 cx.listener(|this, _, _, cx| this.toggle_tone_mapping(cx)),
@@ -193,9 +246,9 @@ impl VidShrinkApp {
             .child(action_button(
                 "set-motion",
                 if self.reduced_motion {
-                    "İndirgenmiş Hareket: Açık"
+                    crate::i18n::tr("rust.ui.settings.t323")
                 } else {
-                    "İndirgenmiş Hareket: Kapalı"
+                    crate::i18n::tr("rust.ui.settings.t324")
                 },
                 false,
                 cx.listener(|this, _, _, cx| this.toggle_reduced_motion(cx)),
@@ -203,9 +256,9 @@ impl VidShrinkApp {
             .child(action_button(
                 "set-media-ctrl",
                 if self.settings.media_controls {
-                    "Ortam Tuşları (SMTC): Açık"
+                    crate::i18n::tr("rust.ui.settings.t325")
                 } else {
-                    "Ortam Tuşları (SMTC): Kapalı"
+                    crate::i18n::tr("rust.ui.settings.t326")
                 },
                 false,
                 cx.listener(|this, _, _, cx| this.toggle_media_controls(cx)),
@@ -213,22 +266,30 @@ impl VidShrinkApp {
             .child(action_button(
                 "set-resume",
                 if self.settings.auto_resume {
-                    "Otomatik Devam: Açık"
+                    crate::i18n::tr("rust.ui.settings.t327")
                 } else {
-                    "Otomatik Devam: Kapalı"
+                    crate::i18n::tr("rust.ui.settings.t328")
                 },
                 false,
                 cx.listener(|this, _, _, cx| this.toggle_auto_resume(cx)),
             ))
             .child(action_button(
                 "set-open-data",
-                "Veri Klasörünü Aç",
+                crate::i18n::tr("rust.ui.settings.t329"),
                 false,
                 cx.listener(|this, _, _, _cx| this.open_data_dir()),
             ))
             .child(action_button(
+                "set-new-window",
+                crate::i18n::tr("rust.ui.settings.new_window"),
+                false,
+                cx.listener(|_this, _, _, _cx| {
+                    let _ = crate::instance::spawn_new_window(None);
+                }),
+            ))
+            .child(action_button(
                 "set-reset-all",
-                "Varsayılana Sıfırla",
+                crate::i18n::tr("rust.ui.settings.t330"),
                 false,
                 cx.listener(|this, _, _, cx| this.reset_settings(cx)),
             ));
@@ -243,7 +304,7 @@ impl VidShrinkApp {
                 div()
                     .text_size(sp(tema::FONT_SIZE_1 - 1.0))
                     .text_color(pal.text_label.to_hsla())
-                    .child("Arayüz Ölçeği:"),
+                    .child(crate::i18n::tr("rust.ui.settings.t331")),
             )
             .child(action_button(
                 "scale-100",
@@ -375,9 +436,9 @@ impl VidShrinkApp {
                     .child(action_button(
                         "theme-follow-sys",
                         if self.settings.theme_follow_system {
-                            "Sistem Temasını İzle: Açık ✓"
+                            crate::i18n::tr("rust.ui.settings.t332")
                         } else {
-                            "Sistem Temasını İzle: Kapalı"
+                            crate::i18n::tr("rust.ui.settings.t333")
                         },
                         self.settings.theme_follow_system,
                         cx.listener(|this, _, window, cx| {
@@ -392,16 +453,187 @@ impl VidShrinkApp {
                 div()
                     .text_size(sp(tema::FONT_SIZE_1 - 2.0))
                     .text_color(pal.text_muted.to_hsla())
-                    .child("Koyu Temalar"),
+                    .child(crate::i18n::tr("rust.ui.settings.dark_themes")),
             )
             .child(dark_chips)
             .child(
                 div()
                     .text_size(sp(tema::FONT_SIZE_1 - 2.0))
                     .text_color(pal.text_muted.to_hsla())
-                    .child("Açık Temalar"),
+                    .child(crate::i18n::tr("rust.ui.settings.t334")),
             )
             .child(light_chips);
+
+        let current_lang = self.strings.code();
+        let all_langs = UiStrings::all_languages();
+        let mut lang_chips = div().flex().flex_row().flex_wrap().gap(px(tema::SPACE_1));
+        for (idx, lang) in all_langs.iter().enumerate() {
+            let code = lang.code;
+            let active = current_lang == code;
+            let label_text = lang.label.clone();
+            lang_chips = lang_chips.child(
+                div()
+                    .id(("lang-pick", idx))
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(label_text.clone()))
+                    .cursor_pointer()
+                    .px(px(tema::SPACE_2))
+                    .py(px(4.0))
+                    .rounded(px(tema::RADIUS))
+                    .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                    .bg(if active {
+                        pal.renk_1.to_hsla()
+                    } else {
+                        pal.surface.to_hsla()
+                    })
+                    .text_color(if active {
+                        pal.on_renk_1.to_hsla()
+                    } else {
+                        pal.text_body.to_hsla()
+                    })
+                    .border_1()
+                    .border_color(if active {
+                        pal.renk_1.to_hsla()
+                    } else {
+                        pal.border_decorative.to_hsla()
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_language(Some(code.to_string()), cx);
+                    }))
+                    .child(SharedString::from(label_text)),
+            );
+        }
+
+        let lang_section = div()
+            .p(px(tema::SPACE_3))
+            .rounded(px(tema::RADIUS))
+            .bg(pal.panel.to_hsla())
+            .border_1()
+            .border_color(pal.border_default.to_hsla())
+            .flex()
+            .flex_col()
+            .gap(px(tema::SPACE_2))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(tema::SPACE_2))
+                    .child(
+                        div()
+                            .text_size(sp(tema::FONT_SIZE_2))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text_body.to_hsla())
+                            .child(SharedString::from(format!(
+                                "{} ({} · {}){}",
+                                self.strings.t("main.language.name"),
+                                current_lang,
+                                all_langs.len(),
+                                if self.strings.is_rtl() { " · RTL" } else { "" }
+                            ))),
+                    )
+                    .child(action_button(
+                        "lang-follow-sys",
+                        crate::i18n::tr("rust.ui.settings.system_language"),
+                        self.settings.language.is_none(),
+                        cx.listener(|this, _, _, cx| this.select_language(None, cx)),
+                    )),
+            )
+            .child(lang_chips);
+
+        let update_snap = self.update_ui.snapshot();
+        let update_status_text = if let Some(ref err) = update_snap.error {
+            format!("{}: {err}", self.strings.t("main.update.failed"))
+        } else {
+            match update_snap.phase {
+                UpdatePhase::Checking => self.strings.t("main.update.checking"),
+                UpdatePhase::Downloading => format!(
+                    "{} %{:.0}",
+                    self.strings.t("main.update.downloading"),
+                    (update_snap.fraction * 100.0).clamp(0.0, 100.0)
+                ),
+                UpdatePhase::Ready => format!(
+                    "{} ({})",
+                    self.strings.t("main.update.ready"),
+                    update_snap.found_version.as_deref().unwrap_or("")
+                ),
+                UpdatePhase::ReadyOnExit => self.strings.t("main.update.ready-on-exit"),
+                UpdatePhase::Installing => self.strings.t("main.update.starting"),
+                UpdatePhase::UpToDate => self.strings.t("main.update.current"),
+                UpdatePhase::Offline => self.strings.t("main.update.offline"),
+                UpdatePhase::LockBusy => self.strings.t("main.update.checking"),
+                UpdatePhase::NotInstalled | UpdatePhase::Idle | UpdatePhase::Failed => {
+                    self.app_version.clone()
+                }
+            }
+        };
+
+        let update_section = div()
+            .p(px(tema::SPACE_3))
+            .rounded(px(tema::RADIUS))
+            .bg(pal.panel.to_hsla())
+            .border_1()
+            .border_color(pal.border_default.to_hsla())
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(tema::SPACE_2))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_size(sp(tema::FONT_SIZE_2))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text_body.to_hsla())
+                            .child(SharedString::from(self.strings.t("main.update.badge"))),
+                    )
+                    .child(
+                        div()
+                            .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                            .text_color(pal.text_muted.to_hsla())
+                            .child(SharedString::from(format!(
+                                "{} · {update_status_text}",
+                                self.app_version
+                            ))),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(tema::SPACE_2))
+                    .child(action_button(
+                        "set-auto-update",
+                        if self.settings.auto_update {
+                            crate::i18n::tr("rust.ui.settings.auto_update_on")
+                        } else {
+                            crate::i18n::tr("rust.ui.settings.auto_update_off")
+                        },
+                        self.settings.auto_update,
+                        cx.listener(|this, _, _, cx| this.toggle_auto_update(cx)),
+                    ))
+                    .child(action_button(
+                        "btn-settings-update",
+                        if update_snap.ready {
+                            crate::i18n::tr("main.action.install")
+                        } else if update_snap.busy {
+                            crate::i18n::tr("main.action.cancel")
+                        } else {
+                            crate::i18n::tr("rust.ui.settings.check_update")
+                        },
+                        update_snap.ready,
+                        cx.listener(|this, _, _, cx| this.trigger_update_action(cx)),
+                    )),
+            );
 
         div()
             .id("settings-scroll")
@@ -416,14 +648,19 @@ impl VidShrinkApp {
                     .text_size(sp(tema::FONT_SIZE_3))
                     .font_weight(FontWeight::BOLD)
                     .text_color(pal.renk_1.to_hsla())
-                    .child("Ayarlar ve Sistem Durumu"),
+                    .child(SharedString::from(self.strings.t("main.tab.settings"))),
             )
             .child(
                 div()
                     .text_size(sp(tema::FONT_SIZE_1 - 1.0))
                     .text_color(pal.text_muted.to_hsla())
-                    .child(SharedString::from(format!("Etkin çözücü: {hw_mode}"))),
+                    .child(SharedString::from(crate::i18n::tr_fmt(
+                        "rust.ui.settings.t307",
+                        &[&hw_mode.to_string()],
+                    ))),
             )
+            .child(update_section)
+            .child(lang_section)
             .child(controls)
             .child(scale_row)
             .child(theme_section)

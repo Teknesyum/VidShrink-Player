@@ -6,18 +6,25 @@ mod shrink_tab;
 
 use crate::bench::{BenchConfig, BenchRecorder};
 use crate::convert::{
-    ConvertHandle, ConvertOutcome, ConvertProgressSnapshot, ConvertSourceInfo, ConvertUiOptions,
+    ConvertHandle, ConvertOutcome, ConvertProgressSnapshot, ConvertQueueManager, ConvertSourceInfo,
+    ConvertUiOptions, load_conversion_presets,
 };
+use crate::editor::EditorWorkspace;
 use crate::gestures::{
     HOLD_SPEED, LeftClickGesture, LeftClickOutcome, SleepBlocker, SleepOwner, parse_goto_time,
 };
+use crate::i18n::{UiStrings, app_version};
+use crate::instance::{InstanceBridge, InstanceCommand};
 use crate::playlist::{collect_media_paths, find_folder_neighbor};
 use crate::shrink::{
     MeasuredPlanEntry, PendingOvershoot, PreviewMeasureHandle, ProbeCache, ShrinkBatchHandle,
     ShrinkCodec, ShrinkCropMode, ShrinkOutcome, ShrinkPreview, ShrinkProgressSnapshot,
     ShrinkQueueItem, ShrinkStatus, ShrinkUiOptions, parse_size_mb, trim_output_manual,
 };
-use crate::storage::{AppSettings, PlaybackHistory, PlayerQueueStore, app_data_dir, now_unix_ms};
+use crate::storage::{
+    AppSettings, PlaybackHistory, PlayerQueueStore, SETTINGS_FILE, app_data_dir, now_unix_ms,
+};
+use crate::update_ui::{UpdateController, UpdatePhase};
 use gpui::{
     AnyElement, Bounds, ClickEvent, ClipboardItem, ElementInputHandler, EntityInputHandler,
     ExternalPaths, FocusHandle, FontWeight, ImageSource, KeyDownEvent, MouseButton, MouseDownEvent,
@@ -35,10 +42,11 @@ use vidshrink_core::engine::options::FillPolicy;
 use vidshrink_core::engine::plan::{
     AudioChannelOverride, EncodePriority, EncoderPathOverride, HdrPolicy, Intent,
 };
+use vidshrink_core::engine::presets::ConversionPreset;
 use vidshrink_core::engine::retry::TrimSide;
 use vidshrink_core::engine::strategy::SpeedMode;
 use vidshrink_core::engine::streams::OutputContainer;
-use vidshrink_core::{EditTime, EditTimeline, PlaybackFocus, SurfaceId};
+use vidshrink_core::{PlaybackFocus, SurfaceId};
 use vidshrink_ffmpeg::attempts::OvershootChoice;
 use vidshrink_ffmpeg::tools::{Cancel, Tools};
 use vidshrink_mpv::{
@@ -60,10 +68,10 @@ fn sp(v: f32) -> gpui::Rems {
 }
 
 #[derive(Default)]
-struct PlayerSurfaceState {
-    current_image: Option<Arc<RenderImage>>,
+pub(crate) struct PlayerSurfaceState {
+    pub(crate) current_image: Option<Arc<RenderImage>>,
     retired_image: Option<Arc<RenderImage>>,
-    last_serial: u64,
+    pub(crate) last_serial: u64,
     frames_uploaded: u64,
     redraws_uploaded: u64,
 }
@@ -163,41 +171,12 @@ impl PlayerDrawerTab {
         Self::QueueHistory,
     ];
 
-    fn label(self) -> &'static str {
+    fn label(self) -> String {
         match self {
-            Self::Picture => "Görüntü",
-            Self::Sound => "Ses",
-            Self::SubtitlesChapters => "Altyazı",
-            Self::QueueHistory => "Liste/Geçmiş",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum InspectorTab {
-    Clip,
-    Color,
-    Audio,
-    Text,
-    Export,
-}
-
-impl InspectorTab {
-    const ALL: [Self; 5] = [
-        Self::Clip,
-        Self::Color,
-        Self::Audio,
-        Self::Text,
-        Self::Export,
-    ];
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Clip => "Klip",
-            Self::Color => "Renk/LUT",
-            Self::Audio => "Ses",
-            Self::Text => "Metin",
-            Self::Export => "Dışa Aktar",
+            Self::Picture => crate::i18n::tr("rust.ui.app.drawer_picture"),
+            Self::Sound => crate::i18n::tr("rust.ui.app.drawer_sound"),
+            Self::SubtitlesChapters => crate::i18n::tr("rust.ui.app.drawer_subtitles"),
+            Self::QueueHistory => crate::i18n::tr("rust.ui.app.drawer_queue"),
         }
     }
 }
@@ -205,7 +184,6 @@ impl InspectorTab {
 pub struct VidShrinkApp {
     focus_handle: FocusHandle,
     active_tab: AppTab,
-    inspector_tab: InspectorTab,
     inspector: InspectorDrawer,
     chrome: ChromeAutoHide,
     last_frame: Instant,
@@ -219,16 +197,14 @@ pub struct VidShrinkApp {
     muted: bool,
     hwdec: HardwareDecoding,
     seeking: bool,
-    timeline: EditTimeline,
-    selected_clip: usize,
-    playhead: EditTime,
+    editor: EditorWorkspace,
     mpv_status: String,
     mpv_initializing: bool,
     mpv_engine: Option<MpvEngine>,
     surface: PlayerSurfaceState,
     current_media_path: Option<PathBuf>,
     current_media_name: Option<String>,
-    pending_open: Option<PathBuf>,
+    pending_open: Option<String>,
     status_line: String,
     bench: Option<BenchRecorder>,
     shrink_queue: Vec<PathBuf>,
@@ -255,6 +231,8 @@ pub struct VidShrinkApp {
     convert_handle: Option<ConvertHandle>,
     convert_last_progress: Option<ConvertProgressSnapshot>,
     convert_last_outcome: Option<ConvertOutcome>,
+    convert_queue: ConvertQueueManager,
+    convert_presets: Vec<ConversionPreset>,
     show_media_info: bool,
     ab_loop_a: Option<f64>,
     ab_loop_b: Option<f64>,
@@ -277,7 +255,11 @@ pub struct VidShrinkApp {
     vulkan_available: bool,
     compare: Option<ComparisonState>,
     settings: AppSettings,
+    settings_file: PathBuf,
     storage_dir: PathBuf,
+    window_dir: PathBuf,
+    window_handle: gpui::AnyWindowHandle,
+    instance_bridge: Option<InstanceBridge>,
     history: PlaybackHistory,
     queue_store: PlayerQueueStore,
     sleep_blocker: SleepBlocker,
@@ -300,13 +282,17 @@ pub struct VidShrinkApp {
     history_filter_editing: bool,
     marked_ime_text: Option<String>,
     kbd_focus_index: Option<usize>,
+    app_version: String,
+    strings: UiStrings,
+    update_ui: UpdateController,
     app_started_at: Instant,
 }
 
 impl VidShrinkApp {
     pub fn new(
-        initial_media: Option<PathBuf>,
+        initial_targets: Vec<String>,
         bench_config: Option<BenchConfig>,
+        instance_bridge: Option<InstanceBridge>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -314,22 +300,44 @@ impl VidShrinkApp {
         window.focus(&focus_handle, cx);
 
         let is_bench = bench_config.is_some();
-        let storage_dir = app_data_dir();
+        let (storage_dir, window_dir, settings_file) = match &instance_bridge {
+            Some(bridge) => (
+                bridge.storage_dir().to_path_buf(),
+                bridge.window_dir().to_path_buf(),
+                bridge.settings_file().to_path_buf(),
+            ),
+            None => {
+                let dir = app_data_dir();
+                let sf = dir.join(SETTINGS_FILE);
+                (dir.clone(), dir, sf)
+            }
+        };
         let settings = if is_bench {
             AppSettings::default()
         } else {
-            AppSettings::load_from(&storage_dir)
+            AppSettings::load_from_file(&settings_file)
         };
         let history = if is_bench {
             PlaybackHistory::default()
         } else {
-            PlaybackHistory::load_from(&storage_dir)
+            PlaybackHistory::load_from(&window_dir)
         };
-        let queue_store = if is_bench {
+        let mut queue_store = if is_bench {
             PlayerQueueStore::default()
         } else {
-            PlayerQueueStore::load_from(&storage_dir)
+            PlayerQueueStore::load_from(&window_dir)
         };
+        if !is_bench && initial_targets.len() > 1 {
+            let extra: Vec<PathBuf> = initial_targets
+                .iter()
+                .skip(1)
+                .filter(|t| !vidshrink_core::media_address::is_address(t))
+                .map(PathBuf::from)
+                .collect();
+            if !extra.is_empty() {
+                queue_store.add_paths(&extra);
+            }
+        }
 
         let hwdec = bench_config
             .as_ref()
@@ -341,12 +349,11 @@ impl VidShrinkApp {
             });
         let pending_open = bench_config
             .as_ref()
-            .map(|c| c.video_path.clone())
-            .or(initial_media);
+            .map(|c| c.video_path.to_string_lossy().into_owned())
+            .or_else(|| initial_targets.into_iter().next());
         let active_tab = AppTab::Player;
 
         let bench = bench_config.map(BenchRecorder::new);
-        let timeline = EditTimeline::from_source("", "Ana Klip", EditTime::from_seconds(0.0));
         let reduced_motion = settings
             .reduced_motion
             .unwrap_or_else(system_reduced_motion);
@@ -369,12 +376,26 @@ impl VidShrinkApp {
             codec: initial_codec,
             ..ShrinkUiOptions::default()
         };
+        let convert_queue = ConvertQueueManager::new(&storage_dir);
+        let convert_presets = load_conversion_presets(&storage_dir);
+        if bench.is_none() {
+            convert_queue.restore_orphans();
+        }
+        let app_version = app_version();
+        let strings = UiStrings::load_for(settings.language.as_deref());
+        crate::i18n::set_active(&strings);
+        let update_ui = UpdateController::default();
+        if bench.is_none() {
+            let owns_updates = !instance_bridge
+                .as_ref()
+                .is_some_and(InstanceBridge::is_extra_window);
+            update_ui.start_silent_auto_update(settings.auto_update && owns_updates);
+        }
         let now = Instant::now();
 
         let mut app = Self {
             focus_handle,
             active_tab,
-            inspector_tab: InspectorTab::Clip,
             inspector,
             chrome,
             last_frame: now,
@@ -388,17 +409,15 @@ impl VidShrinkApp {
             muted: settings.muted,
             hwdec,
             seeking: false,
-            timeline,
-            selected_clip: 0,
-            playhead: EditTime::from_seconds(0.0),
-            mpv_status: "Başlatılıyor...".to_string(),
+            editor: EditorWorkspace::default(),
+            mpv_status: crate::i18n::tr("rust.ui.app.initializing"),
             mpv_initializing: true,
             mpv_engine: None,
             surface: PlayerSurfaceState::default(),
             current_media_path: None,
             current_media_name: None,
             pending_open,
-            status_line: "Oynatma motoru hazırlanıyor...".to_string(),
+            status_line: crate::i18n::tr("rust.ui.app.engine_preparing"),
             bench,
             shrink_queue: Vec::new(),
             shrink_options,
@@ -424,6 +443,8 @@ impl VidShrinkApp {
             convert_handle: None,
             convert_last_progress: None,
             convert_last_outcome: None,
+            convert_queue,
+            convert_presets,
             show_media_info: false,
             ab_loop_a: None,
             ab_loop_b: None,
@@ -441,12 +462,16 @@ impl VidShrinkApp {
             audio_delay_sec: 0.0,
             sub_scale: settings.sub_scale,
             reduced_motion,
-            ffmpeg_status: "Kontrol ediliyor...".to_string(),
-            ffprobe_status: "Kontrol ediliyor...".to_string(),
+            ffmpeg_status: crate::i18n::tr("rust.ui.app.checking"),
+            ffprobe_status: crate::i18n::tr("rust.ui.app.checking"),
             vulkan_available: false,
             compare: None,
             settings,
+            settings_file,
             storage_dir,
+            window_dir,
+            window_handle: window.window_handle(),
+            instance_bridge,
             history,
             queue_store,
             sleep_blocker: SleepBlocker::default(),
@@ -469,12 +494,72 @@ impl VidShrinkApp {
             history_filter_editing: false,
             marked_ime_text: None,
             kbd_focus_index: None,
+            app_version,
+            strings,
+            update_ui,
             app_started_at: now,
         };
 
         app.apply_active_theme(window);
         app.init_engine_async(cx);
+        if app.instance_bridge.is_some() {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(100))
+                        .await;
+                    let keep_going = this
+                        .update(cx, |app, cx| {
+                            app.poll_instance_commands(cx);
+                            app.instance_bridge.is_some()
+                        })
+                        .unwrap_or(false);
+                    if !keep_going {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         app
+    }
+
+    fn poll_instance_commands(&mut self, cx: &mut Context<Self>) {
+        let mut pending = Vec::new();
+        if let Some(ref bridge) = self.instance_bridge {
+            while let Some(cmd) = bridge.try_recv() {
+                pending.push(cmd);
+            }
+        }
+        for cmd in pending {
+            match cmd {
+                InstanceCommand::OpenPaths(paths) => {
+                    let handle = self.window_handle;
+                    cx.defer(move |cx| {
+                        let _ = handle.update(cx, |_, window, _| window.activate_window());
+                    });
+                    let mut iter = paths.into_iter().filter(|p| !p.trim().is_empty());
+                    if let Some(first) = iter.next() {
+                        let rest: Vec<PathBuf> = iter
+                            .filter(|t| !vidshrink_core::media_address::is_address(t))
+                            .map(PathBuf::from)
+                            .collect();
+                        if !rest.is_empty() {
+                            self.queue_store.add_paths(&rest);
+                            self.persist_queue();
+                        }
+                        self.open_target_string(first, cx);
+                    }
+                }
+                InstanceCommand::Control { command, reply } => {
+                    let mut host = AppControlHost { app: self, cx };
+                    let resp = vidshrink_instance::control::run(&mut host, &command, |p| {
+                        Path::new(p).is_file()
+                    });
+                    let _ = reply.send(resp);
+                }
+            }
+        }
     }
 
     fn show_osd(&mut self, msg: impl Into<String>) {
@@ -485,19 +570,19 @@ impl VidShrinkApp {
 
     fn persist_settings(&self) {
         if self.bench.is_none() {
-            let _ = self.settings.save_to(&self.storage_dir);
+            let _ = self.settings.save_to_file(&self.settings_file);
         }
     }
 
     fn persist_history(&self) {
         if self.bench.is_none() {
-            let _ = self.history.save_to(&self.storage_dir);
+            let _ = self.history.save_to(&self.window_dir);
         }
     }
 
     fn persist_queue(&self) {
         if self.bench.is_none() {
-            let _ = self.queue_store.save_to(&self.storage_dir);
+            let _ = self.queue_store.save_to(&self.window_dir);
         }
     }
 
@@ -528,6 +613,9 @@ impl VidShrinkApp {
         if tab != AppTab::Shrink {
             self.pause_compare_internal();
             self.shrink_size_editing = false;
+        }
+        if tab != AppTab::Editor {
+            self.pause_editor_internal();
         }
         if self.active_tab == AppTab::Player && tab != AppTab::Player {
             self.record_current_history();
@@ -649,9 +737,12 @@ impl VidShrinkApp {
                     if let Some(mb) = parse_size_mb(&self.shrink_size_text) {
                         self.shrink_options.target_mb = mb;
                         self.refresh_shrink_preview();
-                        self.status_line = format!("Hedef boyut: {mb:.1} MB");
+                        self.status_line = crate::i18n::tr_fmt(
+                            "rust.ui.app.target_size_set",
+                            &[&format!("{mb:.1}")],
+                        );
                     } else {
-                        self.status_line = "Geçersiz boyut (örn: 25, 25MB, 1.5GB).".to_string();
+                        self.status_line = crate::i18n::tr("rust.ui.app.invalid_size");
                     }
                     self.shrink_size_editing = false;
                     self.marked_ime_text = None;
@@ -792,27 +883,27 @@ impl VidShrinkApp {
         }
 
         if matches!(self.active_tab, AppTab::Shrink | AppTab::Settings) && !ctrl && !alt {
-            let labels: &[&str] = if self.active_tab == AppTab::Shrink {
-                &[
-                    "Dosya Ekle",
-                    "Hedef Boyut Yaz",
-                    "Kodek Değiştir",
-                    "Amaç Değiştir",
-                    "Hız Değiştir",
-                    "Ölçüm Aç/Kapat",
-                    "Küçültmeyi Başlat",
-                    "İptal Et",
+            let labels: Vec<String> = if self.active_tab == AppTab::Shrink {
+                vec![
+                    crate::i18n::tr("rust.ui.app.kbd_add_file"),
+                    crate::i18n::tr("rust.ui.app.kbd_target_size"),
+                    crate::i18n::tr("rust.ui.app.kbd_change_codec"),
+                    crate::i18n::tr("rust.ui.app.kbd_change_intent"),
+                    crate::i18n::tr("rust.ui.app.kbd_change_speed"),
+                    crate::i18n::tr("rust.ui.app.kbd_toggle_measure"),
+                    crate::i18n::tr("rust.ui.app.kbd_start_shrink"),
+                    crate::i18n::tr("rust.ui.app.kbd_cancel"),
                 ]
             } else {
-                &[
-                    "Donanım Çözme",
-                    "HDR Ton Eşleme",
-                    "İndirgenmiş Hareket",
-                    "Ortam Tuşları",
-                    "Otomatik Devam",
-                    "Sistem Temasını İzle",
-                    "Sonraki Tema",
-                    "Varsayılana Sıfırla",
+                vec![
+                    crate::i18n::tr("rust.ui.app.kbd_hwdec"),
+                    crate::i18n::tr("rust.ui.app.kbd_hdr"),
+                    crate::i18n::tr("rust.ui.app.kbd_reduced_motion"),
+                    crate::i18n::tr("rust.ui.app.kbd_media_keys"),
+                    crate::i18n::tr("rust.ui.app.kbd_auto_resume"),
+                    crate::i18n::tr("rust.ui.app.kbd_follow_sys_theme"),
+                    crate::i18n::tr("rust.ui.app.kbd_next_theme"),
+                    crate::i18n::tr("rust.ui.app.kbd_reset_defaults"),
                 ]
             };
             if key == "tab" {
@@ -824,7 +915,7 @@ impl VidShrinkApp {
                     (Some(i), true) => (i + len - 1) % len,
                 };
                 self.kbd_focus_index = Some(next);
-                self.status_line = format!("Klavye odağı: {}", labels[next]);
+                self.status_line = crate::i18n::tr_fmt("rust.ui.app.kbd_focus", &[&labels[next]]);
                 cx.notify();
                 return;
             }
@@ -965,10 +1056,13 @@ impl VidShrinkApp {
                     if let Some(e) = &self.mpv_engine {
                         let vis = !e.subtitle_visible();
                         let _ = e.set_subtitle_visible(vis);
-                        self.status_line = format!(
-                            "Altyazı görünürlüğü: {}",
-                            if vis { "Açık" } else { "Gizli" }
-                        );
+                        let state_text = if vis {
+                            crate::i18n::tr("rust.ui.app.visible_on")
+                        } else {
+                            crate::i18n::tr("rust.ui.app.visible_hidden")
+                        };
+                        self.status_line =
+                            crate::i18n::tr_fmt("rust.ui.app.sub_visibility", &[&state_text]);
                         cx.notify();
                     }
                 }
@@ -1119,8 +1213,120 @@ impl VidShrinkApp {
     }
 }
 
+impl Drop for VidShrinkApp {
+    fn drop(&mut self) {
+        self.editor.flush_autosave(&self.storage_dir);
+        self.update_ui.install_on_exit();
+    }
+}
+
+struct AppControlHost<'a, 'b> {
+    app: &'a mut VidShrinkApp,
+    cx: &'a mut Context<'b, VidShrinkApp>,
+}
+
+impl vidshrink_instance::control::ControlHost for AppControlHost<'_, '_> {
+    fn status(&self) -> vidshrink_instance::control::Status {
+        let (position_seconds, duration_seconds) = self
+            .app
+            .mpv_engine
+            .as_ref()
+            .map(|e| {
+                let dur = e.duration();
+                (e.position(), (dur > 0.0).then_some(dur))
+            })
+            .unwrap_or((0.0, None));
+        let encoding = self
+            .app
+            .shrink_handle
+            .as_ref()
+            .is_some_and(|h| h.snapshot().0)
+            || self
+                .app
+                .convert_handle
+                .as_ref()
+                .is_some_and(|h| h.snapshot().0)
+            || self.app.convert_queue.has_active()
+            || self
+                .app
+                .editor
+                .export_handle
+                .as_ref()
+                .is_some_and(|h| h.snapshot().0);
+        vidshrink_instance::control::Status {
+            recorder: vidshrink_instance::control::RecorderState::Idle,
+            last_recording_path: None,
+            player_path: self
+                .app
+                .current_media_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
+            playing: self.app.player_playing,
+            position_seconds,
+            encoding,
+            duration_seconds,
+            title: self.app.current_media_name.clone(),
+        }
+    }
+
+    fn play(&mut self) -> bool {
+        if self.app.mpv_engine.is_none() || self.app.current_media_name.is_none() {
+            return false;
+        }
+        self.app.start_player(self.cx);
+        true
+    }
+
+    fn pause(&mut self) -> bool {
+        if self.app.mpv_engine.is_none() || self.app.current_media_name.is_none() {
+            return false;
+        }
+        self.app.pause_player(self.cx);
+        true
+    }
+
+    fn seek(&mut self, seconds: f64) -> bool {
+        let Some(ref engine) = self.app.mpv_engine else {
+            return false;
+        };
+        if self.app.current_media_name.is_none() {
+            return false;
+        }
+        engine.seek(seconds, SeekPrecision::Exact).is_ok()
+    }
+
+    fn open(&mut self, path: &str) -> vidshrink_instance::control::Reply {
+        self.app.open_target_string(path.to_string(), self.cx);
+        vidshrink_instance::control::Reply::success(self.status())
+    }
+
+    fn start_recording(&mut self) -> vidshrink_instance::control::Reply {
+        vidshrink_instance::control::Reply::failure(
+            vidshrink_instance::control::errors::UNSUPPORTED,
+            Some("RecorderNotWired"),
+        )
+    }
+
+    fn stop_recording(&mut self) -> vidshrink_instance::control::Reply {
+        vidshrink_instance::control::Reply::failure(
+            vidshrink_instance::control::errors::UNSUPPORTED,
+            Some("RecorderNotWired"),
+        )
+    }
+
+    fn submit_shrink(&mut self, path: &str, target_mb: u32) -> bool {
+        let options = ShrinkUiOptions {
+            target_mb: f64::from(target_mb),
+            ..ShrinkUiOptions::default()
+        };
+        self.app
+            .start_shrink_with(vec![PathBuf::from(path)], options, None, self.cx)
+    }
+}
+
 impl Render for VidShrinkApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.poll_instance_commands(cx);
         if self.bench.is_none() {
             let target_rem = 16.0 * self.settings.ui_scale;
             if (f32::from(window.rem_size()) - target_rem).abs() > 0.05 {
@@ -1185,7 +1391,7 @@ impl Render for VidShrinkApp {
                 } else {
                     self.player_playing = false;
                     self.focus.release(SurfaceId::Player);
-                    self.status_line = "Oynatma tamamlandı.".to_string();
+                    self.status_line = crate::i18n::tr("rust.ui.app.playback_done");
                 }
             }
         }
@@ -1233,7 +1439,49 @@ impl Render for VidShrinkApp {
         }
 
         let shrink_running = self.shrink_handle.as_ref().is_some_and(|h| h.snapshot().0);
-        let convert_running = self.convert_handle.as_ref().is_some_and(|h| h.snapshot().0);
+        let convert_queue_dirty = self.convert_queue.poll_events();
+        let convert_running = self.convert_handle.as_ref().is_some_and(|h| h.snapshot().0)
+            || self.convert_queue.has_active();
+        let editor_export_running = self
+            .editor
+            .export_handle
+            .as_ref()
+            .is_some_and(|h| h.snapshot().0);
+        let editor_autosave_pending = self.editor.autosave_dirty_since.is_some();
+        if self.active_tab == AppTab::Editor || editor_autosave_pending {
+            self.tick_editor_autosave(cx);
+        }
+        let editor_thumb_updated = self.editor.poll_ready_thumbnails();
+        let mut editor_eof = false;
+        if let Some(ref engine) = self.editor.preview_engine {
+            let vp = window.viewport_size();
+            let scale = window.scale_factor();
+            let phys_w = (f32::from(vp.width) * scale * 0.7).round().max(320.0) as u32;
+            let phys_h = (f32::from(vp.height) * scale * 0.45).round().max(180.0) as u32;
+            engine.set_viewport_size(phys_w, phys_h);
+            if let Some(frame) =
+                engine.take_frame_if_newer(&mut self.editor.preview_surface.last_serial)
+            {
+                self.editor.preview_surface.upload_frame(
+                    window,
+                    frame.width,
+                    frame.height,
+                    frame.bgra,
+                    frame.is_new_frame,
+                );
+            }
+            if self.editor_playing {
+                editor_eof = engine.eof_reached();
+            }
+        }
+        if self.editor_playing {
+            self.editor.sync_playhead_from_engine();
+            if editor_eof {
+                self.editor_playing = false;
+                self.focus.release(SurfaceId::Editor);
+                self.status_line = crate::i18n::tr("rust.ui.app.editor_preview_done");
+            }
+        }
         let mut compare_active = false;
         if let Some(ref mut cmp) = self.compare {
             let vp = window.viewport_size();
@@ -1266,6 +1514,10 @@ impl Render for VidShrinkApp {
                 .set_active(SleepOwner::Shrink, shrink_running);
             self.sleep_blocker
                 .set_active(SleepOwner::Convert, convert_running);
+            self.sleep_blocker.set_active(
+                SleepOwner::Editor,
+                self.editor_playing || editor_export_running,
+            );
         }
 
         let osd_active = self.osd.as_ref().is_some_and(|(_, exp)| now < *exp);
@@ -1285,6 +1537,7 @@ impl Render for VidShrinkApp {
         }
         self.tick_bench_probes(window, cx);
 
+        let update_busy = self.update_ui.is_busy();
         let needs_next_frame = self.player_playing
             || self.seeking
             || self.left_gesture.is_down()
@@ -1294,21 +1547,64 @@ impl Render for VidShrinkApp {
             || self.mpv_initializing
             || shrink_running
             || convert_running
+            || convert_queue_dirty
+            || editor_export_running
+            || editor_autosave_pending
+            || editor_thumb_updated
+            || self.editor_playing
+            || self.editor.loading
             || self.convert_probing
             || measure_running
             || compare_active
             || osd_active
             || pointer_timer_active
+            || update_busy
             || self.bench.is_some();
         if needs_next_frame {
             window.request_animation_frame();
         }
 
         let floating_player = self.active_tab == AppTab::Player;
+        let tab_label_owned = self.strings.tab_labels();
+        let tab_labels = [
+            tab_label_owned[0].as_str(),
+            tab_label_owned[1].as_str(),
+            tab_label_owned[2].as_str(),
+            tab_label_owned[3].as_str(),
+            tab_label_owned[4].as_str(),
+            tab_label_owned[5].as_str(),
+        ];
+        let win_label_owned = self.strings.window_labels();
+        let window_labels = [
+            win_label_owned[0].as_str(),
+            win_label_owned[1].as_str(),
+            win_label_owned[2].as_str(),
+        ];
+        let update_snap = self.update_ui.snapshot();
+        if update_snap.should_quit {
+            cx.quit();
+        }
+        let update_badge_owned = match update_snap.phase {
+            UpdatePhase::Checking => Some(self.strings.t("main.update.checking")),
+            UpdatePhase::Downloading => Some(self.strings.t("main.update.downloading")),
+            UpdatePhase::Ready => Some(self.strings.t("main.update.ready")),
+            UpdatePhase::ReadyOnExit => Some(self.strings.t("main.update.ready-on-exit")),
+            UpdatePhase::Installing => Some(self.strings.t("main.update.starting")),
+            UpdatePhase::UpToDate => Some(self.strings.t("main.update.current")),
+            UpdatePhase::Offline => Some(self.strings.t("main.update.offline")),
+            UpdatePhase::Idle
+            | UpdatePhase::LockBusy
+            | UpdatePhase::NotInstalled
+            | UpdatePhase::Failed => None,
+        };
         let title_bar = render_title_bar(
             TitleBarProps {
                 active_tab: self.active_tab,
-                version: "v2.0",
+                version: &self.app_version,
+                tab_labels,
+                window_labels,
+                rtl: self.strings.is_rtl(),
+                update_badge: update_badge_owned.as_deref(),
                 media_name: self.current_media_name.as_deref(),
                 is_maximized: window.is_maximized(),
                 offset_y: if floating_player {
@@ -1336,6 +1632,9 @@ impl Render for VidShrinkApp {
                     cx.notify();
                 }
             },
+            |this, _window, cx| {
+                this.trigger_update_action(cx);
+            },
             cx,
         );
 
@@ -1345,8 +1644,8 @@ impl Render for VidShrinkApp {
             AppTab::Shrink => self.render_shrink_tab(cx),
             AppTab::Convert => self.render_convert_tab(cx),
             AppTab::Recorder => self.render_placeholder_tab(
-                "Kaydedici",
-                "Ekran, pencere ve bölge kaydı sekme içi kompakt düzenle bağlanacak.",
+                &self.strings.t("main.tab.recorder"),
+                &crate::i18n::tr("rust.ui.app.recorder_placeholder"),
             ),
             AppTab::Settings => self.render_settings_tab(cx),
         };
@@ -1451,19 +1750,58 @@ impl Render for VidShrinkApp {
 
         if self.show_shortcuts_help {
             let rows = [
-                ("Space / Sol Tık", "Oynat / Duraklat"),
-                ("Çift Tık / F11", "Tam Ekran"),
-                ("Basılı Tut (0.5 sn)", "2.0× Geçici Hız"),
-                ("Tekerlek / ↑↓", "Ses ±%5"),
-                ("Ctrl + Tekerlek / Alt+0", "Yakınlaştırma / Sıfırla"),
-                ("Shift + Tekerlek / ←→", "Atlama (±2s / ±5s / ±30s)"),
-                ("Ctrl+G / Ctrl+U", "Zamana Git / URL Akış Aç"),
-                ("B / Shift+[ / Shift+]", "Yer İmi Ekle / Önceki / Sonraki"),
-                ("A / R / L", "En-Boy / 90° Döndür / A-B Döngü"),
-                ("G / P / I", "Gelişmiş Çekmece / Liste / Bilgi"),
-                ("Ctrl+= / Ctrl+- / Ctrl+0", "Arayüz Ölçeği"),
-                ("Tab (Küçült A/B)", "Kaynak ↔ Çıktı Geçişi"),
-                ("F1 / ?", "Bu Rehberi Aç / Kapat"),
+                (
+                    crate::i18n::tr("rust.ui.app.sc_space_k"),
+                    crate::i18n::tr("rust.ui.app.sc_space_v"),
+                ),
+                (
+                    crate::i18n::tr("rust.ui.app.sc_dbl_k"),
+                    crate::i18n::tr("rust.ui.app.sc_dbl_v"),
+                ),
+                (
+                    crate::i18n::tr("rust.ui.app.sc_hold_k"),
+                    crate::i18n::tr("rust.ui.app.sc_hold_v"),
+                ),
+                (
+                    crate::i18n::tr("rust.ui.app.sc_wheel_k"),
+                    crate::i18n::tr("rust.ui.app.sc_wheel_v"),
+                ),
+                (
+                    crate::i18n::tr("rust.ui.app.sc_zoom_k"),
+                    crate::i18n::tr("rust.ui.app.sc_zoom_v"),
+                ),
+                (
+                    crate::i18n::tr("rust.ui.app.sc_seek_k"),
+                    crate::i18n::tr("rust.ui.app.sc_seek_v"),
+                ),
+                (
+                    crate::i18n::tr("rust.ui.app.sc_goto_k"),
+                    crate::i18n::tr("rust.ui.app.sc_goto_v"),
+                ),
+                (
+                    crate::i18n::tr("rust.ui.app.sc_bm_k"),
+                    crate::i18n::tr("rust.ui.app.sc_bm_v"),
+                ),
+                (
+                    crate::i18n::tr("rust.ui.app.sc_arl_k"),
+                    crate::i18n::tr("rust.ui.app.sc_arl_v"),
+                ),
+                (
+                    crate::i18n::tr("rust.ui.app.sc_gpi_k"),
+                    crate::i18n::tr("rust.ui.app.sc_gpi_v"),
+                ),
+                (
+                    crate::i18n::tr("rust.ui.app.sc_scale_k"),
+                    crate::i18n::tr("rust.ui.app.sc_scale_v"),
+                ),
+                (
+                    crate::i18n::tr("rust.ui.app.sc_ab_k"),
+                    crate::i18n::tr("rust.ui.app.sc_ab_v"),
+                ),
+                (
+                    crate::i18n::tr("rust.ui.app.sc_help_k"),
+                    crate::i18n::tr("rust.ui.app.sc_help_v"),
+                ),
             ];
             let mut body_rows = div().flex().flex_col().gap(px(tema::SPACE_1));
             for (k, v) in rows {
@@ -1483,6 +1821,7 @@ impl Render for VidShrinkApp {
                         .child(div().text_color(pal.text_body.to_hsla()).child(v)),
                 );
             }
+            let help_title = crate::i18n::tr("rust.ui.app.shortcuts_title");
             root = root.child(
                 div()
                     .absolute()
@@ -1494,7 +1833,7 @@ impl Render for VidShrinkApp {
                         div()
                             .id("shortcuts-dialog")
                             .role(Role::Dialog)
-                            .aria_label("Kısayollar Rehberi")
+                            .aria_label(SharedString::from(help_title.clone()))
                             .w(px(520.0))
                             .p(px(tema::SPACE_4))
                             .rounded(px(tema::RADIUS))
@@ -1515,11 +1854,11 @@ impl Render for VidShrinkApp {
                                             .text_size(sp(tema::FONT_SIZE_2))
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(pal.renk_1.to_hsla())
-                                            .child("Kısayollar Rehberi"),
+                                            .child(help_title),
                                     )
                                     .child(action_button(
                                         "btn-help-close",
-                                        "Kapat",
+                                        crate::i18n::tr("rust.ui.common.close"),
                                         false,
                                         cx.listener(|this, _, _, cx| {
                                             this.show_shortcuts_help = false;
@@ -1679,29 +2018,55 @@ fn slider_step_row(
     on_inc: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
     let pal = palette();
-    let (inc_id, dec_aria, inc_aria) = match id_prefix {
-        "pic-br" => ("pic-br-inc", "Parlaklığı azalt", "Parlaklığı artır"),
-        "pic-ct" => ("pic-ct-inc", "Kontrastı azalt", "Kontrastı artır"),
-        "pic-sat" => ("pic-sat-inc", "Doygunluğu azalt", "Doygunluğu artır"),
-        "pic-sh" => ("pic-sh-inc", "Keskinliği azalt", "Keskinliği artır"),
-        "pic-crop" => ("pic-crop-inc", "Kırpmayı azalt", "Kırpmayı artır"),
+    let (inc_id, dec_key, inc_key) = match id_prefix {
+        "pic-br" => (
+            "pic-br-inc",
+            "rust.ui.app.aria_br_dec",
+            "rust.ui.app.aria_br_inc",
+        ),
+        "pic-ct" => (
+            "pic-ct-inc",
+            "rust.ui.app.aria_ct_dec",
+            "rust.ui.app.aria_ct_inc",
+        ),
+        "pic-sat" => (
+            "pic-sat-inc",
+            "rust.ui.app.aria_sat_dec",
+            "rust.ui.app.aria_sat_inc",
+        ),
+        "pic-sh" => (
+            "pic-sh-inc",
+            "rust.ui.app.aria_sh_dec",
+            "rust.ui.app.aria_sh_inc",
+        ),
+        "pic-crop" => (
+            "pic-crop-inc",
+            "rust.ui.app.aria_crop_dec",
+            "rust.ui.app.aria_crop_inc",
+        ),
         "snd-delay" => (
             "snd-delay-inc",
-            "Ses gecikmesini azalt",
-            "Ses gecikmesini artır",
+            "rust.ui.app.aria_snd_dec",
+            "rust.ui.app.aria_snd_inc",
         ),
         "sub-delay" => (
             "sub-delay-inc",
-            "Altyazı gecikmesini azalt",
-            "Altyazı gecikmesini artır",
+            "rust.ui.app.aria_sub_dec",
+            "rust.ui.app.aria_sub_inc",
         ),
         "sub-scale" => (
             "sub-scale-inc",
-            "Altyazı boyutunu küçült",
-            "Altyazı boyutunu büyüt",
+            "rust.ui.app.aria_scale_dec",
+            "rust.ui.app.aria_scale_inc",
         ),
-        _ => ("step-inc", "Değeri azalt", "Değeri artır"),
+        _ => (
+            "step-inc",
+            "rust.ui.app.aria_val_dec",
+            "rust.ui.app.aria_val_inc",
+        ),
     };
+    let dec_aria = crate::i18n::tr(dec_key);
+    let inc_aria = crate::i18n::tr(inc_key);
     div()
         .flex()
         .flex_row()
@@ -1727,25 +2092,28 @@ fn slider_step_row(
 
 fn action_button(
     id: &'static str,
-    label: &'static str,
+    label: impl Into<SharedString>,
     primary: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
-    action_button_aria(id, label, label, primary, on_click)
+    let text: SharedString = label.into();
+    action_button_aria(id, text.clone(), text, primary, on_click)
 }
 
 fn action_button_aria(
     id: &'static str,
-    label: &'static str,
-    aria_label: &'static str,
+    label: impl Into<SharedString>,
+    aria_label: impl Into<SharedString>,
     primary: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
     let pal = palette();
+    let label_str: SharedString = label.into();
+    let aria_str: SharedString = aria_label.into();
     div()
         .id(id)
         .role(Role::Button)
-        .aria_label(aria_label)
+        .aria_label(aria_str)
         .cursor_pointer()
         .px(px(tema::SPACE_3))
         .py(px(tema::SPACE_1 + 2.0))
@@ -1773,7 +2141,7 @@ fn action_button_aria(
             pal.border_decorative.to_hsla()
         })
         .on_click(on_click)
-        .child(label)
+        .child(label_str)
         .into_any_element()
 }
 

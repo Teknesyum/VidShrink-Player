@@ -23,8 +23,10 @@ impl VidShrinkApp {
                         app.ffprobe_status = t.ffprobe.display().to_string();
                     }
                     Err(err) => {
-                        app.ffmpeg_status = format!("Bulunamadı ({err})");
-                        app.ffprobe_status = format!("Bulunamadı ({err})");
+                        app.ffmpeg_status =
+                            crate::i18n::tr_fmt("rust.ui.player.t001", &[&err.to_string()]);
+                        app.ffprobe_status =
+                            crate::i18n::tr_fmt("rust.ui.player.t001", &[&err.to_string()]);
                     }
                 }
                 match result {
@@ -34,9 +36,10 @@ impl VidShrinkApp {
                             .file_name()
                             .and_then(|s| s.to_str())
                             .unwrap_or("libmpv");
-                        app.mpv_status = format!("Hazır ({lib_name})");
+                        app.mpv_status = crate::i18n::tr_fmt("rust.ui.player.t002", &[lib_name]);
                         if let Err(err) = engine.set_volume(app.volume) {
-                            app.status_line = format!("Ses ayarı uygulanamadı: {err}");
+                            app.status_line =
+                                crate::i18n::tr_fmt("rust.ui.player.t003", &[&format!("{err}")]);
                         }
                         if app.muted {
                             let _ = engine.set_muted(true);
@@ -63,14 +66,20 @@ impl VidShrinkApp {
                             engine.set_force_native_size(true);
                         }
                         app.mpv_engine = Some(engine);
-                        app.status_line = "Bir video açın veya pencereye sürükleyin.".to_string();
-                        if let Some(path) = app.pending_open.take() {
-                            app.open_media_path(path, app.bench.is_some(), cx);
+                        app.status_line = crate::i18n::tr("rust.ui.player.t053");
+                        if let Some(target) = app.pending_open.take() {
+                            if app.bench.is_some() {
+                                app.open_media_path(PathBuf::from(target), true, cx);
+                            } else {
+                                app.open_target_string(target, cx);
+                            }
                         }
                     }
                     Err(err) => {
-                        app.mpv_status = format!("Başlatılamadı: {err}");
-                        app.status_line = format!("libmpv hatası: {err}");
+                        app.mpv_status =
+                            crate::i18n::tr_fmt("rust.ui.player.t004", &[&format!("{err}")]);
+                        app.status_line =
+                            crate::i18n::tr_fmt("rust.ui.player.t005", &[&format!("{err}")]);
                     }
                 }
                 cx.notify();
@@ -84,7 +93,7 @@ impl VidShrinkApp {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Video dosyası seçin".into()),
+            prompt: Some(crate::i18n::tr("rust.ui.player.t054").into()),
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await
@@ -103,27 +112,23 @@ impl VidShrinkApp {
         if trimmed.is_empty() {
             return;
         }
-        let lower = trimmed.to_ascii_lowercase();
-        if lower.starts_with("http://")
-            || lower.starts_with("https://")
-            || lower.starts_with("rtsp://")
-            || lower.starts_with("rtmp://")
-            || lower.starts_with("srt://")
-            || lower.starts_with("udp://")
-        {
+        if vidshrink_core::media_address::is_address(&trimmed) {
             let Some(engine) = self.mpv_engine.clone() else {
-                self.show_osd("Motor henüz hazır değil.");
+                self.show_osd(crate::i18n::tr("rust.ui.player.t055"));
                 cx.notify();
                 return;
             };
+            let display_name = vidshrink_core::media_address::name(&trimmed);
+            let safe_addr = vidshrink_core::media_address::without_query(&trimmed);
             self.record_current_history();
             self.persist_history();
             self.active_tab = AppTab::Player;
             self.current_media_path = None;
-            self.current_media_name = Some(trimmed.clone());
-            self.show_osd(format!("Akış açılıyor: {trimmed}"));
+            self.current_media_name = Some(display_name);
+            self.show_osd(crate::i18n::tr_fmt("rust.ui.player.t006", &[&safe_addr]));
             cx.notify();
             let target = trimmed.clone();
+            let safe_done = safe_addr;
             let task = cx
                 .background_executor()
                 .spawn(async move { engine.open_blocking(&target, Duration::from_secs(15)) });
@@ -132,11 +137,14 @@ impl VidShrinkApp {
                 let _ = this.update(cx, |app, cx| {
                     match res {
                         Ok(()) => {
-                            app.show_osd(format!("Akış hazır: {trimmed}"));
+                            app.show_osd(crate::i18n::tr_fmt("rust.ui.player.t007", &[&safe_done]));
                             app.start_player(cx);
                         }
                         Err(err) => {
-                            app.show_osd(format!("Akış açılamadı: {err}"));
+                            app.show_osd(crate::i18n::tr_fmt(
+                                "rust.ui.player.t008",
+                                &[&format!("{err}")],
+                            ));
                         }
                     }
                     cx.notify();
@@ -155,9 +163,8 @@ impl VidShrinkApp {
         cx: &mut Context<Self>,
     ) {
         let Some(engine) = self.mpv_engine.clone() else {
-            self.pending_open = Some(path);
-            self.status_line =
-                "Motor henüz hazır değil; açılacak dosya kuyruğa alındı.".to_string();
+            self.pending_open = Some(path.to_string_lossy().into_owned());
+            self.status_line = crate::i18n::tr("rust.ui.player.t056");
             cx.notify();
             return;
         };
@@ -181,7 +188,7 @@ impl VidShrinkApp {
         self.current_media_name = Some(display_name.clone());
         self.ab_loop_a = None;
         self.ab_loop_b = None;
-        self.status_line = format!("Açılıyor: {display_name}");
+        self.status_line = crate::i18n::tr_fmt("rust.ui.player.t009", &[&display_name.to_string()]);
         cx.notify();
 
         let task = cx
@@ -192,16 +199,19 @@ impl VidShrinkApp {
             let _ = this.update(cx, |app, cx| {
                 match res {
                     Ok(()) => {
-                        app.status_line = format!("Yüklendi: {display_name}");
+                        app.status_line = crate::i18n::tr_fmt(
+                            "rust.ui.player.t010",
+                            &[&display_name.to_string()],
+                        );
                         if app.bench.is_none()
                             && app.settings.auto_resume
                             && let Some(ref eng) = app.mpv_engine
                             && let Some(resume) = app.history.resume_position(&path, eng.duration())
                         {
                             let _ = eng.seek(resume, SeekPrecision::Exact);
-                            app.show_osd(format!(
-                                "Kaldığı yerden devam: {}",
-                                format_seconds(resume)
+                            app.show_osd(crate::i18n::tr_fmt(
+                                "rust.ui.player.t011",
+                                &[&format_seconds(resume).to_string()],
                             ));
                         }
                         if auto_play {
@@ -217,7 +227,10 @@ impl VidShrinkApp {
                         }
                     }
                     Err(err) => {
-                        app.status_line = format!("Açılamadı ({display_name}): {err}");
+                        app.status_line = crate::i18n::tr_fmt(
+                            "rust.ui.player.t012",
+                            &[&display_name.to_string(), &format!("{err}")],
+                        );
                         if let Some(ref mut bench) = app.bench
                             && let Some(ref engine) = app.mpv_engine
                         {
@@ -240,7 +253,7 @@ impl VidShrinkApp {
     pub(super) fn start_player(&mut self, cx: &mut Context<Self>) {
         if let Some(engine) = &self.mpv_engine {
             if let Err(err) = engine.play() {
-                self.status_line = format!("Oynatılamadı: {err}");
+                self.status_line = crate::i18n::tr_fmt("rust.ui.player.t013", &[&format!("{err}")]);
                 cx.notify();
                 return;
             }
@@ -249,11 +262,11 @@ impl VidShrinkApp {
             self.pause_compare_internal();
             self.player_playing = true;
             self.status_line = match claim.paused_previous {
-                Some(prev) => format!("Oynatılıyor (duraklatıldı: {}).", prev.label()),
-                None => "Oynatılıyor.".to_string(),
+                Some(prev) => crate::i18n::tr_fmt("rust.ui.player.t014", &[prev.label()]),
+                None => crate::i18n::tr("rust.ui.player.t057"),
             };
         } else {
-            self.status_line = "Oynatma motoru hazır değil.".to_string();
+            self.status_line = crate::i18n::tr("rust.ui.player.t058");
         }
         cx.notify();
     }
@@ -264,9 +277,9 @@ impl VidShrinkApp {
         if let Some(engine) = &self.mpv_engine
             && let Err(err) = engine.pause()
         {
-            self.status_line = format!("Duraklatılamadı: {err}");
+            self.status_line = crate::i18n::tr_fmt("rust.ui.player.t015", &[&format!("{err}")]);
         } else {
-            self.status_line = "Duraklatıldı.".to_string();
+            self.status_line = crate::i18n::tr("rust.ui.player.t059");
         }
         self.record_current_history();
         self.persist_history();
@@ -290,12 +303,12 @@ impl VidShrinkApp {
         if let Some(engine) = &self.mpv_engine
             && let Err(err) = engine.set_muted(self.muted)
         {
-            self.status_line = format!("Sessiz durumu değiştirilemedi: {err}");
+            self.status_line = crate::i18n::tr_fmt("rust.ui.player.t016", &[&format!("{err}")]);
         } else {
             self.show_osd(if self.muted {
-                "Ses kapatıldı"
+                crate::i18n::tr("rust.ui.player.t060")
             } else {
-                "Ses açıldı"
+                crate::i18n::tr("rust.ui.player.t061")
             });
         }
         cx.notify();
@@ -312,17 +325,19 @@ impl VidShrinkApp {
         if let Some(engine) = &self.mpv_engine {
             match engine.set_hardware_decoding(next) {
                 Ok(()) => {
-                    self.show_osd(format!(
-                        "Donanım çözme: {}",
-                        if next == HardwareDecoding::No {
-                            "Yazılım"
+                    self.show_osd(crate::i18n::tr_fmt(
+                        "rust.ui.player.t017",
+                        &[&(if next == HardwareDecoding::No {
+                            crate::i18n::tr("main.advanced.encoder-path.software")
                         } else {
-                            "Otomatik Kopya"
-                        }
+                            crate::i18n::tr("rust.ui.common.auto_copy")
+                        })
+                        .to_string()],
                     ));
                 }
                 Err(err) => {
-                    self.status_line = format!("Donanım çözme değiştirilemedi: {err}");
+                    self.status_line =
+                        crate::i18n::tr_fmt("rust.ui.player.t018", &[&format!("{err}")]);
                 }
             }
         }
@@ -351,7 +366,7 @@ impl VidShrinkApp {
         if let Some(engine) = &self.mpv_engine
             && let Err(err) = engine.set_volume(self.volume)
         {
-            self.status_line = format!("Ses ayarı başarısız: {err}");
+            self.status_line = crate::i18n::tr_fmt("rust.ui.player.t019", &[&format!("{err}")]);
         } else {
             self.show_osd(format!("Ses: %{:.0}", self.volume));
         }
@@ -363,9 +378,12 @@ impl VidShrinkApp {
         if let Some(engine) = &self.mpv_engine
             && let Err(err) = engine.set_aspect_override(self.cached_aspect)
         {
-            self.status_line = format!("En-boy oranı değiştirilemedi: {err}");
+            self.status_line = crate::i18n::tr_fmt("rust.ui.player.t020", &[&format!("{err}")]);
         } else {
-            self.show_osd(format!("En-boy oranı: {}", self.cached_aspect.label()));
+            self.show_osd(crate::i18n::tr_fmt(
+                "rust.ui.player.t021",
+                &[self.cached_aspect.label()],
+            ));
         }
         cx.notify();
     }
@@ -376,7 +394,7 @@ impl VidShrinkApp {
         if let Some(engine) = &self.mpv_engine {
             let _ = engine.reset_video_view();
         }
-        self.show_osd("Görünüm sıfırlandı (%100)");
+        self.show_osd(crate::i18n::tr("rust.ui.player.t062"));
         cx.notify();
     }
 
@@ -390,7 +408,7 @@ impl VidShrinkApp {
             .filter(|t| t.kind == PlaybackTrackKind::Subtitle)
             .collect();
         if tracks.is_empty() {
-            self.show_osd("İkincil altyazı için iz bulunamadı.");
+            self.show_osd(crate::i18n::tr("rust.ui.player.t063"));
             cx.notify();
             return;
         }
@@ -402,10 +420,16 @@ impl VidShrinkApp {
         };
         match engine.set_secondary_subtitle_track(next_id) {
             Ok(()) => match next_id {
-                Some(id) => self.show_osd(format!("İkincil altyazı (üst): #{id}")),
-                None => self.show_osd("İkincil altyazı kapatıldı"),
+                Some(id) => self.show_osd(crate::i18n::tr_fmt(
+                    "rust.ui.player.t022",
+                    &[&format!("{id}")],
+                )),
+                None => self.show_osd(crate::i18n::tr("rust.ui.player.t064")),
             },
-            Err(err) => self.show_osd(format!("İkincil altyazı hatası: {err}")),
+            Err(err) => self.show_osd(crate::i18n::tr_fmt(
+                "rust.ui.player.t023",
+                &[&format!("{err}")],
+            )),
         }
         cx.notify();
     }
@@ -420,7 +444,7 @@ impl VidShrinkApp {
         self.show_osd(if added {
             format!("Yer imi eklendi: {}", format_seconds(pos))
         } else {
-            format!("Yer imi kaldırıldı: {}", format_seconds(pos))
+            crate::i18n::tr_fmt("rust.ui.player.t024", &[&format_seconds(pos).to_string()])
         });
         cx.notify();
     }
@@ -435,9 +459,9 @@ impl VidShrinkApp {
             self.show_osd(format!("Yer imi: {}", format_seconds(target)));
         } else {
             self.show_osd(if backward {
-                "Önceki yer imi yok"
+                crate::i18n::tr("rust.ui.player.t065")
             } else {
-                "Sonraki yer imi yok"
+                "Sonraki yer imi yok".to_string()
             });
         }
         cx.notify();
@@ -450,9 +474,9 @@ impl VidShrinkApp {
         let fav = self.history.toggle_favorite(&path);
         self.persist_history();
         self.show_osd(if fav {
-            "Favorilere eklendi ★"
+            "Favorilere eklendi ★".to_string()
         } else {
-            "Favorilerden çıkarıldı"
+            crate::i18n::tr("rust.ui.player.t066")
         });
         cx.notify();
     }
@@ -462,7 +486,7 @@ impl VidShrinkApp {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Oynatma listesi aç (.m3u, .m3u8, .pls)".into()),
+            prompt: Some(crate::i18n::tr("rust.ui.player.t067").into()),
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await
@@ -487,7 +511,7 @@ impl VidShrinkApp {
 
     pub(super) fn save_playlist_dialog(&mut self, cx: &mut Context<Self>) {
         if self.queue_store.items.is_empty() {
-            self.show_osd("Kaydedilecek kuyruk boş.");
+            self.show_osd(crate::i18n::tr("rust.ui.player.t068"));
             cx.notify();
             return;
         }
@@ -514,7 +538,10 @@ impl VidShrinkApp {
                         self.show_osd(format!("Konum: {}", format_seconds(target)));
                     }
                 } else {
-                    self.show_osd(format!("Geçersiz zaman: {text} (örn: 04:18)"));
+                    self.show_osd(crate::i18n::tr_fmt(
+                        "rust.ui.player.t025",
+                        &[&text.to_string()],
+                    ));
                 }
             }
             PlayerPrompt::OpenUrl(url) => {
@@ -532,9 +559,9 @@ impl VidShrinkApp {
             self.open_media_path(next, true, cx);
         } else {
             self.status_line = if backward {
-                "Klasördeki ilk medya dosyasındasınız.".to_string()
+                crate::i18n::tr("rust.ui.player.t069")
             } else {
-                "Klasördeki son medya dosyasındasınız.".to_string()
+                crate::i18n::tr("rust.ui.player.t070")
             };
             cx.notify();
         }
@@ -545,7 +572,7 @@ impl VidShrinkApp {
         if let Some(engine) = &self.mpv_engine
             && let Err(err) = engine.set_picture(self.picture_adjust)
         {
-            self.status_line = format!("Görüntü ayarı uygulanamadı: {err}");
+            self.status_line = crate::i18n::tr_fmt("rust.ui.player.t026", &[&format!("{err}")]);
         }
         cx.notify();
     }
@@ -558,7 +585,7 @@ impl VidShrinkApp {
         if let Some(engine) = &self.mpv_engine
             && let Err(err) = engine.set_sound(adj)
         {
-            self.status_line = format!("Ses ayarı uygulanamadı: {err}");
+            self.status_line = crate::i18n::tr_fmt("rust.ui.player.t003", &[&format!("{err}")]);
         }
         cx.notify();
     }
@@ -572,9 +599,12 @@ impl VidShrinkApp {
         if let Some(engine) = &self.mpv_engine
             && let Err(err) = engine.set_subtitle_delay(self.sub_delay_sec)
         {
-            self.status_line = format!("Altyazı gecikmesi ayarlanamadı: {err}");
+            self.status_line = crate::i18n::tr_fmt("rust.ui.player.t027", &[&format!("{err}")]);
         } else {
-            self.status_line = format!("Altyazı gecikmesi: {:+.1} s", self.sub_delay_sec);
+            self.status_line = crate::i18n::tr_fmt(
+                "rust.ui.player.t028",
+                &[&format!("{:+.1}", self.sub_delay_sec)],
+            );
         }
         cx.notify();
     }
@@ -588,7 +618,7 @@ impl VidShrinkApp {
         if let Some(engine) = &self.mpv_engine
             && let Err(err) = engine.set_audio_delay(self.audio_delay_sec)
         {
-            self.status_line = format!("Ses gecikmesi ayarlanamadı: {err}");
+            self.status_line = crate::i18n::tr_fmt("rust.ui.player.t029", &[&format!("{err}")]);
         } else {
             self.status_line = format!("Ses gecikmesi: {:+.1} s", self.audio_delay_sec);
         }
@@ -601,9 +631,13 @@ impl VidShrinkApp {
             match engine.set_speed(clamped) {
                 Ok(()) => {
                     self.cached_speed = clamped;
-                    self.status_line = format!("Hız: {clamped:.2}×");
+                    self.status_line =
+                        crate::i18n::tr_fmt("rust.ui.player.t030", &[&format!("{clamped:.2}")]);
                 }
-                Err(err) => self.status_line = format!("Hız değiştirilemedi: {err}"),
+                Err(err) => {
+                    self.status_line =
+                        crate::i18n::tr_fmt("rust.ui.player.t031", &[&format!("{err}")])
+                }
             }
         }
         cx.notify();
@@ -626,9 +660,13 @@ impl VidShrinkApp {
             match engine.set_rotation(next) {
                 Ok(()) => {
                     self.cached_rotation = next;
-                    self.status_line = format!("Döndürme: {next}°");
+                    self.status_line =
+                        crate::i18n::tr_fmt("rust.ui.player.t032", &[&format!("{next}")]);
                 }
-                Err(err) => self.status_line = format!("Döndürülemedi: {err}"),
+                Err(err) => {
+                    self.status_line =
+                        crate::i18n::tr_fmt("rust.ui.player.t033", &[&format!("{err}")])
+                }
             }
         }
         cx.notify();
@@ -644,22 +682,25 @@ impl VidShrinkApp {
                 self.ab_loop_a = Some(pos);
                 self.ab_loop_b = None;
                 let _ = engine.set_ab_loop(Some(pos), None);
-                self.status_line = format!("A noktası işaretlendi: {}", format_seconds(pos));
+                self.status_line =
+                    crate::i18n::tr_fmt("rust.ui.player.t034", &[&format_seconds(pos).to_string()]);
             }
             (Some(a), None) if pos > a + 0.1 => {
                 self.ab_loop_b = Some(pos);
                 let _ = engine.set_ab_loop(Some(a), Some(pos));
-                self.status_line = format!(
-                    "A-B döngü etkin: {} – {}",
-                    format_seconds(a),
-                    format_seconds(pos)
+                self.status_line = crate::i18n::tr_fmt(
+                    "rust.ui.player.t035",
+                    &[
+                        &format_seconds(a).to_string(),
+                        &format_seconds(pos).to_string(),
+                    ],
                 );
             }
             _ => {
                 self.ab_loop_a = None;
                 self.ab_loop_b = None;
                 let _ = engine.set_ab_loop(None, None);
-                self.status_line = "A-B döngü kapatıldı.".to_string();
+                self.status_line = crate::i18n::tr("rust.ui.player.t071");
             }
         }
         cx.notify();
@@ -676,8 +717,8 @@ impl VidShrinkApp {
             .collect();
         if tracks.is_empty() {
             self.status_line = match kind {
-                PlaybackTrackKind::Audio => "Ek ses izi bulunamadı.".to_string(),
-                _ => "Altyazı izi bulunamadı.".to_string(),
+                PlaybackTrackKind::Audio => crate::i18n::tr("rust.ui.player.t072"),
+                _ => crate::i18n::tr("rust.ui.player.t073"),
             };
             cx.notify();
             return;
@@ -688,7 +729,8 @@ impl VidShrinkApp {
                 let next_idx = cur_idx.map_or(0, |i| (i + 1) % tracks.len());
                 let t = &tracks[next_idx];
                 if let Err(err) = engine.set_audio_track(t.id) {
-                    self.status_line = format!("Ses izi seçilemedi: {err}");
+                    self.status_line =
+                        crate::i18n::tr_fmt("rust.ui.player.t036", &[&format!("{err}")]);
                 } else {
                     self.status_line = format!(
                         "Ses izi: #{} {}",
@@ -704,11 +746,13 @@ impl VidShrinkApp {
                     Some(_) => 0,
                 };
                 if let Err(err) = engine.set_subtitle_track(next_id) {
-                    self.status_line = format!("Altyazı seçilemedi: {err}");
+                    self.status_line =
+                        crate::i18n::tr_fmt("rust.ui.player.t037", &[&format!("{err}")]);
                 } else if next_id == 0 {
-                    self.status_line = "Altyazı kapatıldı.".to_string();
+                    self.status_line = crate::i18n::tr("rust.ui.player.t074");
                 } else {
-                    self.status_line = format!("Altyazı izi: #{next_id}");
+                    self.status_line =
+                        crate::i18n::tr_fmt("rust.ui.player.t038", &[&format!("{next_id}")]);
                 }
             }
             PlaybackTrackKind::Video => {}
@@ -721,7 +765,7 @@ impl VidShrinkApp {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Altyazı dosyası seçin (.srt, .ass, .vtt)".into()),
+            prompt: Some(crate::i18n::tr("rust.ui.player.t075").into()),
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await
@@ -731,10 +775,16 @@ impl VidShrinkApp {
                     if let Some(engine) = &app.mpv_engine {
                         match engine.add_subtitle(&path) {
                             Ok(()) => {
-                                app.status_line = format!("Altyazı eklendi: {}", path.display());
+                                app.status_line = crate::i18n::tr_fmt(
+                                    "rust.ui.player.t039",
+                                    &[&format!("{}", path.display())],
+                                );
                             }
                             Err(err) => {
-                                app.status_line = format!("Altyazı eklenemedi: {err}");
+                                app.status_line = crate::i18n::tr_fmt(
+                                    "rust.ui.player.t040",
+                                    &[&format!("{err}")],
+                                );
                             }
                         }
                     }
@@ -763,8 +813,13 @@ impl VidShrinkApp {
             .map_or(0, |d| d.as_secs());
         let file = dir.join(format!("vidshrink_{stamp}.png"));
         match engine.save_screenshot(&file) {
-            Ok(()) => self.status_line = format!("Ekran görüntüsü kaydedildi: {}", file.display()),
-            Err(err) => self.status_line = format!("Ekran görüntüsü alınamadı: {err}"),
+            Ok(()) => {
+                self.status_line =
+                    crate::i18n::tr_fmt("rust.ui.player.t041", &[&format!("{}", file.display())])
+            }
+            Err(err) => {
+                self.status_line = crate::i18n::tr_fmt("rust.ui.player.t042", &[&format!("{err}")])
+            }
         }
         cx.notify();
     }
@@ -776,9 +831,14 @@ impl VidShrinkApp {
             self.cached_tone_mapping = next;
             self.settings.hdr_tone_mapping = next;
             self.persist_settings();
-            self.show_osd(format!(
-                "HDR ton eşleme: {}",
-                if next { "Açık" } else { "Kapalı" }
+            self.show_osd(crate::i18n::tr_fmt(
+                "rust.ui.player.t043",
+                &[&(if next {
+                    crate::i18n::tr("main.advanced.filters.on")
+                } else {
+                    crate::i18n::tr("main.advanced.filters.off")
+                })
+                .to_string()],
             ));
         }
         cx.notify();
@@ -797,9 +857,9 @@ impl VidShrinkApp {
         let vol = self.volume;
         let muted = self.muted;
         let hwdec_label = if self.hwdec == HardwareDecoding::No {
-            "Yazılım"
+            crate::i18n::tr("main.advanced.encoder-path.software")
         } else {
-            "Otomatik Kopya"
+            crate::i18n::tr("rust.ui.common.auto_copy")
         };
         let (pos, dur) = self
             .mpv_engine
@@ -851,9 +911,9 @@ impl VidShrinkApp {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text_body.to_hsla())
                         .child(if self.current_media_path.is_some() {
-                            "Video karesi bekleniyor..."
+                            "Video karesi bekleniyor...".to_string()
                         } else {
-                            "Video açmak için dosya seçin veya sürükleyin"
+                            crate::i18n::tr("rust.ui.player.t076")
                         }),
                 )
                 .child(
@@ -864,7 +924,7 @@ impl VidShrinkApp {
                 )
                 .child(action_button(
                     "btn-open-video-empty",
-                    "Video Aç",
+                    crate::i18n::tr("rust.ui.player.t077"),
                     true,
                     cx.listener(|this, _, _, cx| this.open_media_dialog(cx)),
                 ))
@@ -1007,7 +1067,7 @@ impl VidShrinkApp {
                                 ))
                                 .child(action_button(
                                     "btn-player-prev-file",
-                                    "Önceki",
+                                    crate::i18n::tr("rust.ui.player.t078"),
                                     false,
                                     cx.listener(|this, _, _, cx| {
                                         this.open_folder_neighbor(true, cx);
@@ -1023,7 +1083,7 @@ impl VidShrinkApp {
                                 ))
                                 .child(action_button(
                                     "btn-player-open",
-                                    "Aç",
+                                    crate::i18n::tr("player.history.open"),
                                     false,
                                     cx.listener(|this, _, _, cx| this.open_media_dialog(cx)),
                                 ))
@@ -1061,7 +1121,7 @@ impl VidShrinkApp {
                                 .gap(px(tema::SPACE_1))
                                 .child(action_button(
                                     "btn-player-audio-track",
-                                    "Ses İzi",
+                                    crate::i18n::tr("rust.ui.player.t079"),
                                     false,
                                     cx.listener(|this, _, _, cx| {
                                         this.cycle_track(PlaybackTrackKind::Audio, cx);
@@ -1069,7 +1129,7 @@ impl VidShrinkApp {
                                 ))
                                 .child(action_button(
                                     "btn-player-sub-track",
-                                    "Altyazı",
+                                    crate::i18n::tr("editor.remux.kind.subtitle"),
                                     false,
                                     cx.listener(|this, _, _, cx| {
                                         this.cycle_track(PlaybackTrackKind::Subtitle, cx);
@@ -1139,9 +1199,9 @@ impl VidShrinkApp {
                                 .child(action_button(
                                     "btn-player-drawer",
                                     if self.player_drawer.is_open() {
-                                        "Gelişmiş ✓"
+                                        crate::i18n::tr("rust.ui.player.t080")
                                     } else {
-                                        "Gelişmiş"
+                                        crate::i18n::tr("player.advanced.menu")
                                     },
                                     false,
                                     cx.listener(|this, _, _, cx| {
@@ -1165,7 +1225,11 @@ impl VidShrinkApp {
                                 ))
                                 .child(action_button(
                                     "btn-player-mute",
-                                    if muted { "Sesi Aç" } else { "Sustur" },
+                                    if muted {
+                                        crate::i18n::tr("rust.ui.player.t081")
+                                    } else {
+                                        "Sustur".to_string()
+                                    },
                                     false,
                                     cx.listener(|this, _, _, cx| this.toggle_mute(cx)),
                                 ))
@@ -1185,7 +1249,7 @@ impl VidShrinkApp {
                                 .child(action_button_aria(
                                     "btn-vol-up",
                                     "+",
-                                    "Sesi artır",
+                                    crate::i18n::tr("rust.ui.player.t082"),
                                     false,
                                     cx.listener(|this, _, _, cx| this.adjust_volume(5.0, cx)),
                                 ))
@@ -1295,7 +1359,10 @@ impl VidShrinkApp {
                     if let Some(ref engine) = this.mpv_engine {
                         let _ = engine.set_video_zoom(next);
                     }
-                    this.show_osd(format!("Yakınlaştırma: %{:.0}", 2.0_f64.powf(next) * 100.0));
+                    this.show_osd(crate::i18n::tr_fmt(
+                        "rust.ui.player.t044",
+                        &[&format!("{:.0}", 2.0_f64.powf(next) * 100.0)],
+                    ));
                     cx.notify();
                 } else if ev.modifiers.shift {
                     let delta_s = if step > 0.0 { 2.0 } else { -2.0 };
@@ -1326,7 +1393,7 @@ impl VidShrinkApp {
                             .text_size(sp(tema::FONT_SIZE_1 - 1.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.on_renk_1.to_hsla())
-                            .child("2.0× Hızlı Oynatma"),
+                            .child(crate::i18n::tr("rust.ui.player.t083")),
                     ),
             );
         }
@@ -1354,14 +1421,14 @@ impl VidShrinkApp {
         if let Some(ref prompt) = self.player_prompt {
             let (title, value, hint) = match prompt {
                 PlayerPrompt::GoToTime(s) => (
-                    "Zamana Git (Ctrl+G)",
+                    "Zamana Git (Ctrl+G)".to_string(),
                     s.clone(),
-                    "örn: 45, 04:18, 1:02:03 · Enter: Git · Esc: İptal",
+                    crate::i18n::tr("rust.ui.player.t084"),
                 ),
                 PlayerPrompt::OpenUrl(s) => (
-                    "URL / Akış Aç (Ctrl+U)",
+                    crate::i18n::tr("rust.ui.player.t085"),
                     s.clone(),
-                    "https://, rtsp://, srt:// · Ctrl+V: Yapıştır · Enter: Aç",
+                    crate::i18n::tr("rust.ui.player.t086"),
                 ),
             };
             root = root.child(
@@ -1420,13 +1487,13 @@ impl VidShrinkApp {
             let dr = d.dynamic_range().unwrap_or("—");
             let color = d.color_summary();
             let tone = if engine.tone_mapping_active() {
-                "Etkin"
+                "Etkin".to_string()
             } else if engine.tone_mapping_refused() {
-                "Devre dışı"
+                crate::i18n::tr("rust.ui.player.t087")
             } else if engine.tone_mapping_enabled() {
-                "Beklemede"
+                "Beklemede".to_string()
             } else {
-                "Kapalı"
+                crate::i18n::tr("main.advanced.filters.off")
             };
             let av_text = if s.av_offset_seconds.is_finite() {
                 format!("{:+.1} ms", s.av_offset_seconds * 1000.0)
@@ -1456,12 +1523,15 @@ impl VidShrinkApp {
                     d.audio_sample_rate,
                     d.audio_channels
                 ),
-                format!(
-                    "Çözücü: {}  ·  Kare: {}  ·  Düşen (vo/dec): {}/{}  ·  A/V: {av_text}",
-                    s.hwdec_current,
-                    s.frames_rendered,
-                    s.vo_dropped_frames,
-                    s.decoder_dropped_frames
+                crate::i18n::tr_fmt(
+                    "rust.ui.player.t045",
+                    &[
+                        &s.hwdec_current.to_string(),
+                        &format!("{}", s.frames_rendered),
+                        &format!("{}", s.vo_dropped_frames),
+                        &format!("{}", s.decoder_dropped_frames),
+                        &av_text.to_string(),
+                    ],
                 ),
             ];
             let mut hud = div()
@@ -1529,7 +1599,10 @@ impl VidShrinkApp {
                         .gap(px(tema::SPACE_2))
                         .child(slider_step_row(
                             "pic-br",
-                            format!("Parlaklık: {:+}", p.brightness),
+                            crate::i18n::tr_fmt(
+                                "rust.ui.player.t046",
+                                &[&format!("{:+}", p.brightness)],
+                            ),
                             cx.listener(move |this, _, _, cx| {
                                 let mut n = this.picture_adjust;
                                 n.brightness -= 5;
@@ -1585,7 +1658,10 @@ impl VidShrinkApp {
                         ))
                         .child(slider_step_row(
                             "pic-crop",
-                            format!("Kenar Kırpma: %{}", p.crop_percent),
+                            crate::i18n::tr_fmt(
+                                "rust.ui.player.t047",
+                                &[&format!("{}", p.crop_percent)],
+                            ),
                             cx.listener(move |this, _, _, cx| {
                                 let mut n = this.picture_adjust;
                                 n.crop_percent = (n.crop_percent - 1).max(0);
@@ -1606,9 +1682,9 @@ impl VidShrinkApp {
                                 .child(action_button(
                                     "pic-deint",
                                     if p.deinterlace {
-                                        "Tarama Çözücü ✓"
+                                        crate::i18n::tr("rust.ui.player.t088")
                                     } else {
-                                        "Tarama Çözücü"
+                                        crate::i18n::tr("rust.ui.player.t089")
                                     },
                                     false,
                                     cx.listener(|this, _, _, cx| {
@@ -1619,7 +1695,11 @@ impl VidShrinkApp {
                                 ))
                                 .child(action_button(
                                     "pic-mirror",
-                                    if mirrored { "Aynalı ✓" } else { "Aynala" },
+                                    if mirrored {
+                                        crate::i18n::tr("rust.ui.player.t090")
+                                    } else {
+                                        "Aynala".to_string()
+                                    },
                                     false,
                                     cx.listener(|this, _, _, cx| {
                                         if let Some(e) = &this.mpv_engine {
@@ -1643,13 +1723,13 @@ impl VidShrinkApp {
                                 ))
                                 .child(action_button(
                                     "pic-view-reset",
-                                    "Yakınlaştırmayı Sıfırla",
+                                    crate::i18n::tr("rust.ui.player.t091"),
                                     false,
                                     cx.listener(|this, _, _, cx| this.reset_video_view(cx)),
                                 ))
                                 .child(action_button(
                                     "pic-reset",
-                                    "Sıfırla",
+                                    crate::i18n::tr("editor.clip.reset"),
                                     false,
                                     cx.listener(|this, _, _, cx| {
                                         this.apply_picture_adjust(PictureAdjust::default(), cx);
@@ -1674,9 +1754,9 @@ impl VidShrinkApp {
                         .child(action_button(
                             "snd-boost",
                             if s.boost_200 {
-                                "%200 Ses Güçlendirme ✓"
+                                crate::i18n::tr("rust.ui.player.t092")
                             } else {
-                                "%200 Ses Güçlendirme"
+                                crate::i18n::tr("rust.ui.player.t093")
                             },
                             false,
                             cx.listener(|this, _, _, cx| {
@@ -1702,9 +1782,9 @@ impl VidShrinkApp {
                         .child(action_button(
                             "snd-silence",
                             if silence_on {
-                                "Sessizliği Hızlandır (2.5×) ✓"
+                                crate::i18n::tr("rust.ui.player.t094")
                             } else {
-                                "Sessizliği Hızlandır (2.5×)"
+                                crate::i18n::tr("rust.ui.player.t095")
                             },
                             false,
                             cx.listener(|this, _, _, cx| {
@@ -1721,9 +1801,9 @@ impl VidShrinkApp {
                         .child(action_button(
                             "snd-stereo",
                             if stereo {
-                                "Stereo İndirgeme ✓"
+                                crate::i18n::tr("rust.ui.player.t096")
                             } else {
-                                "Stereo İndirgeme"
+                                crate::i18n::tr("rust.ui.player.t097")
                             },
                             false,
                             cx.listener(|this, _, _, cx| {
@@ -1745,7 +1825,7 @@ impl VidShrinkApp {
                         ))
                         .child(action_button(
                             "snd-delay-zero",
-                            "Ses Gecikmesini Sıfırla",
+                            crate::i18n::tr("rust.ui.player.t098"),
                             false,
                             cx.listener(|this, _, _, cx| this.adjust_audio_delay(0.0, true, cx)),
                         ))
@@ -1753,11 +1833,14 @@ impl VidShrinkApp {
                             div()
                                 .text_size(sp(tema::FONT_SIZE_1 - 2.0))
                                 .text_color(pal.text_muted.to_hsla())
-                                .child(SharedString::from(format!("Çıkış: {cur_dev}"))),
+                                .child(SharedString::from(crate::i18n::tr_fmt(
+                                    "rust.ui.player.t048",
+                                    &[&cur_dev.to_string()],
+                                ))),
                         )
                         .child(action_button(
                             "snd-dev-cycle",
-                            "Ses Aygıtını Değiştir",
+                            crate::i18n::tr("rust.ui.player.t099"),
                             false,
                             cx.listener(|this, _, _, cx| {
                                 if let Some(e) = &this.mpv_engine {
@@ -1770,8 +1853,10 @@ impl VidShrinkApp {
                                             .map_or(0, |i| (i + 1) % devs.len());
                                         let chosen = devs[idx].clone();
                                         let _ = e.set_audio_device(&chosen.name);
-                                        this.status_line =
-                                            format!("Ses aygıtı: {}", chosen.description);
+                                        this.status_line = crate::i18n::tr_fmt(
+                                            "rust.ui.player.t049",
+                                            &[&chosen.description.to_string()],
+                                        );
                                     }
                                 }
                                 cx.notify();
@@ -1791,13 +1876,16 @@ impl VidShrinkApp {
                             div()
                                 .text_size(sp(tema::FONT_SIZE_1 - 2.0))
                                 .text_color(pal.text_muted.to_hsla())
-                                .child("Bu dosyada bölüm bulunmuyor."),
+                                .child(crate::i18n::tr("rust.ui.player.t100")),
                         );
                     } else {
                         for ch in chapters {
                             let t = ch.time_seconds;
                             let label = if ch.title.is_empty() {
-                                format!("Bölüm {} — {}", ch.index + 1, format_seconds(t))
+                                crate::i18n::tr_fmt(
+                                    "rust.ui.player.t050",
+                                    &[&format!("{}", ch.index + 1), &format_seconds(t).to_string()],
+                                )
                             } else {
                                 format!("{} — {}", ch.title, format_seconds(t))
                             };
@@ -1828,13 +1916,19 @@ impl VidShrinkApp {
                         .gap(px(tema::SPACE_2))
                         .child(slider_step_row(
                             "sub-delay",
-                            format!("Altyazı Gecikmesi: {:+.1} s", self.sub_delay_sec),
+                            crate::i18n::tr_fmt(
+                                "rust.ui.player.t051",
+                                &[&format!("{:+.1}", self.sub_delay_sec)],
+                            ),
                             cx.listener(|this, _, _, cx| this.adjust_sub_delay(-0.1, false, cx)),
                             cx.listener(|this, _, _, cx| this.adjust_sub_delay(0.1, false, cx)),
                         ))
                         .child(slider_step_row(
                             "sub-scale",
-                            format!("Altyazı Boyutu: {:.2}×", self.sub_scale),
+                            crate::i18n::tr_fmt(
+                                "rust.ui.player.t052",
+                                &[&format!("{:.2}", self.sub_scale)],
+                            ),
                             cx.listener(|this, _, _, cx| {
                                 this.sub_scale = (this.sub_scale - 0.1).clamp(0.4, 3.0);
                                 if let Some(e) = &this.mpv_engine {
@@ -1858,7 +1952,7 @@ impl VidShrinkApp {
                                 .gap(px(tema::SPACE_1))
                                 .child(action_button(
                                     "sub-prev-line",
-                                    "Önceki Satır",
+                                    crate::i18n::tr("rust.ui.player.t101"),
                                     false,
                                     cx.listener(|this, _, _, _cx| {
                                         if let Some(e) = &this.mpv_engine {
@@ -1868,7 +1962,7 @@ impl VidShrinkApp {
                                 ))
                                 .child(action_button(
                                     "sub-next-line",
-                                    "Sonraki Satır",
+                                    crate::i18n::tr("rust.ui.player.t102"),
                                     false,
                                     cx.listener(|this, _, _, _cx| {
                                         if let Some(e) = &this.mpv_engine {
@@ -1878,7 +1972,7 @@ impl VidShrinkApp {
                                 ))
                                 .child(action_button(
                                     "sub-secondary-cycle",
-                                    "İkincil Altyazı (Üst)",
+                                    crate::i18n::tr("rust.ui.player.t103"),
                                     false,
                                     cx.listener(|this, _, _, cx| this.cycle_secondary_subtitle(cx)),
                                 )),
@@ -1888,7 +1982,7 @@ impl VidShrinkApp {
                                 .text_size(sp(tema::FONT_SIZE_1 - 2.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.text_label.to_hsla())
-                                .child("Bölümler"),
+                                .child(crate::i18n::tr("main.player.menu.chapters")),
                         )
                         .child(chap_list)
                         .into_any_element()
@@ -2031,19 +2125,19 @@ impl VidShrinkApp {
                                 .gap(px(tema::SPACE_1))
                                 .child(action_button(
                                     "bm-toggle",
-                                    "+Yer İmi (B)",
+                                    crate::i18n::tr("rust.ui.player.t104"),
                                     false,
                                     cx.listener(|this, _, _, cx| this.toggle_bookmark(cx)),
                                 ))
                                 .child(action_button(
                                     "bm-prev",
-                                    "◀ İmi",
+                                    crate::i18n::tr("rust.ui.player.t105"),
                                     false,
                                     cx.listener(|this, _, _, cx| this.jump_bookmark(true, cx)),
                                 ))
                                 .child(action_button(
                                     "bm-next",
-                                    "İmi ▶",
+                                    crate::i18n::tr("rust.ui.player.t106"),
                                     false,
                                     cx.listener(|this, _, _, cx| this.jump_bookmark(false, cx)),
                                 ))
@@ -2073,7 +2167,7 @@ impl VidShrinkApp {
                                 .gap(px(tema::SPACE_1))
                                 .child(action_button(
                                     "q-open-list",
-                                    "Liste Aç",
+                                    crate::i18n::tr("rust.ui.player.t107"),
                                     false,
                                     cx.listener(|this, _, _, cx| this.open_playlist_dialog(cx)),
                                 ))
@@ -2106,18 +2200,16 @@ impl VidShrinkApp {
                                         .text_size(sp(tema::FONT_SIZE_1 - 2.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_label.to_hsla())
-                                        .child("Son İzlenenler"),
+                                        .child(crate::i18n::tr("rust.ui.player.t108")),
                                 )
                                 .child(action_button(
                                     "hist-clear",
-                                    "Geçmişi Temizle",
+                                    crate::i18n::tr("rust.ui.player.t109"),
                                     false,
                                     cx.listener(|this, _, _, cx| {
                                         this.history.clear_history_keep_pins();
                                         this.persist_history();
-                                        this.show_osd(
-                                            "İzleme geçmişi temizlendi (favoriler korundu).",
-                                        );
+                                        this.show_osd(crate::i18n::tr("rust.ui.player.t110"));
                                         cx.notify();
                                     }),
                                 )),
@@ -2126,7 +2218,7 @@ impl VidShrinkApp {
                             div()
                                 .id("hist-filter-input")
                                 .role(Role::TextInput)
-                                .aria_label("Geçmişte ara")
+                                .aria_label(crate::i18n::tr("rust.ui.player.t111"))
                                 .cursor_pointer()
                                 .px(px(tema::SPACE_2))
                                 .py(px(tema::SPACE_1 * 0.5))
@@ -2147,7 +2239,7 @@ impl VidShrinkApp {
                                 .child(SharedString::from(if self.history_filter_editing {
                                     format!("Ara: {}|", self.history_filter)
                                 } else if self.history_filter.is_empty() {
-                                    "Geçmişte ara...".to_string()
+                                    crate::i18n::tr("rust.ui.player.t112")
                                 } else {
                                     format!("Ara: {}", self.history_filter)
                                 })),
@@ -2183,11 +2275,11 @@ impl VidShrinkApp {
                                 .text_size(sp(tema::FONT_SIZE_2))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.text_label.to_hsla())
-                                .child("Gelişmiş Ayarlar"),
+                                .child(crate::i18n::tr("rust.ui.player.t113")),
                         )
                         .child(action_button(
                             "btn-pdrawer-close",
-                            "Kapat",
+                            crate::i18n::tr("rust.ui.common.close"),
                             false,
                             cx.listener(|this, _, _, cx| {
                                 this.player_drawer.set_open(false);

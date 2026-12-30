@@ -194,6 +194,7 @@ pub enum SleepOwner {
     Comparison,
     Shrink,
     Convert,
+    Editor,
 }
 
 pub trait SleepProvider: Send {

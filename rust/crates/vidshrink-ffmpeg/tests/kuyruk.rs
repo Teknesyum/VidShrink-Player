@@ -181,6 +181,7 @@ fn is(yol: &str) -> JournalJob {
         path: yol.into(),
         target_mb: 8.0,
         ceiling: false,
+        options: None,
     }
 }
 

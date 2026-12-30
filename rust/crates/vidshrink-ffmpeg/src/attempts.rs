@@ -2,7 +2,7 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use thiserror::Error;
 use vidshrink_core::MediaInfo;
@@ -89,6 +89,10 @@ pub trait EncodeBackend {
         stage: EncodeStage,
         attempt_started: Instant,
     ) -> Result<Vec<String>, EncodeError>;
+
+    fn active_since(&self, started: Instant) -> Duration {
+        started.elapsed()
+    }
 
     fn trim_options(
         &mut self,
@@ -479,7 +483,7 @@ impl Run<'_> {
         self.attempt += 1;
         let started = Instant::now();
         let encoded = self.encode_passes(plan, started);
-        self.seconds = yuvarla(started.elapsed().as_secs_f64(), 3);
+        self.seconds = yuvarla(self.backend.active_since(started).as_secs_f64(), 3);
         encoded
     }
 

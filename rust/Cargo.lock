@@ -5033,9 +5033,13 @@ dependencies = [
  "smallvec",
  "vidshrink-core",
  "vidshrink-ffmpeg",
+ "vidshrink-instance",
+ "vidshrink-locales",
  "vidshrink-mpv",
  "vidshrink-resource",
+ "vidshrink-setup",
  "vidshrink-ui",
+ "vidshrink-update",
 ]
 
 [[package]]
@@ -5043,7 +5047,6 @@ name = "vidshrink-cli"
 version = "0.1.0"
 dependencies = [
  "ctrlc",
- "fs4",
  "serde_json",
  "vidshrink-core",
  "vidshrink-ffmpeg",
@@ -5067,8 +5070,21 @@ dependencies = [
 name = "vidshrink-ffmpeg"
 version = "0.1.0"
 dependencies = [
+ "fs4",
  "serde_json",
  "sha2",
+ "thiserror",
+ "vidshrink-core",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "vidshrink-instance"
+version = "0.1.0"
+dependencies = [
+ "fs4",
+ "serde",
+ "serde_json",
  "thiserror",
  "vidshrink-core",
  "windows-sys 0.61.2",

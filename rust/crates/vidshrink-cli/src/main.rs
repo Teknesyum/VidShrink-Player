@@ -24,6 +24,7 @@ use vidshrink_ffmpeg::attempts::{EncodeError, EncodeJob};
 use vidshrink_ffmpeg::capabilities::Capabilities;
 use vidshrink_ffmpeg::command::EncodeProgress;
 use vidshrink_ffmpeg::convert::writes_folder;
+use vidshrink_ffmpeg::disk::{free_bytes, has_enough_space, required_bytes};
 use vidshrink_ffmpeg::edit_batch::{
     EditDeliveryError, check_output, check_reverse, default_output, open_project,
 };
@@ -36,8 +37,6 @@ use vidshrink_ffmpeg::watch::{DiskHost, IGNORE_CASE, full_path, open_disk_state,
 use vidshrink_update::paths::Folders;
 
 const SAME_OUTPUT: &str = "çıktı, kaynak dosyanın kendisi olamaz";
-const SPACE_MULTIPLIER: f64 = 3.0;
-const SPACE_BUFFER_MB: f64 = 200.0;
 
 enum Job {
     Shrink(Request),
@@ -100,10 +99,6 @@ fn main() -> ExitCode {
         }
     });
     ExitCode::from(code)
-}
-
-fn free_mb(output: &Path) -> Option<f64> {
-    fs4::available_space(output.parent()?).ok().map(megabytes)
 }
 
 fn show(progress: &EncodeProgress) {
@@ -441,8 +436,8 @@ fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<S
             error: Some(SAME_OUTPUT.to_owned()),
         });
     }
-    let needed = request.target_mb * SPACE_MULTIPLIER + SPACE_BUFFER_MB;
-    if free_mb(&output).is_some_and(|free| free < needed) {
+    if free_bytes(&output).is_ok_and(|free| !has_enough_space(free, request.target_mb)) {
+        let needed = megabytes(required_bytes(request.target_mb));
         return Err(format!(
             "diskte en az {} MB boş yer gerekiyor",
             bicim(needed, "0")

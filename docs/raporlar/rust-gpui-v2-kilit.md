@@ -274,7 +274,7 @@ Zaman çizelgesi, efektler, önizleme, dışa aktarma ve proje dosyası `vidshri
 
 **Arayüz için.** `EditProject::from_timeline` projeyi kurar, `EditProjectStore::save` ve `load` kaynağa göre kaydeder ve açar, `to_job` dışa aktarmaya hazır işi verir. Kaynak dosya değiştiyse `ProjectJobError::Stale` hangi dosya olduğunu söyler. Otomatik kayıt son değişiklikten `AUTOSAVE_DELAY` (1 sn) sonra yapılır.
 
-**Eski `src/timeline.rs`** yalnız uygulama onu kullandığı için duruyor. Düzenleyici sekmesi `edit::EditTimeline`'a geçince silinir.
+**Eski `src/timeline.rs`** kaldırıldı (`claude/tur15`). `ClipSpeed` ve `TICKS_PER_SECOND` artık `edit::speed` içinde; eski dosyayı sınayan 2500 karşılaştırma satırı `edit::EditTimeline` üstünde koşuyor.
 
 **C#'tan bilerek ayrılanlar:**
 
@@ -431,4 +431,55 @@ Codex'in beklediği süreç katmanı `vidshrink_ffmpeg::live::Live`: borulu stdi
 
 - **Codex, `codex/kayit-ses` (`origin/rust/v2` üstünden):** yukarıdaki beş düzeltme; `Live` ile üretim `RecordingBackend` ve `DeviceProbe` bağdaştırıcısı; sonra sistem sesi, bas-konuş ve ekran görüntüsü.
 - **Antigravity:** `ag/duzenleyici` düzeltmeleri, 7.6, ardından Kaydedici sekmesi (`docs/olcumler/rust-kaydedici-arayuz.md`; bağdaştırıcı birleşince başlar).
-- **Claude:** yayın hattı.
+- **Claude (`claude/tur13`):** kuyruk kaydında iş ayarları (`JournalJob.options`), kodlamayı duraklatma (`Cancel::pause/resume`), disk alanı (`vidshrink_ffmpeg::disk`), geçici dosya temizliği (`leftovers::cleanup`), tek örnek, yeni pencere ve dış komut kanalı (`vidshrink-instance`), yayın adresi (`core::media_address`).
+- **Claude, sırada (C#'ta var, Rust'ta karşılığı yok):** altyazı (`SubtitleCharset`, `SubtitleExtraction`, `SubtitleSession`, `MovieHash`, `OpenSubtitlesProvider`), `ForeignAudioSearch`, `SourceTitles`, `NamedPlaylists`, `LoudnessReport`, `MediaReport`, `HlsVariants`, `DroppedMedia` ve `ImageSequence`, `PerformanceCheck`, `ManualCrop`, `PreviewSegment`, `HardwareVerdict`, `ColorProbe`, `OutputReservations`, `CiktiDogrulama`, `ShrinkRequestResolver`, `PlanParser`, `PromptBuilder`.
+
+### `ag/arayuz-dili` denetimi (`35cae6a76`)
+
+Açılış devri, eski veri göçü çağrısı, gerçek sürüm, dil seçici, sekme ve pencere düğmesi metinleri yerinde. 7.6 bitmedi ve dal birleştirilmedi; `ag/duzenleyici` üstünde durduğu için oradaki üç düzeltmeyi de bekliyor.
+
+1. **Metinlerin çoğu hâlâ gömülü.** Anahtardan gelen 20 çağrı var. Türkçe harfli gömülü metin taşıyan satır sayısı: `player_tab` 134, `shrink_tab` 101, `convert_tab` 58, `editor_tab` 53, `settings_tab` 37, `shrink.rs` 29. Dil seçici bu metinleri değiştirmiyor. Beklenen: hepsi anahtardan; kaynak okuyan bir test yeni gömülü metni yakalar. Karşılığı olmayan anahtarların listesi Claude'a yazılır.
+2. **Kurulum düşünce güncelleme kilitleniyor.** `apply_ready` (`update_ui.rs`) hazırlanan paketi baştan alıyor. Kilit alınamazsa ya da takas düşerse paket kayboluyor ama `ready` açık kalıyor; sonraki her basış "Hazır güncelleme yok" veriyor, yeni denetim başlamıyor.
+3. **Kurulumdan sonra yeniden açılmıyor.** Takas bitince eski sürüm koşmaya devam ediyor, rozet "Kuruluyor"da kalıyor. Beklenen: C#'taki gibi son durum yazılır, başlatıcı açılır, uygulama kapanır. Takas ayrıca arayüz iş parçacığında koşuyor (yalnız kilit beklemesi 5 saniyeye kadar); arka plana alınır.
+4. **Kendiliğinden güncelleme yok.** C#'ta Windows'ta açık gelir: açılıştan sonra sessizce iner, çıkışta kurulur (`MainWindow.KapanistaGuncelleme.cs`). Yeni kodda denetim yalnız düğmeyle başlıyor. Çıkışta takas düşerse başlatıcı `launch::INSTALL_ON_EXIT_ARGUMENT` ile çağrılır.
+5. **0.0.3'ten gelenin dili ve teması kayboluyor.** Dil ve tema yalnız `settings-v2.json`da. 0.0.3 bunları `Folders::settings_file()` dosyasında `language`, `theme`, `themeChosen` olarak tutuyor. Beklenen: v2 dosyası yokken bu üç değer oradan okunur.
+6. **Yanlış durum metni.** Kilit doluyken "çevrimdışı", kurulu olmayan kopyada "güncel" yazıyor; ikisi de denetlenmemiş bir şeyi söylüyor. Denetim sürerken de "indiriliyor %0" görünüyor.
+
+### Yayın hattı (7.7)
+
+`rust-yayin.yml` elle, sürüm numarasıyla başlatılır: Rust CI'ı yeşil olmayan kodu reddeder, paketi `rust-paket.yml` ile derleyip dener, çevrimdışı arşivi `tools/rust-paket/Cevrimdisi.sh` ile kurar, arşivi internetsiz makinede kurmayı dener ve **taslak** sürüm açar. Yayımlamaz: Rust'ın macOS ve Linux paketi yok, "en son" sürüm yapılırsa o kullanıcıların güncelleyicisi ve kurucusu paket bulamaz.
+
+## Sekizinci tur (2026-12-30)
+
+### `codex/kayit-ses` denetimi (`42a897f7e`)
+
+Beş düzeltme ve `Live` üstündeki üretim bağdaştırıcısı kodda yerinde. Kalan: sistem sesi, bas-konuş, ekran görüntüsü.
+
+### `ag/arayuz-dili` denetimi (`8ec5e1d0c`)
+
+Önceki denetimin düzeltmeleri yerinde: önizleme konumu, otomatik kayıt (kapanışta ve kaynak değişince), duraklatılmış kuyruk, düşen kurulumun yeniden denenmesi, yeniden açılış, çıkışta kurulum, 0.0.3 ayar göçü, durum metinleri. Yeni bulgular:
+
+1. **Kapatılmış otomatik güncelleme dinlenmiyor.** `update_ui.rs`, `start_silent_auto_update` ne `autoUpdate` ayarına ne `VIDSHRINK_UPDATE_DISABLED` değişkenine bakıyor. Kullanıcı kapatmış olsa da paket iner ve çıkışta kurulur. Beklenen: `Settings::read(...).auto_update` kapalıysa ya da değişken `1` ise başlamaz; Ayarlar'da aç/kapat düğmesi olur. Rust sürümü yayınlanmadan önce şart.
+2. **Koruma testi dosyaların çoğunu taramıyor.** Tarama ilk `#[cfg(test)]` satırında duruyor. `app.rs`'te o satır 120, `shrink.rs`'te 414; Türkçe harfli 56 ve 15 gömülü metin bu yüzden görünmüyor. Beklenen: tarama yalnız test modülünü atlar. Türkçe harf taşımayan metinler de ("Tam", "Ses Yok", "Otomatik kaydedildi.", "Kapat", "Hedef: Doldur") anahtara bağlanır.
+3. **Kuyruk ayarı ortak dosyada.** `convert-queue-options.json` açık bütün pencerelerin ortak dosyası, biri ötekininkini siler. Beklenen: `JournalJob.options` kullanılır, dosya kalkar. Birleştirmede alan `None` olarak eklendi.
+
+378 `rust.ui.*` anahtarının yalnız Türkçesi var; başka dilde Türkçe görünüyor. Metinler `vidshrink-locales`e Claude tarafından eklenir.
+
+### Sıradaki işler
+
+- **Antigravity, `ag/ayar-ve-pencere`:** yukarıdaki üç madde; `shrink.rs` içindeki disk ölçümü yerine `vidshrink_ffmpeg::disk`; duraklat/sürdür düğmesi (`Cancel::pause/resume`); açılışta `leftovers::cleanup`; tek örnek ve yeni pencere (`vidshrink-instance`); ardından Kaydedici sekmesi (`docs/olcumler/rust-kaydedici-arayuz.md`).
+- **Codex, `codex/sistem-sesi`:** Windows sistem sesi, bas-konuş, ekran görüntüsü.
+- **Claude, `claude/tur14`:** yeni metinlerin İngilizcesi, eski `core/timeline.rs`in kaldırılması, sonra altyazı ailesi (yedinci turdaki eksik listesi).
+
+### Düzeltme: limit ve rapor düzeni
+
+- İş bölümü limitlere bakılmadan yapılmıştı. 17.20 ölçümü (5 saatlik kalan): Codex %0, açılış 19.25; Antigravity %63; Claude %24, açılış 18.50.
+- Antigravity orta boy tek görev alır, Kaydedici sekmesi sonraki göreve kaldı. Codex 19.25'ten sonra `codex/kayit-ses` dalındaki yarım işinden devam eder; `codex/sistem-sesi` dalı açılmadı.
+- 378 metnin Türkçesi ve İngilizcesi `vidshrink-locales/metinler` altında, `claude/tur14` dalında.
+- Görev ve raporlar bundan sonra `docs/isler/` altındaki dosyalarda.
+
+### Altyazı çekirdeği, ilk parça (`claude/tur15`)
+
+`vidshrink_core::subtitles` altında: `movie_hash` (altyazı aramasında kullanılan dosya özeti), `extraction` (altyazı izini dosyaya çıkarma komutu), `foreign_audio` (filmin yalnız yabancı konuşulan yerlerini çeviren izi bulma). C# testlerindeki durumlar Rust'ta aynı sonucu veriyor.
+
+Kalan altyazı parçaları: `SubtitleCharset`, `SubtitleSession`, `OpenSubtitlesProvider`. `foreign_audio` için ffprobe paket sayımı ve komut satırı bayrağı henüz bağlı değil.

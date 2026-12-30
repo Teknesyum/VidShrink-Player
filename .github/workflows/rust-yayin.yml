@@ -1,0 +1,180 @@
+name: rust-yayin
+
+on:
+  workflow_dispatch:
+    inputs:
+      surum:
+        description: "Surum numarasi, v harfi olmadan. Yalniz taslak acar, yayimlamaz."
+        type: string
+        required: true
+  push:
+    branches: ["claude/**", "rust/**"]
+    paths:
+      - ".github/workflows/rust-yayin.yml"
+      - "tools/rust-paket/Cevrimdisi.sh"
+
+concurrency:
+  group: rust-yayin-taslak-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
+permissions:
+  contents: read
+
+jobs:
+  kapi:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      surum: ${{ steps.oku.outputs.surum }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 30
+      - id: oku
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OLAY: ${{ github.event_name }}
+          ISTENEN: ${{ inputs.surum }}
+        run: |
+          set -euo pipefail
+          if [ "$OLAY" != workflow_dispatch ]; then
+            echo "surum=0.0.99" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! [[ "$ISTENEN" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Surum x.y.z biciminde olmali." >&2
+            exit 1
+          fi
+          if ! grep -qF "## [$ISTENEN]" CHANGELOG.md; then
+            echo "CHANGELOG.md icinde '## [$ISTENEN]' basligi yok." >&2
+            exit 1
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/v$ISTENEN" > /dev/null; then
+            echo "v$ISTENEN etiketi zaten var." >&2
+            exit 1
+          fi
+          yesil=
+          for c in $(git rev-list --max-count=30 HEAD); do
+            fark=$(git diff --name-only "$c" HEAD | grep -E '^(rust/|src/VidShrink\.App/Themes/Palette/|tools/VidShrink\.PaletteGen/|teknesyum-ui/theme\.tokens\.json|\.github/workflows/rust\.yml)' || true)
+            if [ -n "$fark" ]; then break; fi
+            sayi=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/rust.yml/runs?head_sha=$c&status=success&per_page=1" --jq .total_count)
+            if [ "${sayi:-0}" -gt 0 ]; then yesil=$c; break; fi
+          done
+          if [ -z "$yesil" ]; then
+            echo "Bu kodun yesil Rust CI kosumu yok." >&2
+            exit 1
+          fi
+          echo "Yesil Rust CI: $yesil"
+          echo "surum=$ISTENEN" >> "$GITHUB_OUTPUT"
+
+  paket:
+    needs: kapi
+    uses: ./.github/workflows/rust-paket.yml
+    with:
+      surum: ${{ needs.kapi.outputs.surum }}
+
+  cevrimdisi:
+    needs: [kapi, paket]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        rid: [win-x64, win-arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: varlik-*
+          merge-multiple: true
+          path: varlik
+      - name: Paketle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SURUM: ${{ needs.kapi.outputs.surum }}
+        run: bash tools/rust-paket/Cevrimdisi.sh ${{ matrix.rid }} "v$SURUM" varlik cikti
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cevrimdisi-${{ matrix.rid }}
+          path: cikti/
+          if-no-files-found: error
+          compression-level: 0
+
+  cevrimdisi-dene:
+    needs: [kapi, cevrimdisi]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            rid: win-x64
+          - os: windows-11-arm
+            rid: win-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: cevrimdisi-${{ matrix.rid }}
+          path: cevrimdisi
+      - name: Internetsiz kur
+        shell: pwsh
+        env:
+          SURUM: ${{ needs.kapi.outputs.surum }}
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $paket = Join-Path $env:RUNNER_TEMP 'paket'
+          Expand-Archive "cevrimdisi/VidShrinkPlayer-Offline-${{ matrix.rid }}.zip" $paket
+          $kurucu = Join-Path $paket 'VidShrinkPlayer-Setup.exe'
+          $gunluk = Join-Path $env:RUNNER_TEMP 'kurucu.txt'
+          $surec = Start-Process $kurucu '--console', '--no-launch', '--download-ffmpeg', '--menu-language', 'en' `
+            -PassThru -NoNewWindow -RedirectStandardOutput $gunluk -RedirectStandardError "$gunluk.hata"
+          if (-not $surec.WaitForExit(600000)) { $surec.Kill(); throw 'Kurucu on dakikada bitmedi' }
+          Get-Content $gunluk, "$gunluk.hata"
+          if ($surec.ExitCode -ne 0) { throw "Kurucu cikis kodu $($surec.ExitCode)" }
+          $kok = Join-Path $env:LOCALAPPDATA 'Programs/VidShrink Player'
+          foreach ($klasor in 'ffmpeg', 'libmpv') {
+            $kaynak = Join-Path $paket "tools/$klasor"
+            foreach ($dosya in Get-ChildItem $kaynak -File) {
+              $kurulu = Get-ChildItem (Join-Path $kok 'tools') -Recurse -File -Filter $dosya.Name | Select-Object -First 1
+              if (-not $kurulu) { throw "$($dosya.Name) kurulmadi" }
+              if ((Get-FileHash $kurulu).Hash -ne (Get-FileHash $dosya).Hash) { throw "$($dosya.Name) paketteki dosya degil" }
+            }
+          }
+          $surum = ((Get-Item (Join-Path $kok 'app/VidShrinkPlayer.App.exe')).VersionInfo.ProductVersion -split '\+')[0]
+          if ($surum -ne $env:SURUM) { throw "Kurulan surum $surum, beklenen $env:SURUM" }
+          "Internetsiz kuruldu: $surum"
+
+  taslak:
+    if: github.event_name == 'workflow_dispatch'
+    needs: [kapi, paket, cevrimdisi-dene]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "{varlik,cevrimdisi}-*"
+          merge-multiple: true
+          path: varlik
+      - name: Taslak surumu ac
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SURUM: ${{ needs.kapi.outputs.surum }}
+        run: |
+          set -euo pipefail
+          for rid in win-x64 win-arm64; do
+            ( cd varlik && sha256sum -c "checksums-$rid.txt" "checksums-offline-$rid.txt" )
+          done
+          awk -v b="## [$SURUM]" 'index($0, "## [") == 1 { ic = index($0, b) == 1; next } ic' CHANGELOG.md > notlar.md
+          test -s notlar.md
+          gh release create "v$SURUM" --draft --target "$GITHUB_SHA" \
+            --title "VidShrink Player $SURUM" --notes-file notlar.md varlik/*

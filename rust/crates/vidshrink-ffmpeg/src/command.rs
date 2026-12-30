@@ -71,7 +71,12 @@ pub(crate) fn follow(
     cancel: &Cancel,
     on_line: &mut dyn FnMut(&str),
 ) -> Result<(ExitStatus, Vec<String>), EncodeError> {
+    cancel.wait_while_paused();
+    if cancel.is_canceled() {
+        return Err(EncodeError::Canceled);
+    }
     let mut child = spawn(program, args, priority)?;
+    let tracked = cancel.track(&child);
     let stdout = lines(child.stdout.take());
     let stderr = lines(child.stderr.take());
     let stderr = thread::spawn(move || stderr.into_iter().collect::<Vec<_>>());
@@ -93,6 +98,7 @@ pub(crate) fn follow(
             thread::sleep(Duration::from_millis(5));
         }
     };
+    drop(tracked);
     Ok((status, stderr.join().unwrap_or_default()))
 }
 
@@ -111,7 +117,7 @@ pub fn run_command(
         let Some(progress) = progress.as_mut() else {
             return;
         };
-        let elapsed = command.started.elapsed();
+        let elapsed = cancel.active_since(command.started);
         progress(&EncodeProgress {
             fraction,
             elapsed,
