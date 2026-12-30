@@ -17,5 +17,6 @@ pub mod runner;
 pub mod thumbnails;
 pub mod tools;
 pub mod trimmer;
+pub mod watch;
 
 pub use ffprobe::{ProbeError, probe_media};
