@@ -372,3 +372,32 @@ C#'tan bilerek ayrılan yer: başlatıcı, yeni paketin listesinde (`app/package
 Bu denemenin yakaladığı iki kurucu hatası düzeltildi: GitHub'ın yayın deposu `bytes=-N` aralığına 501 döndüğü için FFmpeg inmiyordu (artık önce boy okunur, sonra kesin aralık istenir); ARM64 Windows'ta öykünmeyle koşan kurucu makineyi x64 sanıyordu (artık `IsWow64Process2`ye sorar). Yayındaki 0.0.3'ten geçiş Windows Server 2022, 2025 ve Windows 11 ARM64'te geçti: 651 dosya ve 177 MB, 9 dosya ve 21,5 MB'a indi (x64, `tools` hariç).
 
 Sıra 7.1, 7.2, 7.3, 7.5, 7.4, 7.7. 7.6, 7.5 bitince başlar. 7.7'den önce sürüm yayımlanmaz.
+
+## Yedinci tur (2026-12-30)
+
+### Biten
+
+- Aşama 7'nin çekirdeği bitti: 7.1, 7.2, 7.3, 7.4, 7.5 ve 7.7 `rust/v2`'de. Kalan tek parça arayüz tarafı (7.6).
+- `ag/duzenleyici` ve `codex/oturum` dallarında altıncı turdan beri yeni commit yok; işleri aynen geçerli.
+
+### İş bölümü
+
+| | Claude | Antigravity | Codex |
+|---|---|---|---|
+| **Dal** | `claude/tur11` ve sonrası | `ag/duzenleyici`, sonra `ag/arayuz-dili` | `codex/oturum` |
+| **1. iş** | Gelen dalların denetimi | Düzenleyici sekmesi | Kayıt oturumu |
+| **2. iş** | Klasör izleme (`WatchFolder.cs`) | Dönüştür'e kuyruk ve ön ayar | Anında tekrar ve bölümler |
+| **3. iş** | Yayın hattının Rust'a çevrilmesi | 7.6 | Kayıt çekirdeğinin arayüze açılan yüzü |
+
+Antigravity ve Codex işe başlamadan dallarını `origin/rust/v2` ile birleştirir. Düzenleyici sekmesinin ve kayıt oturumunun ölçütleri altıncı ve beşinci turda yazıldığı gibidir.
+
+### Antigravity: 7.6
+
+1. **Açılış.** `vidshrink_update::launch::hand_over` pencere açılmadan önce çağrılır; `true` dönerse uygulama kapanır. Ardından `vidshrink_setup::legacy::on_start(uygulama klasörü)` bir kez çağrılır.
+2. **Sürüm.** Başlıktaki sabit `v2.0` (`app.rs`, `TitleBarProps`) yerine paketin gerçek sürümü yazar.
+3. **Metinler ve dil seçici.** Metinler `vidshrink-locales`ten gelir. `load` yalnız dil değişince çağrılır. Seçim yeniden açılışta korunur.
+4. **Güncelleme bildirimi.** Kaynak `MainWindow.Guncelleme.cs`; hesap ve indirme `vidshrink-core::update` ve `vidshrink-update`ten gelir, arayüz kendi indirmesini yazmaz.
+
+Bitti ölçüsü: kodda gömülü arayüz metni kalmaz, Türkçe ve İngilizce ile birlikte sağdan sola bir dil denenir, kurulu bir kopyada başlatıcısız açılan uygulama başlatıcıya devreder.
+
+`vidshrink-app` içindeki `Cargo.toml` ve `build.rs` dosyalarına Claude bir commit attı (`9fb0f769d`): exe simgesi ve sürüm bilgisi `vidshrink-resource`tan gelir. Dosyaların sahibi yine Antigravity'dir.
