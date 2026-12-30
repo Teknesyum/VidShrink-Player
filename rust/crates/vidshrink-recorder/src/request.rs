@@ -293,7 +293,7 @@ pub struct RecorderWebcam {
     pub placement: Option<WebcamPlacement>,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CameraMode {
     pub width: i32,

@@ -13,7 +13,9 @@ use crate::{
 };
 
 mod validation;
-pub use validation::validate;
+pub use validation::{
+    DimensionTarget, ValidationError, ValidationKind, validate, validate_messages,
+};
 mod paths;
 pub use paths::*;
 
@@ -410,7 +412,7 @@ pub fn build(request: &RecorderRequest, path: &str) -> Result<Vec<String>, Recor
 }
 
 fn check(request: &RecorderRequest, path: &str) -> Result<(), RecorderError> {
-    let errors = validate(request, path);
+    let errors = validate_messages(request, path);
     if errors.is_empty() {
         Ok(())
     } else {

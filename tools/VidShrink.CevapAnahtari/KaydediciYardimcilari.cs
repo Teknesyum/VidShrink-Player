@@ -6,14 +6,19 @@ namespace VidShrink.CevapAnahtari;
 
 internal static partial class Program
 {
-    private static int KaydediciYardimcilari(string yol)
+    private static Assembly KaydediciUygulamasi()
     {
         var uygulamaYolu = Path.GetFullPath(Environment.GetEnvironmentVariable("VIDSHRINK_ORACLE_APP")
             ?? throw new InvalidOperationException("VIDSHRINK_ORACLE_APP must point to VidShrinkPlayer.App.dll"));
         var resolver = new AssemblyDependencyResolver(uygulamaYolu);
         var context = AssemblyLoadContext.Default;
         context.Resolving += (_, name) => resolver.ResolveAssemblyToPath(name) is { } path ? context.LoadFromAssemblyPath(path) : null;
-        var app = context.LoadFromAssemblyPath(uygulamaYolu);
+        return context.LoadFromAssemblyPath(uygulamaYolu);
+    }
+
+    private static int KaydediciYardimcilari(string yol)
+    {
+        var app = KaydediciUygulamasi();
         var hotkeys = app.GetType("VidShrink.App.Recorder.RecorderHotkeys", throwOnError: true)!;
         var tracker = app.GetType("VidShrink.App.Recorder.KeyTracker", throwOnError: true)!;
         const BindingFlags InternalStatic = BindingFlags.Static | BindingFlags.NonPublic;
