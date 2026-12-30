@@ -18,3 +18,5 @@ Plan: `docs/raporlar/tam-rust-gecisi-analizi.md`, kararlar: `docs/raporlar/rust-
 - Çekirdekte `.powf()` yok: `core::sayi::us` kullanılır (iyileştirici `2^x`i değiştirir, yayın derlemesi C#'tan son basamakta kayar).
 - Cevap anahtarı `crates/vidshrink-core/tests/veri/`. Elle düzenlenmez, `tools/VidShrink.CevapAnahtari` üretir.
 - Teslim ölçüsü: `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo test --locked --workspace`.
+- Ekip düzeni: görev `docs/isler/<tarih>-<iş>/gorev-NN-<ajan>.md`, cevap aynı klasörde `rapor-NN-<ajan>.md`. Sahip rapor metni taşımaz; ajan ekrana yalnız durum ve rapor yolunu yazar. Lider raporu okur, işi denetler, commit atar, sonraki görevi yazar.
+- Lider iş bölmeden önce `bus.js limit` ile kalan limitlere bakar; limiti biten ajana iş, açılma saatinden sonrası için yazılır.
