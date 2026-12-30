@@ -431,7 +431,8 @@ Codex'in beklediği süreç katmanı `vidshrink_ffmpeg::live::Live`: borulu stdi
 
 - **Codex, `codex/kayit-ses` (`origin/rust/v2` üstünden):** yukarıdaki beş düzeltme; `Live` ile üretim `RecordingBackend` ve `DeviceProbe` bağdaştırıcısı; sonra sistem sesi, bas-konuş ve ekran görüntüsü.
 - **Antigravity:** `ag/duzenleyici` düzeltmeleri, 7.6, ardından Kaydedici sekmesi (`docs/olcumler/rust-kaydedici-arayuz.md`; bağdaştırıcı birleşince başlar).
-- **Claude:** yayın hattı.
+- **Claude (`claude/tur13`):** kuyruk kaydında iş ayarları (`JournalJob.options`), kodlamayı duraklatma (`Cancel::pause/resume`), disk alanı (`vidshrink_ffmpeg::disk`), geçici dosya temizliği (`leftovers::cleanup`), tek örnek, yeni pencere ve dış komut kanalı (`vidshrink-instance`), yayın adresi (`core::media_address`).
+- **Claude, sırada (C#'ta var, Rust'ta karşılığı yok):** altyazı (`SubtitleCharset`, `SubtitleExtraction`, `SubtitleSession`, `MovieHash`, `OpenSubtitlesProvider`), `ForeignAudioSearch`, `SourceTitles`, `NamedPlaylists`, `LoudnessReport`, `MediaReport`, `HlsVariants`, `DroppedMedia` ve `ImageSequence`, `PerformanceCheck`, `ManualCrop`, `PreviewSegment`, `HardwareVerdict`, `ColorProbe`, `OutputReservations`, `CiktiDogrulama`, `ShrinkRequestResolver`, `PlanParser`, `PromptBuilder`.
 
 ### `ag/arayuz-dili` denetimi (`35cae6a76`)
 

@@ -13,6 +13,7 @@ members = [
     "crates/vidshrink-locales",
     "crates/vidshrink-setup",
     "crates/vidshrink-resource",
+    "crates/vidshrink-instance",
 ]
 
 [workspace.package]

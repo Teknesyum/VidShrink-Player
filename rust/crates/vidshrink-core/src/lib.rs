@@ -3,6 +3,7 @@ pub mod engine;
 pub mod json;
 pub mod locale;
 pub mod media;
+pub mod media_address;
 pub mod metin;
 pub mod naming;
 pub mod playback_focus;
