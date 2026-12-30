@@ -513,5 +513,12 @@
   "rust.ui.recorder.dismiss": "Dismiss",
   "rust.ui.recorder.mark_count": "Marks: {0}",
   "rust.ui.recorder.press_key": "Press a key...",
-  "rust.ui.recorder.cancel_snapshot": "Cancel snapshot"
+  "rust.ui.recorder.cancel_snapshot": "Cancel snapshot",
+  "rust.ui.recorder.day_mon": "Mon",
+  "rust.ui.recorder.day_tue": "Tue",
+  "rust.ui.recorder.day_wed": "Wed",
+  "rust.ui.recorder.day_thu": "Thu",
+  "rust.ui.recorder.day_fri": "Fri",
+  "rust.ui.recorder.day_sat": "Sat",
+  "rust.ui.recorder.day_sun": "Sun"
 }

@@ -30,6 +30,93 @@ pub fn pick_window_titles(windows: &[WindowEntry], own_process_id: u32) -> Vec<S
     seen
 }
 
+pub fn pick_window_frames(windows: &[WindowEntry], own_process_id: u32) -> Vec<RecorderRegion> {
+    let mut shown: Vec<RecorderRegion> = Vec::new();
+    for w in windows {
+        if !w.visible || w.cloaked || w.tool_window || w.minimized || w.process_id == own_process_id
+        {
+            continue;
+        }
+        if w.title.trim().is_empty() {
+            continue;
+        }
+        let Some(frame) = w.frame else {
+            continue;
+        };
+        if frame.width <= 0 || frame.height <= 0 {
+            continue;
+        }
+        let covered = shown.iter().any(|above| {
+            frame.x >= above.x
+                && frame.y >= above.y
+                && frame.x + frame.width <= above.x + above.width
+                && frame.y + frame.height <= above.y + above.height
+        });
+        if !covered {
+            shown.push(frame);
+        }
+    }
+    shown
+}
+
+pub fn enumerate_window_frames() -> Vec<RecorderRegion> {
+    let entries = enumerate_windows();
+    pick_window_frames(&entries, std::process::id())
+}
+
+pub fn capture_screen_bgra(region: RecorderRegion) -> Option<image::RgbaImage> {
+    if region.width <= 0 || region.height <= 0 {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        win::capture_screen_bgra(region)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = region;
+        None
+    }
+}
+
+pub fn magnifier_source_rect(
+    cursor: (i32, i32),
+    lens: i32,
+    zoom: f64,
+    screen: RecorderRegion,
+) -> RecorderRegion {
+    let side = ((f64::from(lens) / zoom.max(1.0)).round() as i32).max(1);
+    let max_x = screen.x.max(screen.x + screen.width - side);
+    let max_y = screen.y.max(screen.y + screen.height - side);
+    let x = (cursor.0 - side / 2).clamp(screen.x, max_x);
+    let y = (cursor.1 - side / 2).clamp(screen.y, max_y);
+    RecorderRegion {
+        x,
+        y,
+        width: side,
+        height: side,
+    }
+}
+
+pub fn magnifier_window_pos(
+    source: RecorderRegion,
+    lens: i32,
+    gap: i32,
+    screen: RecorderRegion,
+) -> (i32, i32) {
+    let x = if source.x + source.width + gap + lens <= screen.x + screen.width {
+        source.x + source.width + gap
+    } else {
+        source.x - gap - lens
+    };
+    let y = if source.y + source.height + gap + lens <= screen.y + screen.height {
+        source.y + source.height + gap
+    } else {
+        source.y - gap - lens
+    };
+    (x, y)
+}
+
 pub fn enumerate_window_titles() -> Vec<String> {
     let entries = enumerate_windows();
     pick_window_titles(&entries, std::process::id())
@@ -57,6 +144,7 @@ pub fn enumerate_screens() -> Vec<ScreenBounds> {
     }
 }
 
+#[cfg(test)]
 pub fn region_within(screen: ScreenBounds, start: (i32, i32), end: (i32, i32)) -> RecorderRegion {
     let axis = |a: i32, b: i32, low: i32, length: i32| {
         let high = low + length;
@@ -296,6 +384,123 @@ mod win {
             })
             .collect()
     }
+
+    pub fn capture_screen_bgra(region: RecorderRegion) -> Option<image::RgbaImage> {
+        const SRCCOPY: u32 = 0x00CC_0020;
+
+        #[repr(C)]
+        struct BitmapInfoHeader {
+            bi_size: u32,
+            bi_width: i32,
+            bi_height: i32,
+            bi_planes: u16,
+            bi_bit_count: u16,
+            bi_compression: u32,
+            bi_size_image: u32,
+            bi_x_pels_per_meter: i32,
+            bi_y_pels_per_meter: i32,
+            bi_clr_used: u32,
+            bi_clr_important: u32,
+        }
+
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetDC(hwnd: isize) -> isize;
+            fn ReleaseDC(hwnd: isize, hdc: isize) -> i32;
+        }
+
+        #[link(name = "gdi32")]
+        unsafe extern "system" {
+            fn CreateCompatibleDC(hdc: isize) -> isize;
+            fn DeleteDC(hdc: isize) -> i32;
+            fn CreateDIBSection(
+                hdc: isize,
+                pbmi: *const BitmapInfoHeader,
+                usage: u32,
+                ppv_bits: *mut *mut u8,
+                h_section: isize,
+                offset: u32,
+            ) -> isize;
+            fn SelectObject(hdc: isize, h: isize) -> isize;
+            fn BitBlt(
+                hdc: isize,
+                x: i32,
+                y: i32,
+                cx: i32,
+                cy: i32,
+                hdc_src: isize,
+                x1: i32,
+                y1: i32,
+                rop: u32,
+            ) -> i32;
+            fn DeleteObject(ho: isize) -> i32;
+        }
+
+        let w = region.width.max(1) as u32;
+        let h = region.height.max(1) as u32;
+        let screen = unsafe { GetDC(0) };
+        if screen == 0 {
+            return None;
+        }
+        let memory = unsafe { CreateCompatibleDC(screen) };
+        let header = BitmapInfoHeader {
+            bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+            bi_width: region.width,
+            bi_height: -region.height,
+            bi_planes: 1,
+            bi_bit_count: 32,
+            bi_compression: 0,
+            bi_size_image: 0,
+            bi_x_pels_per_meter: 0,
+            bi_y_pels_per_meter: 0,
+            bi_clr_used: 0,
+            bi_clr_important: 0,
+        };
+        let mut bits: *mut u8 = std::ptr::null_mut();
+        let section =
+            unsafe { CreateDIBSection(screen, &raw const header, 0, &raw mut bits, 0, 0) };
+        let mut out = None;
+        if memory != 0 && section != 0 && !bits.is_null() {
+            let old = unsafe { SelectObject(memory, section) };
+            let ok = unsafe {
+                BitBlt(
+                    memory,
+                    0,
+                    0,
+                    region.width,
+                    region.height,
+                    screen,
+                    region.x,
+                    region.y,
+                    SRCCOPY,
+                )
+            };
+            unsafe {
+                SelectObject(memory, old);
+            }
+            if ok != 0 {
+                let len = (w as usize) * (h as usize) * 4;
+                let mut buf = vec![0u8; len];
+                unsafe {
+                    std::ptr::copy_nonoverlapping(bits, buf.as_mut_ptr(), len);
+                }
+                for px in buf.as_chunks_mut::<4>().0 {
+                    px[3] = 255;
+                }
+                out = image::RgbaImage::from_raw(w, h, buf);
+            }
+        }
+        unsafe {
+            if section != 0 {
+                DeleteObject(section);
+            }
+            if memory != 0 {
+                DeleteDC(memory);
+            }
+            ReleaseDC(0, screen);
+        }
+        out
+    }
 }
 
 #[cfg(test)]
@@ -379,6 +584,31 @@ mod tests {
             (edge.x, edge.y, edge.width, edge.height),
             (-16, 1164, 16, 16)
         );
+    }
+
+    #[test]
+    fn magnifier_placement_matches_csharp() {
+        let screen = RecorderRegion {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let src = magnifier_source_rect((100, 100), 200, 2.0, screen);
+        assert_eq!(
+            src,
+            RecorderRegion {
+                x: 50,
+                y: 50,
+                width: 100,
+                height: 100
+            }
+        );
+        let pos = magnifier_window_pos(src, 200, 16, screen);
+        assert_eq!(pos, (166, 166));
+        let edge_src = magnifier_source_rect((1900, 1060), 200, 2.0, screen);
+        let edge_pos = magnifier_window_pos(edge_src, 200, 16, screen);
+        assert!(edge_pos.0 < edge_src.x && edge_pos.1 < edge_src.y);
     }
 
     #[test]

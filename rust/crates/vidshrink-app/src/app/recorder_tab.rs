@@ -1,151 +1,55 @@
 use super::*;
-use gpui::{WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, size};
-use std::sync::Mutex as StdMutex;
 use vidshrink_core::engine::retry::megabytes;
 use vidshrink_recorder::app_audio;
 use vidshrink_recorder::audio::AudioSourceRole;
 use vidshrink_recorder::desktop;
 use vidshrink_recorder::hotkeys::{Action as HotkeyAction, Event as HotkeyEvent};
 use vidshrink_recorder::replay::SECONDS_CHOICES as REPLAY_SECONDS_CHOICES;
+use vidshrink_recorder::schedule::{self, Repeat as ScheduleRepeat, Weekday};
 use vidshrink_recorder::system_audio::SystemAudioState;
-use vidshrink_recorder::{
-    RecorderContainer, RecorderRateControl, RecorderRegion, RecorderTargetKind, ScreenBounds,
-};
+use vidshrink_recorder::{RecorderContainer, RecorderRateControl, RecorderTargetKind};
 
 use crate::recorder::{
     COUNTDOWN_CHOICES, FPS_CHOICES, RecorderPhase, SCALE_CHOICES, build_recorder_request,
-    format_ticks_mmss, next_recording_path, next_snapshot_path,
+    format_schedule_ticks, format_ticks_mmss, local_wall_clock_ticks, next_recording_path,
+    next_snapshot_path,
 };
-use crate::recorder_targets::{
-    cursor_position, display_handle, enumerate_dda_outputs, enumerate_screens,
-    enumerate_window_titles, region_within,
-};
+use crate::recorder_targets::{enumerate_screens, enumerate_window_titles};
 
-struct RegionPickerOverlay {
-    screen: ScreenBounds,
-    anchor: Option<(i32, i32)>,
-    drag_start: Option<(f32, f32)>,
-    drag_current: Option<(f32, f32)>,
-    result_slot: Arc<StdMutex<Option<RecorderRegion>>>,
-    focus_handle: FocusHandle,
+pub(super) fn reset_ptt_when_idle(
+    phase: RecorderPhase,
+    starting: bool,
+    ptt: &mut PushToTalkState,
+) -> bool {
+    phase == RecorderPhase::Idle && !starting && ptt.reset().is_some()
 }
 
-impl RegionPickerOverlay {
-    fn new(
-        screen: ScreenBounds,
-        result_slot: Arc<StdMutex<Option<RecorderRegion>>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let focus_handle = cx.focus_handle();
-        window.focus(&focus_handle, cx);
-        Self {
-            screen,
-            anchor: None,
-            drag_start: None,
-            drag_current: None,
-            result_slot,
-            focus_handle,
-        }
+pub(super) fn check_scheduled_recording_due(
+    settings: &mut RecorderSettings,
+    last_fired_ticks: &mut Option<i64>,
+    now_ticks: i64,
+) -> bool {
+    if settings.schedule_repeat == ScheduleRepeat::Off {
+        return false;
     }
-
-    fn physical(&self, at: (f32, f32), window: &Window) -> (i32, i32) {
-        cursor_position().unwrap_or_else(|| {
-            let scale = window.scale_factor();
-            (
-                self.screen.x + (at.0 * scale).round() as i32,
-                self.screen.y + (at.1 * scale).round() as i32,
-            )
-        })
+    let Some(anchor) = settings.schedule_at_ticks else {
+        return false;
+    };
+    let Some(due) = schedule::latest(anchor, settings.schedule_repeat, now_ticks) else {
+        return false;
+    };
+    if now_ticks - due > schedule::LATE_LIMIT_TICKS {
+        return false;
     }
-
-    fn current_rect(&self) -> Option<(f32, f32, f32, f32)> {
-        let (x0, y0) = self.drag_start?;
-        let (x1, y1) = self.drag_current?;
-        let left = x0.min(x1);
-        let top = y0.min(y1);
-        let w = (x1 - x0).abs();
-        let h = (y1 - y0).abs();
-        Some((left, top, w, h))
+    if *last_fired_ticks == Some(due) {
+        return false;
     }
-}
-
-impl Render for RegionPickerOverlay {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let pal = palette();
-        let rect = self.current_rect();
-        let hint = crate::i18n::tr("recorder.target.region-draw-hint");
-        div()
-            .id("region-picker-root")
-            .track_focus(&self.focus_handle)
-            .size_full()
-            .relative()
-            .cursor_crosshair()
-            .bg(gpui::hsla(0.0, 0.0, 0.0, 0.35))
-            .on_key_down(cx.listener(|_this, ev: &KeyDownEvent, window, _cx| {
-                if ev.keystroke.key.as_str() == "escape" {
-                    window.remove_window();
-                }
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
-                    let pt = (f32::from(ev.position.x), f32::from(ev.position.y));
-                    this.anchor = Some(this.physical(pt, window));
-                    this.drag_start = Some(pt);
-                    this.drag_current = Some(pt);
-                    cx.notify();
-                }),
-            )
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _window, cx| {
-                if this.drag_start.is_some() {
-                    this.drag_current = Some((f32::from(ev.position.x), f32::from(ev.position.y)));
-                    cx.notify();
-                }
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, ev: &MouseUpEvent, window, _cx| {
-                    if let Some(start) = this.anchor {
-                        let at = (f32::from(ev.position.x), f32::from(ev.position.y));
-                        let end = this.physical(at, window);
-                        if (end.0 - start.0).abs() >= 16 && (end.1 - start.1).abs() >= 16 {
-                            *this.result_slot.lock().unwrap_or_else(|e| e.into_inner()) =
-                                Some(region_within(this.screen, start, end));
-                        }
-                    }
-                    window.remove_window();
-                }),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .top(px(24.0))
-                    .left(px(24.0))
-                    .px(px(tema::SPACE_3))
-                    .py(px(tema::SPACE_2))
-                    .rounded(px(tema::RADIUS))
-                    .bg(pal.panel.to_hsla())
-                    .border_1()
-                    .border_color(pal.renk_1.to_hsla())
-                    .text_color(pal.text_body.to_hsla())
-                    .text_size(sp(tema::FONT_SIZE_1))
-                    .child(SharedString::from(hint)),
-            )
-            .when_some(rect, |el, (left, top, w, h)| {
-                el.child(
-                    div()
-                        .absolute()
-                        .left(px(left))
-                        .top(px(top))
-                        .w(px(w.max(2.0)))
-                        .h(px(h.max(2.0)))
-                        .border_2()
-                        .border_color(pal.renk_1.to_hsla())
-                        .bg(gpui::hsla(0.55, 0.7, 0.5, 0.14)),
-                )
-            })
+    *last_fired_ticks = Some(due);
+    if settings.schedule_repeat == ScheduleRepeat::Once {
+        settings.schedule_repeat = ScheduleRepeat::Off;
+        settings.schedule_at_ticks = None;
     }
+    true
 }
 
 impl VidShrinkApp {
@@ -163,7 +67,6 @@ impl VidShrinkApp {
     pub(super) fn refresh_recorder_targets(&mut self, invalidate_devices: bool) {
         self.recorder_screens = enumerate_screens();
         self.recorder_windows = enumerate_window_titles();
-        self.recorder_dda = enumerate_dda_outputs();
         self.recorder_worker.refresh_devices(
             invalidate_devices,
             self.recorder_settings.system_audio_name.clone(),
@@ -175,50 +78,21 @@ impl VidShrinkApp {
         }
     }
 
-    pub(super) fn open_region_picker(&mut self, cx: &mut Context<Self>) {
-        self.recorder_screens = enumerate_screens();
-        let Some(screen) = self
-            .recorder_screens
-            .get(self.recorder_settings.screen_index.max(0) as usize)
-            .or_else(|| self.recorder_screens.first())
-            .copied()
-        else {
-            return;
-        };
-        let handle = display_handle(screen);
-        let display = cx
-            .displays()
-            .into_iter()
-            .find(|display| handle == Some(u64::from(display.id())))
-            .or_else(|| cx.primary_display());
-        let bounds = display.as_ref().map_or_else(
-            || {
-                Bounds::new(
-                    gpui::point(px(0.0), px(0.0)),
-                    size(px(screen.width as f32), px(screen.height as f32)),
-                )
-            },
-            |display| display.bounds(),
-        );
-        let slot = Arc::clone(&self.recorder_region_pick);
-        *slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        let opening = cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: None,
-                kind: WindowKind::PopUp,
-                is_movable: false,
-                is_resizable: false,
-                display_id: display.map(|display| display.id()),
-                window_background: WindowBackgroundAppearance::Transparent,
-                ..Default::default()
-            },
-            move |window, cx| cx.new(|cx| RegionPickerOverlay::new(screen, slot, window, cx)),
-        );
-        cx.spawn(async move |_, _| {
-            let _ = opening.await;
-        })
-        .detach();
+    pub(super) fn rearm_recorder_schedule(&mut self) {
+        if self.recorder_settings.schedule_repeat == ScheduleRepeat::Off {
+            self.recorder_settings.schedule_at_ticks = None;
+        } else if let Some(time_ticks) = schedule::parse_time(&self.recorder_settings.schedule_time)
+        {
+            self.recorder_settings.schedule_at_ticks = schedule::first(
+                local_wall_clock_ticks(),
+                time_ticks,
+                self.recorder_settings.schedule_repeat,
+                self.recorder_settings.schedule_day,
+            );
+        } else {
+            self.recorder_settings.schedule_at_ticks = None;
+        }
+        self.persist_recorder_settings();
     }
 
     pub(super) fn pick_recorder_output_dir(&mut self, cx: &mut Context<Self>) {
@@ -251,7 +125,7 @@ impl VidShrinkApp {
             &self.recorder_settings,
             &snap.devices,
             &self.recorder_screens,
-            &self.recorder_dda,
+            &snap.dda_outputs,
             &self.recorder_output_dir(),
         )
     }
@@ -316,6 +190,9 @@ impl VidShrinkApp {
         );
         if self.recorder_input_hooks.is_active() {
             self.open_input_overlay_window(cx);
+        }
+        if self.recorder_settings.show_magnifier {
+            self.open_magnifier_window(cx);
         }
         {
             let mut pr = self
@@ -433,6 +310,15 @@ impl VidShrinkApp {
                         self.recorder_worker.set_microphone(false);
                     }
                 }
+                HotkeyEvent::Pressed(HotkeyAction::Draw) => {
+                    self.toggle_sketch_windows(cx);
+                }
+                HotkeyEvent::Pressed(HotkeyAction::Ink) => {
+                    self.recorder_sketch_state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .cycle_ink();
+                }
                 _ => {}
             }
         }
@@ -443,6 +329,14 @@ impl VidShrinkApp {
         let mut changed = false;
         let snap = self.recorder_worker.snapshot();
 
+        if reset_ptt_when_idle(snap.phase, snap.starting, &mut self.recorder_ptt) {
+            self.recorder_worker.set_microphone(false);
+            changed = true;
+        }
+        if snap.phase == RecorderPhase::Idle && !snap.starting {
+            self.close_magnifier_window();
+        }
+
         if snap.phase == RecorderPhase::Idle
             && !snap.starting
             && self.recorder_input_hooks.is_active()
@@ -450,9 +344,6 @@ impl VidShrinkApp {
             self.recorder_input_hooks.stop();
             self.recorder_overlay_close
                 .store(true, std::sync::atomic::Ordering::Release);
-            if self.recorder_ptt.reset().is_some() {
-                self.recorder_worker.set_microphone(false);
-            }
         } else if self.recorder_input_hooks.is_active() && self.recorder_input_hooks.poll() {
             *self
                 .recorder_overlay_state
@@ -503,23 +394,7 @@ impl VidShrinkApp {
             changed = true;
         }
 
-        let prompter_dirty = {
-            let mut p = self
-                .recorder_prompter_state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if p.dirty {
-                p.dirty = false;
-                Some((p.text.clone(), p.step, p.size_idx, p.line_visible))
-            } else {
-                None
-            }
-        };
-        if let Some((text, step, size_idx, line_visible)) = prompter_dirty {
-            self.recorder_settings.prompter_text = text;
-            self.recorder_settings.prompter_step = step;
-            self.recorder_settings.prompter_size = size_idx;
-            self.recorder_settings.prompter_line = line_visible;
+        if sync_prompter_to_settings(&self.recorder_prompter_state, &mut self.recorder_settings) {
             self.persist_recorder_settings();
         }
         changed
@@ -586,6 +461,22 @@ impl VidShrinkApp {
             }
         }
         let snap = self.recorder_worker.snapshot();
+        if snap.phase == RecorderPhase::Idle
+            && !snap.starting
+            && self.recorder_countdown_until.is_none()
+            && self.bench.is_none()
+            && check_scheduled_recording_due(
+                &mut self.recorder_settings,
+                &mut self.recorder_last_scheduled_ticks,
+                local_wall_clock_ticks(),
+            )
+        {
+            self.persist_recorder_settings();
+            if let Err(err) = self.start_recorder_flow(cx) {
+                self.show_osd(err);
+            }
+            cx.notify();
+        }
         active || snap.phase != RecorderPhase::Idle || snap.replay_running || snap.delivery_busy
     }
 
@@ -897,12 +788,25 @@ impl VidShrinkApp {
                 ));
             }
         }
-        strip_buttons = strip_buttons.child(action_button(
-            "rec-open-prompter",
-            crate::i18n::tr("recorder.prompter.title"),
-            false,
-            cx.listener(|this, _, _, cx| this.open_recorder_prompter_window(cx)),
-        ));
+        strip_buttons = strip_buttons
+            .child(action_button(
+                "rec-open-prompter",
+                crate::i18n::tr("recorder.prompter.title"),
+                false,
+                cx.listener(|this, _, _, cx| this.open_recorder_prompter_window(cx)),
+            ))
+            .child(action_button(
+                "rec-toggle-sketch",
+                crate::i18n::tr("recorder.hotkeys.draw"),
+                self.recorder_sketch_state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .open,
+                cx.listener(|this, _, _, cx| {
+                    this.toggle_sketch_windows(cx);
+                    cx.notify();
+                }),
+            ));
 
         let control_strip = div()
             .p(px(tema::SPACE_3))
@@ -1231,11 +1135,11 @@ impl VidShrinkApp {
                         )
                         .child(action_button(
                             "rec-region-draw",
-                            crate::i18n::tr("recorder.target.region-draw"),
+                            crate::i18n::tr("recorder.region.title"),
                             false,
                             cx.listener(move |this, _, _, cx| {
                                 if !locked {
-                                    this.open_region_picker(cx);
+                                    this.open_region_editor_window(cx);
                                 }
                             }),
                         )),
@@ -1591,6 +1495,19 @@ impl VidShrinkApp {
                     if !locked {
                         this.recorder_settings.cursor_highlight =
                             !this.recorder_settings.cursor_highlight;
+                        this.persist_recorder_settings();
+                        cx.notify();
+                    }
+                }),
+            ))
+            .child(action_button(
+                "rec-magnifier",
+                crate::i18n::tr("recorder.option.magnifier"),
+                self.recorder_settings.show_magnifier,
+                cx.listener(move |this, _, _, cx| {
+                    if !locked {
+                        this.recorder_settings.show_magnifier =
+                            !this.recorder_settings.show_magnifier;
                         this.persist_recorder_settings();
                         cx.notify();
                     }
@@ -2007,6 +1924,168 @@ impl VidShrinkApp {
             )
         });
 
+        let schedule_card = {
+            let mut repeat_row = div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(tema::SPACE_1))
+                .child(
+                    div()
+                        .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                        .text_color(pal.text_label.to_hsla())
+                        .child(crate::i18n::tr("recorder.schedule.repeat")),
+                );
+            for (rep, key, id) in [
+                (ScheduleRepeat::Off, "recorder.schedule.off", "rec-sch-off"),
+                (
+                    ScheduleRepeat::Once,
+                    "recorder.schedule.once",
+                    "rec-sch-once",
+                ),
+                (
+                    ScheduleRepeat::Daily,
+                    "recorder.schedule.daily",
+                    "rec-sch-daily",
+                ),
+                (
+                    ScheduleRepeat::Weekly,
+                    "recorder.schedule.weekly",
+                    "rec-sch-weekly",
+                ),
+            ] {
+                repeat_row = repeat_row.child(action_button(
+                    id,
+                    crate::i18n::tr(key),
+                    self.recorder_settings.schedule_repeat == rep,
+                    cx.listener(move |this, _, _, cx| {
+                        this.recorder_settings.schedule_repeat = rep;
+                        this.rearm_recorder_schedule();
+                        cx.notify();
+                    }),
+                ));
+            }
+
+            let time_label = if self.recorder_schedule_time_editing {
+                format!("{}|", self.recorder_settings.schedule_time)
+            } else {
+                self.recorder_settings.schedule_time.clone()
+            };
+            let time_row = div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(tema::SPACE_2))
+                .child(
+                    div()
+                        .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                        .text_color(pal.text_label.to_hsla())
+                        .child(crate::i18n::tr("recorder.schedule.time")),
+                )
+                .child(action_button(
+                    "rec-sch-time",
+                    time_label,
+                    self.recorder_schedule_time_editing,
+                    cx.listener(|this, _, _, cx| {
+                        this.recorder_schedule_time_editing = !this.recorder_schedule_time_editing;
+                        if !this.recorder_schedule_time_editing {
+                            this.rearm_recorder_schedule();
+                        }
+                        cx.notify();
+                    }),
+                ));
+
+            let mut day_row = div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(tema::SPACE_1))
+                .child(
+                    div()
+                        .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                        .text_color(pal.text_label.to_hsla())
+                        .child(crate::i18n::tr("recorder.schedule.day")),
+                );
+            for (day, key, id) in [
+                (Weekday::Monday, "rust.ui.recorder.day_mon", "rec-day-mon"),
+                (Weekday::Tuesday, "rust.ui.recorder.day_tue", "rec-day-tue"),
+                (
+                    Weekday::Wednesday,
+                    "rust.ui.recorder.day_wed",
+                    "rec-day-wed",
+                ),
+                (Weekday::Thursday, "rust.ui.recorder.day_thu", "rec-day-thu"),
+                (Weekday::Friday, "rust.ui.recorder.day_fri", "rec-day-fri"),
+                (Weekday::Saturday, "rust.ui.recorder.day_sat", "rec-day-sat"),
+                (Weekday::Sunday, "rust.ui.recorder.day_sun", "rec-day-sun"),
+            ] {
+                day_row = day_row.child(action_button(
+                    id,
+                    crate::i18n::tr(key),
+                    self.recorder_settings.schedule_day == day,
+                    cx.listener(move |this, _, _, cx| {
+                        this.recorder_settings.schedule_day = day;
+                        this.rearm_recorder_schedule();
+                        cx.notify();
+                    }),
+                ));
+            }
+
+            let schedule_status = if self.recorder_settings.schedule_repeat == ScheduleRepeat::Off {
+                None
+            } else if schedule::parse_time(&self.recorder_settings.schedule_time).is_none() {
+                Some(crate::i18n::tr("recorder.schedule.invalid"))
+            } else if let Some(anchor) = self.recorder_settings.schedule_at_ticks {
+                schedule::upcoming(
+                    anchor,
+                    self.recorder_settings.schedule_repeat,
+                    local_wall_clock_ticks(),
+                )
+                .map(|next| {
+                    crate::i18n::tr_fmt("recorder.schedule.next", &[&format_schedule_ticks(next)])
+                })
+            } else {
+                None
+            };
+
+            div()
+                .p(px(tema::SPACE_3))
+                .rounded(px(tema::RADIUS))
+                .bg(pal.panel.to_hsla())
+                .border_1()
+                .border_color(pal.border_default.to_hsla())
+                .flex()
+                .flex_col()
+                .gap(px(tema::SPACE_2))
+                .child(
+                    div()
+                        .text_size(sp(tema::FONT_SIZE_2))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text_label.to_hsla())
+                        .child(crate::i18n::tr("recorder.schedule.open")),
+                )
+                .child(repeat_row)
+                .when(
+                    self.recorder_settings.schedule_repeat != ScheduleRepeat::Off,
+                    |col| col.child(time_row),
+                )
+                .when(
+                    self.recorder_settings.schedule_repeat == ScheduleRepeat::Weekly,
+                    |col| col.child(day_row),
+                )
+                .when_some(schedule_status, |col, msg| {
+                    col.child(
+                        div()
+                            .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                            .text_color(pal.renk_1.to_hsla())
+                            .child(SharedString::from(msg)),
+                    )
+                })
+        };
+
         div()
             .id("recorder-scroll")
             .flex_1()
@@ -2027,7 +2106,64 @@ impl VidShrinkApp {
             .when_some(result_card, |el, card| el.child(card))
             .child(target_card)
             .child(options_card)
+            .child(schedule_card)
             .child(replay_card)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ptt_resets_when_idle_even_without_input_hooks() {
+        let mut ptt = PushToTalkState::default();
+        assert_eq!(ptt.press_key(), Some(true));
+        assert!(ptt.is_open());
+        assert!(!reset_ptt_when_idle(
+            RecorderPhase::Running,
+            false,
+            &mut ptt
+        ));
+        assert!(ptt.is_open());
+        assert!(!reset_ptt_when_idle(RecorderPhase::Idle, true, &mut ptt));
+        assert!(ptt.is_open());
+        assert!(reset_ptt_when_idle(RecorderPhase::Idle, false, &mut ptt));
+        assert!(!ptt.is_open());
+        assert!(!reset_ptt_when_idle(RecorderPhase::Idle, false, &mut ptt));
+    }
+
+    #[test]
+    fn scheduled_recording_triggers_within_late_limit_and_disarms_once() {
+        let anchor = 639_398_895_000_000_000_i64;
+        let mut settings = RecorderSettings {
+            schedule_repeat: ScheduleRepeat::Once,
+            schedule_at_ticks: Some(anchor),
+            ..RecorderSettings::default()
+        };
+        let mut last_fired = None;
+        assert!(!check_scheduled_recording_due(
+            &mut settings,
+            &mut last_fired,
+            anchor - 1
+        ));
+        assert!(!check_scheduled_recording_due(
+            &mut settings,
+            &mut last_fired,
+            anchor + schedule::LATE_LIMIT_TICKS + 1
+        ));
+        assert!(check_scheduled_recording_due(
+            &mut settings,
+            &mut last_fired,
+            anchor + 5 * vidshrink_recorder::TICKS_PER_SECOND
+        ));
+        assert_eq!(settings.schedule_repeat, ScheduleRepeat::Off);
+        assert!(settings.schedule_at_ticks.is_none());
+        assert!(!check_scheduled_recording_due(
+            &mut settings,
+            &mut last_fired,
+            anchor + 10 * vidshrink_recorder::TICKS_PER_SECOND
+        ));
     }
 }

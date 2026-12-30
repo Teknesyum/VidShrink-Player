@@ -9,9 +9,12 @@ use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+use vidshrink_core::engine::codec::EncoderAvailability;
 use vidshrink_core::naming::{self, NameDate};
+use vidshrink_ffmpeg::capabilities::Capabilities;
 use vidshrink_ffmpeg::tools::{Cancel, Tools};
 use vidshrink_recorder::app_audio;
+use vidshrink_recorder::arguments::{self, DimensionTarget, ValidationError, ValidationKind};
 use vidshrink_recorder::audio::{
     self, AudioCaptureDevice, AudioCaptureSelection, AudioFilterOptions, AudioSourceRole,
     AudioTrackLayout,
@@ -19,8 +22,10 @@ use vidshrink_recorder::audio::{
 use vidshrink_recorder::desktop::DesktopIconGuard;
 use vidshrink_recorder::devices::{CaptureDeviceList, CaptureDevices, unloaded};
 use vidshrink_recorder::ffmpeg::FfmpegBackend;
+use vidshrink_recorder::hdr::{self, HdrCodecOutcome};
 use vidshrink_recorder::hotkeys;
 use vidshrink_recorder::replay::{self, ReplayRecorder};
+use vidshrink_recorder::schedule::{self, Repeat as ScheduleRepeat, Weekday};
 use vidshrink_recorder::session::{
     Progress, RecordOutcome, RecorderSession, RecordingBackend, State, find_orphan_captures,
     recover_with_cancel,
@@ -29,9 +34,9 @@ use vidshrink_recorder::snapshot;
 use vidshrink_recorder::system_audio::SystemAudioState;
 use vidshrink_recorder::{
     CameraMode, DEFAULT_AUDIO_CODEC, DEFAULT_FPS, DEFAULT_KEYFRAME_SECONDS, DEFAULT_PIXEL_FORMAT,
-    DEFAULT_PRESET, DEFAULT_QUALITY, DEFAULT_VIDEO_CODEC, DdaOutput, HostPlatform,
+    DEFAULT_PRESET, DEFAULT_QUALITY, DEFAULT_VIDEO_CODEC, DdaOutput, HostPlatform, RecorderCapture,
     RecorderContainer, RecorderFrameRateMode, RecorderRateControl, RecorderRegion, RecorderRequest,
-    RecorderScale, RecorderTargetKind, ScreenBounds, arguments,
+    RecorderScale, RecorderTargetKind, ScreenBounds,
 };
 
 use crate::recorder_helpers::{AudioLevelMonitor, RealLevelReader};
@@ -95,6 +100,11 @@ pub struct RecorderSettings {
     pub prompter_size: usize,
     pub prompter_mirror: bool,
     pub prompter_line: bool,
+    pub schedule_repeat: ScheduleRepeat,
+    pub schedule_time: String,
+    pub schedule_day: Weekday,
+    pub schedule_at_ticks: Option<i64>,
+    pub show_magnifier: bool,
 }
 
 impl Default for RecorderSettings {
@@ -144,6 +154,11 @@ impl Default for RecorderSettings {
             prompter_size: 1,
             prompter_mirror: false,
             prompter_line: true,
+            schedule_repeat: ScheduleRepeat::Off,
+            schedule_time: "09:00".to_string(),
+            schedule_day: Weekday::Monday,
+            schedule_at_ticks: None,
+            show_magnifier: false,
         }
     }
 }
@@ -373,6 +388,25 @@ impl RecorderSettings {
         if let Some(v) = obj.get("prompterLine").and_then(|v| v.as_bool()) {
             s.prompter_line = v;
         }
+        if let Some(v) = obj.get("scheduleRepeat").and_then(|v| v.as_str()) {
+            s.schedule_repeat = parse_schedule_repeat(v).unwrap_or(s.schedule_repeat);
+        }
+        if let Some(v) = obj.get("scheduleTime").and_then(|v| v.as_str())
+            && schedule::parse_time(v).is_some()
+        {
+            s.schedule_time = v.trim().to_string();
+        }
+        if let Some(v) = obj.get("scheduleDay").and_then(|v| v.as_str()) {
+            s.schedule_day = parse_weekday(v).unwrap_or(s.schedule_day);
+        }
+        if let Some(v) = obj.get("scheduleAtTicks").and_then(|v| v.as_i64())
+            && v > 0
+        {
+            s.schedule_at_ticks = Some(v);
+        }
+        if let Some(v) = obj.get("showMagnifier").and_then(|v| v.as_bool()) {
+            s.show_magnifier = v;
+        }
         s
     }
 
@@ -391,6 +425,75 @@ impl RecorderSettings {
         }
         default_output_folder(fallback_dir)
     }
+}
+
+fn parse_schedule_repeat(raw: &str) -> Option<ScheduleRepeat> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "off" => Some(ScheduleRepeat::Off),
+        "once" => Some(ScheduleRepeat::Once),
+        "daily" => Some(ScheduleRepeat::Daily),
+        "weekly" => Some(ScheduleRepeat::Weekly),
+        _ => None,
+    }
+}
+
+fn parse_weekday(raw: &str) -> Option<Weekday> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "sunday" => Some(Weekday::Sunday),
+        "monday" => Some(Weekday::Monday),
+        "tuesday" => Some(Weekday::Tuesday),
+        "wednesday" => Some(Weekday::Wednesday),
+        "thursday" => Some(Weekday::Thursday),
+        "friday" => Some(Weekday::Friday),
+        "saturday" => Some(Weekday::Saturday),
+        _ => None,
+    }
+}
+
+fn days_from_civil(year: i32, month: u8, day: u8) -> i64 {
+    let y = i64::from(year) - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = (y - era * 400) as u64;
+    let m = u64::from(month);
+    let d = u64::from(day);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe as i64 - 719_468
+}
+
+fn civil_from_unix_days(z: i64) -> (i32, u8, u8) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(m <= 2);
+    (year as i32, m as u8, d as u8)
+}
+
+pub fn name_date_to_ticks(date: NameDate) -> i64 {
+    let days_since_epoch = days_from_civil(date.year, date.month, date.day) + 719_162;
+    let time_secs =
+        i64::from(date.hour) * 3600 + i64::from(date.minute) * 60 + i64::from(date.second);
+    days_since_epoch * schedule::TICKS_PER_DAY + time_secs * vidshrink_recorder::TICKS_PER_SECOND
+}
+
+pub fn local_wall_clock_ticks() -> i64 {
+    name_date_to_ticks(current_name_date())
+}
+
+pub fn format_schedule_ticks(ticks: i64) -> String {
+    let days = ticks.div_euclid(schedule::TICKS_PER_DAY);
+    let rem_ticks = ticks.rem_euclid(schedule::TICKS_PER_DAY);
+    let mins = rem_ticks / schedule::TICKS_PER_MINUTE;
+    let hour = mins / 60;
+    let minute = mins % 60;
+    let (year, month, day) = civil_from_unix_days(days - 719_162);
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}")
 }
 
 fn parse_target_kind(raw: &str) -> Option<RecorderTargetKind> {
@@ -509,19 +612,22 @@ pub fn next_recording_path(
     name_pattern: Option<&str>,
     window_title: Option<&str>,
 ) -> PathBuf {
-    let ext = arguments::extension(container);
+    let ext = format!(
+        ".{}",
+        arguments::extension(container).trim_start_matches('.')
+    );
     let pattern = name_pattern
         .map(str::trim)
         .filter(|p| !p.is_empty())
         .unwrap_or("kayit_{damga}");
-    let name = naming::recording(pattern, ext, current_name_date(), window_title, |cand| {
+    let name = naming::recording(pattern, &ext, current_name_date(), window_title, |cand| {
         folder.join(cand).exists()
     });
     folder.join(name)
 }
 
 pub fn next_snapshot_path(folder: &Path) -> PathBuf {
-    let name = naming::recording("kare_{damga}", "png", current_name_date(), None, |cand| {
+    let name = naming::recording("kare_{damga}", ".png", current_name_date(), None, |cand| {
         folder.join(cand).exists()
     });
     folder.join(name)
@@ -612,7 +718,7 @@ pub fn build_recorder_request(
             .to_string()
     };
 
-    let request = RecorderRequest {
+    let mut request = RecorderRequest {
         platform,
         target: settings.target,
         fps: settings.fps,
@@ -645,6 +751,10 @@ pub fn build_recorder_request(
             .flatten(),
         ..RecorderRequest::default()
     };
+    if platform == HostPlatform::Windows && hdr::ddagrab_target(&request).is_some() {
+        let (chosen, _) = hdr::choose_capture(request, true);
+        request = chosen;
+    }
 
     let output = next_recording_path(
         output_dir,
@@ -664,22 +774,25 @@ pub fn build_recorder_request(
     Ok((request, output))
 }
 
-pub fn localize_validation_error(raw: &str) -> String {
-    let lower = raw.to_ascii_lowercase();
-    if lower.contains("audio-only recording needs at least one audio input") {
-        crate::i18n::tr("rust.ui.recorder.val_audio_needed")
-    } else if lower.contains("audio-only recording cannot be written to gif") {
-        crate::i18n::tr("rust.ui.recorder.val_audio_no_gif")
-    } else if lower.contains("window title") {
-        crate::i18n::tr("rust.ui.recorder.val_window_required")
-    } else if lower.contains("device") && lower.contains("required") {
-        crate::i18n::tr("rust.ui.recorder.val_device_required")
-    } else if lower.contains("even") {
-        crate::i18n::tr("recorder.target.region-hint")
-    } else if lower.contains("frame rate") {
-        crate::i18n::tr("rust.ui.recorder.val_fps_invalid")
-    } else {
-        crate::i18n::tr_fmt("recorder.error.invalid", &[raw])
+pub fn localize_validation_error(err: &ValidationError) -> String {
+    match err.kind {
+        ValidationKind::AudioInputRequired => crate::i18n::tr("rust.ui.recorder.val_audio_needed"),
+        ValidationKind::AudioOnlyGif => crate::i18n::tr("rust.ui.recorder.val_audio_no_gif"),
+        ValidationKind::WindowTitleRequired | ValidationKind::WindowIdRequired => {
+            crate::i18n::tr("rust.ui.recorder.val_window_required")
+        }
+        ValidationKind::DeviceRequired | ValidationKind::WebcamDeviceRequired => {
+            crate::i18n::tr("rust.ui.recorder.val_device_required")
+        }
+        ValidationKind::OddDimensions(
+            DimensionTarget::Region | DimensionTarget::OutputScale | DimensionTarget::WindowCrop,
+        ) => crate::i18n::tr("recorder.target.region-hint"),
+        ValidationKind::FrameRateNonPositive
+        | ValidationKind::FrameRateTooHigh
+        | ValidationKind::GifFrameRateTooHigh => {
+            crate::i18n::tr("rust.ui.recorder.val_fps_invalid")
+        }
+        _ => crate::i18n::tr_fmt("recorder.error.invalid", &[err.message()]),
     }
 }
 
@@ -708,6 +821,7 @@ pub struct RecorderSnapshot {
     pub system_audio_state: Option<SystemAudioState>,
     pub devices: CaptureDeviceList,
     pub devices_loading: bool,
+    pub dda_outputs: Vec<DdaOutput>,
     pub camera_modes: Vec<CameraMode>,
     pub last_result: Option<FinishedRecording>,
     pub last_snapshot_path: Option<PathBuf>,
@@ -734,6 +848,7 @@ impl Default for RecorderSnapshot {
             system_audio_state: None,
             devices: unloaded(HostPlatform::current()),
             devices_loading: false,
+            dda_outputs: Vec::new(),
             camera_modes: Vec::new(),
             last_result: None,
             last_snapshot_path: None,
@@ -828,6 +943,63 @@ enum WorkerCommand {
     Shutdown,
 }
 
+pub type SettleCapture = fn(RecorderRequest) -> (RecorderRequest, Option<&'static str>);
+
+const DDAGRAB_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn settle_capture(request: RecorderRequest) -> (RecorderRequest, Option<&'static str>) {
+    let tools = Tools::locate(None).ok();
+    settle_capture_with(
+        request,
+        |args| {
+            tools.as_ref().is_some_and(|tools| {
+                vidshrink_ffmpeg::tools::run(
+                    &tools.ffmpeg,
+                    args,
+                    Some(DDAGRAB_PROBE_TIMEOUT),
+                    &Cancel::default(),
+                )
+                .is_ok_and(|done| done.code == 0)
+            })
+        },
+        |request| {
+            let caps = tools
+                .as_ref()
+                .and_then(|tools| Capabilities::load(tools, &Cancel::default()).ok());
+            hdr::with_hdr_codec(request, |codec| {
+                caps.as_ref()
+                    .is_some_and(|caps| caps.works_as_encoder(codec))
+            })
+        },
+    )
+}
+
+fn settle_capture_with(
+    request: RecorderRequest,
+    ddagrab_works: impl FnOnce(&[String]) -> bool,
+    pick_codec: impl FnOnce(RecorderRequest) -> (RecorderRequest, HdrCodecOutcome),
+) -> (RecorderRequest, Option<&'static str>) {
+    if request.capture != RecorderCapture::Ddagrab {
+        return (request, None);
+    }
+    let works = arguments::build_ddagrab_probe(&request).is_ok_and(|args| ddagrab_works(&args));
+    if !works {
+        let (request, _) = hdr::choose_capture(request, false);
+        let note = if hdr::hdr_on_gdigrab(&request) {
+            "recorder.capture.fallback-hdr"
+        } else {
+            "recorder.capture.fallback-unavailable"
+        };
+        return (request, Some(note));
+    }
+    if !hdr::hdr_capture(&request) {
+        return (request, None);
+    }
+    let (request, outcome) = pick_codec(request);
+    let note = (outcome == HdrCodecOutcome::NoHevc).then_some("recorder.capture.hdr-no-hevc");
+    (request, note)
+}
+
 pub struct RecorderWorker {
     tx: mpsc::Sender<WorkerCommand>,
     snapshot: Arc<Mutex<RecorderSnapshot>>,
@@ -845,6 +1017,7 @@ impl RecorderWorker {
             },
             |backend, probe, cancel| backend.probe(probe, cancel),
             hide_real_icons,
+            settle_capture,
             SHUTDOWN_DELIVER_TIMEOUT,
         )
     }
@@ -859,13 +1032,20 @@ impl RecorderWorker {
             + Sync
             + 'static,
     {
-        Self::spawn_with_hooks(make_backend, probe_fn, |_| None, SHUTDOWN_DELIVER_TIMEOUT)
+        Self::spawn_with_hooks(
+            make_backend,
+            probe_fn,
+            |_| None,
+            |request| (request, None),
+            SHUTDOWN_DELIVER_TIMEOUT,
+        )
     }
 
     pub fn spawn_with_hooks<B, F, P, G>(
         make_backend: F,
         probe_fn: P,
         hide_icons: G,
+        settle: SettleCapture,
         shutdown_timeout: Duration,
     ) -> Self
     where
@@ -895,6 +1075,7 @@ impl RecorderWorker {
                     Arc::new(make_backend),
                     Arc::new(probe_fn),
                     hide_icons,
+                    settle,
                     shutdown_timeout,
                 );
             })
@@ -1087,6 +1268,7 @@ fn worker_loop<B, F, P, G>(
     make_backend: Arc<F>,
     probe_fn: Arc<P>,
     hide_icons: G,
+    settle: SettleCapture,
     shutdown_timeout: Duration,
 ) where
     B: RecordingBackend + Send + 'static,
@@ -1165,8 +1347,10 @@ fn worker_loop<B, F, P, G>(
                                 std::process::id() as i32,
                                 remembered_system_audio.as_deref(),
                             );
+                            let dda_outputs = crate::recorder_targets::enumerate_dda_outputs();
                             let mut s = snap_bg.lock().unwrap_or_else(|e| e.into_inner());
                             s.devices = list;
+                            s.dda_outputs = dda_outputs;
                             s.devices_loading = false;
                         });
                 }
@@ -1212,8 +1396,9 @@ fn worker_loop<B, F, P, G>(
                     if hide_desktop_icons && let Some(ref state_path) = icon_state_path {
                         icon_guard = hide_icons(state_path);
                     }
+                    let (request, capture_note) = settle(*request);
                     match make_backend()
-                        .and_then(|backend| RecorderSession::start(backend, *request, &output))
+                        .and_then(|backend| RecorderSession::start(backend, request, &output))
                     {
                         Ok(mut started) => {
                             started.title_chapters(chapter_title_fmt);
@@ -1227,7 +1412,7 @@ fn worker_loop<B, F, P, G>(
                             s.progress = prog;
                             s.system_audio_state = sys_state;
                             s.last_error = None;
-                            s.status_note = None;
+                            s.status_note = capture_note.map(crate::i18n::tr);
                             s.marks_count = 0;
                             s.mic_open = false;
                         }
@@ -1384,6 +1569,7 @@ fn worker_loop<B, F, P, G>(
                         let _ = prev.stop();
                     }
                     let _ = fs::create_dir_all(&folder);
+                    let (request, _) = settle(*request);
                     match make_backend()
                         .and_then(|b| ReplayRecorder::start(b, &request, &folder, seconds))
                     {
@@ -1819,6 +2005,34 @@ mod tests {
     }
 
     #[test]
+    fn unusable_desktop_duplication_falls_back_before_recording() {
+        let request = RecorderRequest {
+            platform: HostPlatform::Windows,
+            target: RecorderTargetKind::Region,
+            region: Some(RecorderRegion {
+                x: 0,
+                y: 0,
+                width: 640,
+                height: 480,
+            }),
+            dda_outputs: vec![DdaOutput {
+                width: 1920,
+                height: 1080,
+                ..DdaOutput::default()
+            }],
+            ..RecorderRequest::default()
+        };
+        let (chosen, _) = hdr::choose_capture(request, true);
+        assert_eq!(chosen.capture, RecorderCapture::Ddagrab);
+        let keep = |r| (r, HdrCodecOutcome::Unchanged);
+        let (kept, note) = settle_capture_with(chosen.clone(), |_| true, keep);
+        assert_eq!((kept.capture, note), (RecorderCapture::Ddagrab, None));
+        let (fallen, note) = settle_capture_with(chosen, |_| false, keep);
+        assert_eq!(fallen.capture, RecorderCapture::Gdigrab);
+        assert_eq!(note, Some("recorder.capture.fallback-unavailable"));
+    }
+
+    #[test]
     fn worker_fake_backend_start_pause_resume_finish() {
         let dir = temp_rec_dir("flow");
         let output = dir.join("out.mp4");
@@ -2158,6 +2372,7 @@ mod tests {
                 move || Ok(backend.clone()),
                 |_, _, _| None,
                 move |_| Some(Box::new(FakeGuard(Arc::clone(&restores_cb))) as Box<dyn IconGuard>),
+                |request| (request, None),
                 Duration::from_secs(2),
             );
             worker.start(
@@ -2248,6 +2463,7 @@ mod tests {
             || Ok(SlowDeliverBackend),
             |_, _, _| None,
             |_| None,
+            |request| (request, None),
             Duration::from_millis(150),
         );
         worker.start(
@@ -2272,5 +2488,154 @@ mod tests {
             "timed-out shutdown must leave orphan capture recoverable"
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validation_errors_translate_by_kind_not_message() {
+        let cases = [
+            (
+                RecorderRequest {
+                    target: RecorderTargetKind::AudioOnly,
+                    container: RecorderContainer::Gif,
+                    ..sample_request()
+                },
+                "out.gif",
+                vec![
+                    ValidationKind::AudioOnlyGif,
+                    ValidationKind::AudioInputRequired,
+                ],
+            ),
+            (
+                RecorderRequest {
+                    target: RecorderTargetKind::Window,
+                    window_title: None,
+                    ..sample_request()
+                },
+                "out.mp4",
+                vec![ValidationKind::WindowTitleRequired],
+            ),
+            (
+                RecorderRequest {
+                    target: RecorderTargetKind::Device,
+                    device: None,
+                    ..sample_request()
+                },
+                "out.mp4",
+                vec![ValidationKind::DeviceRequired],
+            ),
+            (
+                RecorderRequest {
+                    target: RecorderTargetKind::Region,
+                    region: Some(RecorderRegion {
+                        x: 0,
+                        y: 0,
+                        width: 101,
+                        height: 100,
+                    }),
+                    ..sample_request()
+                },
+                "out.mp4",
+                vec![ValidationKind::OddDimensions(DimensionTarget::Region)],
+            ),
+            (
+                RecorderRequest {
+                    fps: 0,
+                    ..sample_request()
+                },
+                "out.mp4",
+                vec![ValidationKind::FrameRateNonPositive],
+            ),
+        ];
+
+        for (req, path, expected_kinds) in cases {
+            let errs = arguments::validate(&req, path);
+            for expected in expected_kinds {
+                let err = errs
+                    .iter()
+                    .find(|e| e.kind == expected)
+                    .expect("expected validation kind");
+                let text = localize_validation_error(err);
+                assert!(!text.is_empty());
+                assert_ne!(text, err.message());
+            }
+        }
+    }
+
+    #[test]
+    fn hdr_dda_output_selects_ddagrab_and_carries_sdr_white_nits() {
+        let settings = RecorderSettings {
+            target: RecorderTargetKind::Screen,
+            screen_index: 0,
+            hdr_to_sdr: true,
+            ..RecorderSettings::default()
+        };
+        let screens = vec![ScreenBounds {
+            index: 0,
+            x: 0,
+            y: 0,
+            width: 3840,
+            height: 2160,
+        }];
+        let dda = vec![DdaOutput {
+            index: 0,
+            x: 0,
+            y: 0,
+            width: 3840,
+            height: 2160,
+            hdr: true,
+            sdr_white_nits: Some(240.0),
+            display: None,
+        }];
+        let devices = unloaded(HostPlatform::current());
+        let dir = temp_rec_dir("hdr-sdr-white");
+        let (req, _) =
+            build_recorder_request(&settings, &devices, &screens, &dda, &dir).expect("valid");
+        assert_eq!(hdr::sdr_white(&req), 240.0);
+        if HostPlatform::current() == HostPlatform::Windows {
+            assert_eq!(req.capture, vidshrink_recorder::RecorderCapture::Ddagrab);
+            let args =
+                arguments::build(&req, &dir.join("out.mp4").to_string_lossy()).expect("args");
+            assert!(
+                args.iter().any(|a| a.contains("ddagrab=")),
+                "expected ddagrab input with HDR screen: {args:?}"
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn schedule_wall_clock_and_repeat_roundtrip() {
+        let now = name_date_to_ticks(NameDate {
+            year: 2026,
+            month: 12,
+            day: 31,
+            hour: 10,
+            minute: 15,
+            second: 0,
+        });
+        assert_eq!(format_schedule_ticks(now), "2026-12-31 10:15");
+        let t = schedule::parse_time("14:30").expect("valid time");
+        let anchor = schedule::first(now, t, ScheduleRepeat::Daily, Weekday::Thursday)
+            .expect("first anchor");
+        assert_eq!(format_schedule_ticks(anchor), "2026-12-31 14:30");
+        let at_fire = anchor + 15 * vidshrink_recorder::TICKS_PER_SECOND;
+        let due = schedule::latest(anchor, ScheduleRepeat::Daily, at_fire).expect("due");
+        assert!(at_fire - due <= schedule::LATE_LIMIT_TICKS);
+        let next = schedule::upcoming(anchor, ScheduleRepeat::Daily, at_fire).expect("next");
+        assert_eq!(format_schedule_ticks(next), "2027-01-01 14:30");
+
+        let json = r#"{
+            "scheduleRepeat": "Weekly",
+            "scheduleTime": "21:45",
+            "scheduleDay": "Friday",
+            "scheduleAtTicks": 639398895000000000,
+            "showMagnifier": true
+        }"#;
+        let parsed = RecorderSettings::parse_json(json);
+        assert_eq!(parsed.schedule_repeat, ScheduleRepeat::Weekly);
+        assert_eq!(parsed.schedule_time, "21:45");
+        assert_eq!(parsed.schedule_day, Weekday::Friday);
+        assert_eq!(parsed.schedule_at_ticks, Some(639_398_895_000_000_000));
+        assert!(parsed.show_magnifier);
     }
 }
