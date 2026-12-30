@@ -56,6 +56,6 @@ fn yoklama_csharp_ile_ayni() {
         farkli.len(),
         farkli[..farkli.len().min(4)].join("\n")
     );
-    assert_eq!(toplam, 400);
+    assert_eq!(toplam, 480);
     assert!(hatali > 20 && hatali < 200, "{hatali}");
 }

@@ -19,6 +19,7 @@ pub mod preset_files;
 pub mod probes;
 pub mod queue;
 pub mod runner;
+pub mod sources;
 pub mod thumbnails;
 pub mod tools;
 pub mod trimmer;

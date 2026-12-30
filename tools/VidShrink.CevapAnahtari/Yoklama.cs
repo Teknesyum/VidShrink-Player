@@ -10,6 +10,7 @@ namespace VidShrink.CevapAnahtari;
 internal static partial class Program
 {
     private const int YoklamaSayisi = 400;
+    private const int ProgramSayisi = 80;
     private const int KirpmaSayisi = 600;
     private const int Hdr10ArtiSayisi = 200;
 
@@ -169,7 +170,8 @@ internal static partial class Program
             if (!Path.GetFullPath(ToolLocator.Ffprobe).Equals(Path.GetFullPath(sahteler[0]), StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException($"sahte ffprobe secilmedi: {ToolLocator.Ffprobe}");
             var r = new Random(20261225);
-            var girdiler = Enumerable.Range(0, YoklamaSayisi).Select(_ => (Girdi: YoklamaGirdisi(r), Ses: r.Next(2) == 0)).ToArray();
+            var girdiler = Enumerable.Range(0, YoklamaSayisi).Select(_ => (Girdi: YoklamaGirdisi(r), Ses: r.Next(2) == 0))
+                .Concat(Enumerable.Range(0, ProgramSayisi).Select(_ => (Girdi: ProgramGirdisi(r), Ses: r.Next(2) == 0))).ToArray();
             var satirlar = new object[girdiler.Length];
             Parallel.For(0, girdiler.Length, new ParallelOptions { MaxDegreeOfParallelism = 4 }, i =>
             {

@@ -525,3 +525,18 @@ Denenmeyen: gerçek OpenSubtitles hesabı ve sunucusu, macOS. Bağlı olmayan: `
 C#'tan bilerek ayrılan yer: adlı liste işlemleri boş dönmek yerine nedenini söylüyor (ad geçersiz, liste boş, ad dolu, bulunamadı).
 
 Arayüzde bağlı değil: `vidshrink-app` içindeki `playlist.rs` kendi kısa listesini kullanıyor, bu modüle geçmeli. Dosya işlemleri testi Linux'ta CI'da koşuyor; macOS denenmedi.
+
+### Kaynak parçaları (`claude/tur18`)
+
+- `vidshrink_core::titles`: DVD, Blu-ray ve TS başlıkları, ana içerik ve süre süzgeci. `ffprobe` yoklaması başlıkları artık `MediaInfo.titles` içinde veriyor.
+- `vidshrink_core::image_sequence` ve `vidshrink_ffmpeg::sources`: resim dizisini tanıma, klasör bırakma, diziyi video gibi açma.
+- `vidshrink_core::manual_crop`: ekranda çizilen kırpma çerçevesi, taşıma, kaynak pikseline çevirme.
+- `vidshrink_core::loudness` ve `sources::measure_loudness`: ses yüksekliği ölçümü.
+- `vidshrink_core::media_report`: dosya bilgisi penceresinin metni, 42 dilin sayı biçimiyle.
+- `vidshrink_core::reservations`: aynı anda koşan iki işin aynı çıktı adını almaması.
+
+491 yeni örnek ve 80 başlıklı yoklama örneği C# ile aynı sonucu veriyor; önceki 400 yoklama satırı değişmedi.
+
+C#'tan bilerek ayrılan yer: C#'ın istisna fırlattığı iki girdide Rust çökmüyor (Latin dışı rakamlı dosya adı, çerçevenin dışına taşan kırpmayı taşıma).
+
+Bağlı olmayan: arayüz, komut satırındaki `--title` ailesi, çıktıya kaynağın tarihini taşıma (`KaynakTarihi`).

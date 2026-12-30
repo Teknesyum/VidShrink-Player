@@ -10,6 +10,7 @@ use vidshrink_core::sayi::yuvarla;
 use vidshrink_core::subtitles::foreign_audio::{
     ForeignAudioOutcome, ForeignAudioPick, decide, flagged,
 };
+use vidshrink_core::titles::SourceTitle;
 
 use crate::tools::{Cancel, Captured, ToolError, Tools, run};
 
@@ -129,10 +130,12 @@ pub fn probe_with(
         start_seconds: float(format, "start_time").unwrap_or(0.0),
         ..MediaInfo::default()
     };
+    let counts = (common.streams.len(), common.chapters.len());
     let Some(v) = video else {
         return Ok(MediaInfo {
             video_codec: "none".to_owned(),
             is_audio_only: true,
+            titles: titles(&root, duration, (0, 0), counts),
             ..common
         });
     };
@@ -153,9 +156,10 @@ pub fn probe_with(
     let has_hdr10_plus = is_hdr && first_frame_has_hdr10_plus(path, int(v, "index"), runner)?;
     let quarter = quarter_turn(v);
     let turned = |(a, b): (i32, i32)| if quarter { (b, a) } else { (a, b) };
-    let (width, height) = turned((int(v, "width").unwrap_or(0), int(v, "height").unwrap_or(0)));
+    let (width, height) = display_size(v);
     let (par_num, par_den) = turned(pixel_aspect(v));
     let field_order = owned(v, "field_order");
+    let titles = titles(&root, duration, (width, height), counts);
     Ok(MediaInfo {
         width,
         height,
@@ -188,6 +192,7 @@ pub fn probe_with(
         video_extradata_hash: owned(v, "extradata_hash"),
         video_delay_frames: int(v, "has_b_frames").unwrap_or(0),
         streams,
+        titles,
         ..common
     })
 }
@@ -368,6 +373,68 @@ fn inventory(streams: &[Value], duration: f64) -> Vec<SourceStream> {
         });
     }
     all
+}
+
+fn titles(
+    root: &Value,
+    duration: f64,
+    (width, height): (i32, i32),
+    (stream_count, chapter_count): (usize, usize),
+) -> Vec<SourceTitle> {
+    let found: Vec<SourceTitle> = list(root, "programs")
+        .iter()
+        .filter_map(|program| {
+            let number = int(program, "program_id")?;
+            let streams = list(program, "streams");
+            let longest = streams
+                .iter()
+                .filter_map(|s| float(s, "duration"))
+                .fold(0.0, f64::max);
+            let (width, height) = streams
+                .iter()
+                .filter(|s| {
+                    text(s, "codec_type") == Some("video") && !disposition(s, "attached_pic")
+                })
+                .map(display_size)
+                .fold((0, 0), |kept, size| if kept.0 > 0 { kept } else { size });
+            let stream_indexes: Vec<i32> = streams.iter().filter_map(|s| int(s, "index")).collect();
+            Some(SourceTitle {
+                number,
+                duration_seconds: if longest > 0.0 { longest } else { duration },
+                width,
+                height,
+                stream_count: stream_indexes.len() as i32,
+                chapter_count: 0,
+                label: program.get("tags").and_then(|t| owned(t, "service_name")),
+                stream_indexes,
+            })
+        })
+        .collect();
+    if found.len() > 1 {
+        return found;
+    }
+    vec![SourceTitle {
+        number: 1,
+        duration_seconds: duration,
+        width,
+        height,
+        stream_count: stream_count as i32,
+        chapter_count: chapter_count as i32,
+        label: None,
+        stream_indexes: Vec::new(),
+    }]
+}
+
+fn display_size(stream: &Value) -> (i32, i32) {
+    let size = (
+        int(stream, "width").unwrap_or(0),
+        int(stream, "height").unwrap_or(0),
+    );
+    if quarter_turn(stream) {
+        (size.1, size.0)
+    } else {
+        size
+    }
 }
 
 fn chapter_marks(chapters: Option<&Value>) -> Vec<ChapterMark> {
