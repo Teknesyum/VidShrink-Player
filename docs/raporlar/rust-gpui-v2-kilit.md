@@ -412,3 +412,23 @@ Kod okundu, 2. madde ölçüldü. Üç düzeltme birleşmeden önce gerekir:
 3. **Kapanırken son düzenleme kayboluyor.** Otomatik kayıt `AUTOSAVE_DELAY` bekliyor, kapanışta bekleyen kayıt yazılmıyor. Beklenen: pencere kapanırken ve kaynak değişirken bekleyen proje yazılır.
 
 Küçükler: `EditorExportHandle` düşünce iş iptal olmuyor; ffmpeg yokken testler sessizce geçiyor, `SKIPPED` yazmalı.
+
+### `codex/oturum` denetimi (`7b5fd03a1`)
+
+Kod C# karşılığıyla satır satır okundu. Hiçbir arayüz henüz kullanmadığı için birleştirildi; düzeltmeler üstüne gelir. Raporda düştüğü yazılan iki `vidshrink-update` testi bu makinede geçiyor.
+
+1. **Uzun kayıt teslim edilemiyor.** `session.rs`, `DELIVER` = 60 saniye. Bütün teslim komutları (parça birleştirme, `+faststart` ile taşıma, bölüm yazımı, GIF çevirisi, kurtarma) bu sınıra bağlı. Onlarca GB'lık kayıt ya da birkaç dakikalık GIF bu sürede bitmeyebilir; yeniden denemek ve `recover` da aynı sınıra takılır. C# tarafında sınır yok. Beklenen: teslimde toplam süre sınırı olmaz, iptal edilebilir.
+2. **Anında tekrar son saniyeleri kaybediyor.** `ReplayRecorder::save` süren parçayı dışarıda bırakıyor; olaydan hemen sonra basılınca son 0-2 saniye dosyada yok, ilk iki saniyede de hata dönüyor. C# süren parçayı da kopyalar. Beklenen: süren parçanın o ana kadar yazılan kısmı da eklenir, boyu ve zamanı değişti diye reddedilmez.
+3. **İşaret numarası farklı.** `mark()` toplam işaret sayısını döndürüyor (ilk işarette 1); C# o parçadaki bölüm numarasını döndürüyor (ilk işarette 2).
+4. **Çöken kayıtta teslim yok.** `finish` ffmpeg hata koduyla kapandıysa yalnız hata veriyor; C# izlenebilir kısmı `Partial` olarak teslim ediyor. Oturum yaşadığı sürece kilidi tuttuğundan aynı süreçten `recover` da çalışmaz. Beklenen: `finish` kısmi sonucu teslim eder ve bunu sonuçta bildirir.
+5. **Boş klasör kalıyor.** `recover` son parçayı da alınca `.vidshrink-record-*` klasörü kullanıcının klasöründe duruyor.
+
+Taşınmamış olanlar: Windows sistem sesi (`LoopbackFeed.cs`, `SystemAudioCapture`), bas-konuş (`SetMicrophone`), ekran görüntüsü (`CaptureAsync`, `DeviceFrame`).
+
+Codex'in beklediği süreç katmanı `vidshrink_ffmpeg::live::Live`: borulu stdin (`write`), sürekli boşaltılan iki çıktı, `q` ile kapanış (`finish`), süre sınırlı `wait` ve `abort`, Windows'ta uygulamayla birlikte kapanma. `finish` süre dolunca `None` döner, süreci kendisi öldürmez; ardından `abort` çağrılır.
+
+### Sıradaki işler
+
+- **Codex, `codex/kayit-ses` (`origin/rust/v2` üstünden):** yukarıdaki beş düzeltme; `Live` ile üretim `RecordingBackend` ve `DeviceProbe` bağdaştırıcısı; sonra sistem sesi, bas-konuş ve ekran görüntüsü.
+- **Antigravity:** `ag/duzenleyici` düzeltmeleri, 7.6, ardından Kaydedici sekmesi (`docs/olcumler/rust-kaydedici-arayuz.md`; bağdaştırıcı birleşince başlar).
+- **Claude:** yayın hattı.
