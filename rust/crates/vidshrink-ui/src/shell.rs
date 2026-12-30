@@ -137,6 +137,10 @@ fn sp(v: f32) -> gpui::Rems {
 pub struct TitleBarProps<'a> {
     pub active_tab: AppTab,
     pub version: &'a str,
+    pub tab_labels: [&'a str; 6],
+    pub window_labels: [&'a str; 3],
+    pub rtl: bool,
+    pub update_badge: Option<&'a str>,
     pub media_name: Option<&'a str>,
     pub is_maximized: bool,
     pub offset_y: f32,
@@ -149,23 +153,26 @@ pub fn render_title_bar<V: 'static>(
     props: TitleBarProps<'_>,
     on_select_tab: impl Fn(&mut V, AppTab, &mut Window, &mut Context<V>) + Clone + 'static,
     on_pointer_hover: impl Fn(&mut V, bool, &mut Window, &mut Context<V>) + Clone + 'static,
+    on_click_version: impl Fn(&mut V, &mut Window, &mut Context<V>) + Clone + 'static,
     cx: &mut Context<V>,
 ) -> AnyElement {
     let pal = palette();
     let mut tabs_row = div()
         .flex()
-        .flex_row()
+        .when(props.rtl, |el| el.flex_row_reverse())
+        .when(!props.rtl, |el| el.flex_row())
         .items_center()
         .flex_shrink_0()
         .gap(px(tema::SPACE_1));
 
-    for tab in AppTab::ALL {
+    for (idx, tab) in AppTab::ALL.into_iter().enumerate() {
         let is_active = tab == props.active_tab;
+        let label = props.tab_labels[idx];
         let handler = on_select_tab.clone();
         let mut btn = div()
             .id(SharedString::from(format!("tab-{}", tab.label())))
             .role(Role::Tab)
-            .aria_label(tab.label())
+            .aria_label(SharedString::from(label.to_string()))
             .aria_selected(is_active)
             .px(px(tema::SPACE_2 + tema::SPACE_1 * 0.5))
             .py(px(tema::SPACE_1))
@@ -192,7 +199,7 @@ pub fn render_title_bar<V: 'static>(
             } else {
                 pal.transparent.to_hsla()
             })
-            .child(tab.label());
+            .child(SharedString::from(label.to_string()));
 
         if props.interactive {
             btn = btn
@@ -222,6 +229,33 @@ pub fn render_title_bar<V: 'static>(
                 .bg(pal.on_renk_1.to_hsla()),
         );
 
+    let mut version_btn = div()
+        .id("btn-titlebar-version")
+        .role(Role::Button)
+        .aria_label(SharedString::from(props.version.to_string()))
+        .px(px(tema::SPACE_1))
+        .py(px(2.0))
+        .rounded(px(4.0))
+        .text_size(sp(tema::FONT_SIZE_1 - 3.0))
+        .text_color(if props.update_badge.is_some() {
+            pal.renk_1.to_hsla()
+        } else {
+            pal.text_muted.to_hsla()
+        })
+        .child(SharedString::from(match props.update_badge {
+            Some(badge) => format!("{} · {badge}", props.version),
+            None => props.version.to_string(),
+        }));
+    if props.interactive {
+        let ver_click = on_click_version.clone();
+        version_btn = version_btn
+            .cursor_pointer()
+            .hover(move |s| s.text_color(pal.renk_1.to_hsla()))
+            .on_click(cx.listener(move |this, _ev, window, cx| {
+                ver_click(this, window, cx);
+            }));
+    }
+
     let brand = div()
         .flex()
         .flex_row()
@@ -239,12 +273,7 @@ pub fn render_title_bar<V: 'static>(
                 .child(div().text_color(pal.text_body.to_hsla()).child("Vid"))
                 .child(div().text_color(pal.renk_2_text.to_hsla()).child("Shrink")),
         )
-        .child(
-            div()
-                .text_size(sp(tema::FONT_SIZE_1 - 3.0))
-                .text_color(pal.text_muted.to_hsla())
-                .child(SharedString::from(props.version.to_string())),
-        );
+        .child(version_btn);
 
     let media_label = props.media_name.filter(|s| !s.is_empty()).map(|name| {
         div()
@@ -267,7 +296,7 @@ pub fn render_title_bar<V: 'static>(
     let mut min_btn = div()
         .id("win-min")
         .role(Role::Button)
-        .aria_label("Küçült")
+        .aria_label(SharedString::from(props.window_labels[0].to_string()))
         .w(px(control_w))
         .h_full()
         .flex()
@@ -282,11 +311,7 @@ pub fn render_title_bar<V: 'static>(
     let mut max_btn = div()
         .id("win-max")
         .role(Role::Button)
-        .aria_label(if props.is_maximized {
-            "Pencere Boyutuna Döndür"
-        } else {
-            "Ekranı Kapla"
-        })
+        .aria_label(SharedString::from(props.window_labels[1].to_string()))
         .w(px(control_w))
         .h_full()
         .flex()
@@ -330,7 +355,7 @@ pub fn render_title_bar<V: 'static>(
     let mut close_btn = div()
         .id("win-close")
         .role(Role::Button)
-        .aria_label("Kapat")
+        .aria_label(SharedString::from(props.window_labels[2].to_string()))
         .w(px(control_w + tema::SPACE_1 * 0.5))
         .h_full()
         .flex()
@@ -374,7 +399,8 @@ pub fn render_title_bar<V: 'static>(
         .pl(px(tema::SPACE_3))
         .opacity(props.visibility)
         .flex()
-        .flex_row()
+        .when(props.rtl, |el| el.flex_row_reverse())
+        .when(!props.rtl, |el| el.flex_row())
         .items_center()
         .gap(px(tema::SPACE_3))
         .child(brand)

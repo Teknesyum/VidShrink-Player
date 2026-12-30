@@ -111,6 +111,39 @@ impl VidShrinkApp {
         cx.notify();
     }
 
+    pub(super) fn select_language(&mut self, code: Option<String>, cx: &mut Context<Self>) {
+        self.settings.language = code;
+        self.strings = UiStrings::load_for(self.settings.language.as_deref());
+        self.persist_settings();
+        self.show_osd(format!(
+            "{}: {}",
+            self.strings.t("main.language.name"),
+            self.strings.code()
+        ));
+        cx.notify();
+    }
+
+    pub(super) fn trigger_update_action(&mut self, cx: &mut Context<Self>) {
+        let snap = self.update_ui.snapshot();
+        if snap.ready {
+            match self.update_ui.apply_ready() {
+                Ok(ver) => {
+                    self.show_osd(format!("{} ({ver})", self.strings.t("main.update.applied")));
+                }
+                Err(err) => {
+                    self.show_osd(format!("{}: {err}", self.strings.t("main.update.failed")));
+                }
+            }
+        } else if snap.busy {
+            self.update_ui.cancel();
+            self.show_osd(self.strings.t("main.update.cancelled"));
+        } else {
+            self.update_ui.check_and_stage();
+            self.show_osd(self.strings.t("main.update.checking"));
+        }
+        cx.notify();
+    }
+
     pub(super) fn render_settings_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let pal = palette();
         let hw_mode = if self.hwdec == HardwareDecoding::No {
@@ -403,6 +436,155 @@ impl VidShrinkApp {
             )
             .child(light_chips);
 
+        let current_lang = self.strings.code();
+        let all_langs = UiStrings::all_languages();
+        let mut lang_chips = div().flex().flex_row().flex_wrap().gap(px(tema::SPACE_1));
+        for (idx, lang) in all_langs.iter().enumerate() {
+            let code = lang.code;
+            let active = current_lang == code;
+            let label_text = lang.label.clone();
+            lang_chips = lang_chips.child(
+                div()
+                    .id(("lang-pick", idx))
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(label_text.clone()))
+                    .cursor_pointer()
+                    .px(px(tema::SPACE_2))
+                    .py(px(4.0))
+                    .rounded(px(tema::RADIUS))
+                    .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                    .bg(if active {
+                        pal.renk_1.to_hsla()
+                    } else {
+                        pal.surface.to_hsla()
+                    })
+                    .text_color(if active {
+                        pal.on_renk_1.to_hsla()
+                    } else {
+                        pal.text_body.to_hsla()
+                    })
+                    .border_1()
+                    .border_color(if active {
+                        pal.renk_1.to_hsla()
+                    } else {
+                        pal.border_decorative.to_hsla()
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_language(Some(code.to_string()), cx);
+                    }))
+                    .child(SharedString::from(label_text)),
+            );
+        }
+
+        let lang_section = div()
+            .p(px(tema::SPACE_3))
+            .rounded(px(tema::RADIUS))
+            .bg(pal.panel.to_hsla())
+            .border_1()
+            .border_color(pal.border_default.to_hsla())
+            .flex()
+            .flex_col()
+            .gap(px(tema::SPACE_2))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(tema::SPACE_2))
+                    .child(
+                        div()
+                            .text_size(sp(tema::FONT_SIZE_2))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text_body.to_hsla())
+                            .child(SharedString::from(format!(
+                                "{} ({} · {}){}",
+                                self.strings.t("main.language.name"),
+                                current_lang,
+                                all_langs.len(),
+                                if self.strings.is_rtl() { " · RTL" } else { "" }
+                            ))),
+                    )
+                    .child(action_button(
+                        "lang-follow-sys",
+                        "Sistem Dili",
+                        self.settings.language.is_none(),
+                        cx.listener(|this, _, _, cx| this.select_language(None, cx)),
+                    )),
+            )
+            .child(lang_chips);
+
+        let update_snap = self.update_ui.snapshot();
+        let update_status_text = if let Some(ref err) = update_snap.error {
+            format!("{}: {err}", self.strings.t("main.update.failed"))
+        } else if update_snap.ready {
+            format!(
+                "{} ({})",
+                self.strings.t("main.update.ready"),
+                update_snap.found_version.as_deref().unwrap_or("")
+            )
+        } else if update_snap.busy {
+            format!(
+                "{} %{:.0}",
+                self.strings.t("main.update.downloading"),
+                (update_snap.fraction * 100.0).clamp(0.0, 100.0)
+            )
+        } else if update_snap.badge == Some(BadgeState::UpToDate) {
+            self.strings.t("main.update.current")
+        } else if update_snap.badge == Some(BadgeState::Offline) {
+            self.strings.t("main.update.offline")
+        } else {
+            self.app_version.clone()
+        };
+
+        let update_section = div()
+            .p(px(tema::SPACE_3))
+            .rounded(px(tema::RADIUS))
+            .bg(pal.panel.to_hsla())
+            .border_1()
+            .border_color(pal.border_default.to_hsla())
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(tema::SPACE_2))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_size(sp(tema::FONT_SIZE_2))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text_body.to_hsla())
+                            .child(SharedString::from(self.strings.t("main.update.badge"))),
+                    )
+                    .child(
+                        div()
+                            .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                            .text_color(pal.text_muted.to_hsla())
+                            .child(SharedString::from(format!(
+                                "{} · {update_status_text}",
+                                self.app_version
+                            ))),
+                    ),
+            )
+            .child(action_button(
+                "btn-settings-update",
+                if update_snap.ready {
+                    "Yükle"
+                } else if update_snap.busy {
+                    "İptal"
+                } else {
+                    "Denetle"
+                },
+                update_snap.ready,
+                cx.listener(|this, _, _, cx| this.trigger_update_action(cx)),
+            ));
+
         div()
             .id("settings-scroll")
             .flex_1()
@@ -416,7 +598,7 @@ impl VidShrinkApp {
                     .text_size(sp(tema::FONT_SIZE_3))
                     .font_weight(FontWeight::BOLD)
                     .text_color(pal.renk_1.to_hsla())
-                    .child("Ayarlar ve Sistem Durumu"),
+                    .child(SharedString::from(self.strings.t("main.tab.settings"))),
             )
             .child(
                 div()
@@ -424,6 +606,8 @@ impl VidShrinkApp {
                     .text_color(pal.text_muted.to_hsla())
                     .child(SharedString::from(format!("Etkin çözücü: {hw_mode}"))),
             )
+            .child(update_section)
+            .child(lang_section)
             .child(controls)
             .child(scale_row)
             .child(theme_section)

@@ -13,6 +13,7 @@ use crate::editor::EditorWorkspace;
 use crate::gestures::{
     HOLD_SPEED, LeftClickGesture, LeftClickOutcome, SleepBlocker, SleepOwner, parse_goto_time,
 };
+use crate::i18n::{UiStrings, app_version};
 use crate::playlist::{collect_media_paths, find_folder_neighbor};
 use crate::shrink::{
     MeasuredPlanEntry, PendingOvershoot, PreviewMeasureHandle, ProbeCache, ShrinkBatchHandle,
@@ -20,6 +21,7 @@ use crate::shrink::{
     ShrinkQueueItem, ShrinkStatus, ShrinkUiOptions, parse_size_mb, trim_output_manual,
 };
 use crate::storage::{AppSettings, PlaybackHistory, PlayerQueueStore, app_data_dir, now_unix_ms};
+use crate::update_ui::UpdateController;
 use gpui::{
     AnyElement, Bounds, ClickEvent, ClipboardItem, ElementInputHandler, EntityInputHandler,
     ExternalPaths, FocusHandle, FontWeight, ImageSource, KeyDownEvent, MouseButton, MouseDownEvent,
@@ -41,6 +43,7 @@ use vidshrink_core::engine::presets::ConversionPreset;
 use vidshrink_core::engine::retry::TrimSide;
 use vidshrink_core::engine::strategy::SpeedMode;
 use vidshrink_core::engine::streams::OutputContainer;
+use vidshrink_core::update::BadgeState;
 use vidshrink_core::{PlaybackFocus, SurfaceId};
 use vidshrink_ffmpeg::attempts::OvershootChoice;
 use vidshrink_ffmpeg::tools::{Cancel, Tools};
@@ -273,6 +276,9 @@ pub struct VidShrinkApp {
     history_filter_editing: bool,
     marked_ime_text: Option<String>,
     kbd_focus_index: Option<usize>,
+    app_version: String,
+    strings: UiStrings,
+    update_ui: UpdateController,
     app_started_at: Instant,
 }
 
@@ -348,6 +354,9 @@ impl VidShrinkApp {
                 convert_queue.enqueue(orphan, ConvertUiOptions::default());
             }
         }
+        let app_version = app_version();
+        let strings = UiStrings::load_for(settings.language.as_deref());
+        let update_ui = UpdateController::default();
         let now = Instant::now();
 
         let mut app = Self {
@@ -447,6 +456,9 @@ impl VidShrinkApp {
             history_filter_editing: false,
             marked_ime_text: None,
             kbd_focus_index: None,
+            app_version,
+            strings,
+            update_ui,
             app_started_at: now,
         };
 
@@ -1312,6 +1324,7 @@ impl Render for VidShrinkApp {
         }
         self.tick_bench_probes(window, cx);
 
+        let update_busy = self.update_ui.is_busy();
         let needs_next_frame = self.player_playing
             || self.seeking
             || self.left_gesture.is_down()
@@ -1332,16 +1345,46 @@ impl Render for VidShrinkApp {
             || compare_active
             || osd_active
             || pointer_timer_active
+            || update_busy
             || self.bench.is_some();
         if needs_next_frame {
             window.request_animation_frame();
         }
 
         let floating_player = self.active_tab == AppTab::Player;
+        let tab_label_owned = self.strings.tab_labels();
+        let tab_labels = [
+            tab_label_owned[0].as_str(),
+            tab_label_owned[1].as_str(),
+            tab_label_owned[2].as_str(),
+            tab_label_owned[3].as_str(),
+            tab_label_owned[4].as_str(),
+            tab_label_owned[5].as_str(),
+        ];
+        let win_label_owned = self.strings.window_labels();
+        let window_labels = [
+            win_label_owned[0].as_str(),
+            win_label_owned[1].as_str(),
+            win_label_owned[2].as_str(),
+        ];
+        let update_snap = self.update_ui.snapshot();
+        let update_badge_owned = update_snap.badge.map(|b| match b {
+            BadgeState::Checking => self.strings.t("main.update.checking"),
+            BadgeState::UpToDate => self.strings.t("main.update.current"),
+            BadgeState::NewVersion => self.strings.t("main.update.available"),
+            BadgeState::Offline => self.strings.t("main.update.offline"),
+            BadgeState::Installing => self.strings.t("main.update.starting"),
+            BadgeState::Downloading => self.strings.t("main.update.downloading"),
+            BadgeState::Ready => self.strings.t("main.update.ready"),
+        });
         let title_bar = render_title_bar(
             TitleBarProps {
                 active_tab: self.active_tab,
-                version: "v2.0",
+                version: &self.app_version,
+                tab_labels,
+                window_labels,
+                rtl: self.strings.is_rtl(),
+                update_badge: update_badge_owned.as_deref(),
                 media_name: self.current_media_name.as_deref(),
                 is_maximized: window.is_maximized(),
                 offset_y: if floating_player {
@@ -1368,6 +1411,9 @@ impl Render for VidShrinkApp {
                     this.update_chrome_target();
                     cx.notify();
                 }
+            },
+            |this, _window, cx| {
+                this.trigger_update_action(cx);
             },
             cx,
         );

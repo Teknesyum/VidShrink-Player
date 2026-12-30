@@ -121,6 +121,7 @@ pub struct AppSettings {
     pub theme_name: String,
     pub theme_chosen_by_user: bool,
     pub theme_follow_system: bool,
+    pub language: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -142,6 +143,7 @@ impl Default for AppSettings {
             theme_name: "Teknesyum".to_string(),
             theme_chosen_by_user: false,
             theme_follow_system: false,
+            language: None,
         }
     }
 }
@@ -530,6 +532,7 @@ mod tests {
             theme_name: "Nord".to_string(),
             theme_chosen_by_user: true,
             theme_follow_system: false,
+            language: Some("tr".to_string()),
         };
         s.save_to(&dir).expect("save");
         let loaded = AppSettings::load_from(&dir);
