@@ -1,0 +1,18 @@
+[package]
+name = "vidshrink-subtitles"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+base64 = "0.23.1"
+parking_lot.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+ureq = { version = "3.6.1", default-features = false, features = ["native-tls"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security_Cryptography"] }
+
+[target.'cfg(not(windows))'.dependencies]
+vidshrink-core.workspace = true

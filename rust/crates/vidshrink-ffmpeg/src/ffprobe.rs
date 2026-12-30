@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::Path;
 
@@ -7,6 +7,9 @@ use thiserror::Error;
 use vidshrink_core::MediaInfo;
 use vidshrink_core::media::{ChapterMark, SourceStream, StreamKind};
 use vidshrink_core::sayi::yuvarla;
+use vidshrink_core::subtitles::foreign_audio::{
+    ForeignAudioOutcome, ForeignAudioPick, decide, flagged,
+};
 
 use crate::tools::{Cancel, Captured, ToolError, Tools, run};
 
@@ -241,19 +244,57 @@ fn packet_totals(
         "csv=p=0",
         path,
     ]);
+    let output = optional(runner(&command(&parts)))?.unwrap_or_default();
     let mut totals = BTreeMap::new();
-    for line in optional(runner(&command(&parts)))?
-        .unwrap_or_default()
-        .lines()
-    {
-        let mut cells = line.trim().split(',').map(str::trim);
-        let index = cells.next().and_then(|c| c.parse::<i32>().ok());
-        let size = cells.next().and_then(|c| c.parse::<i64>().ok());
-        if let (Some(index), Some(size)) = (index, size) {
-            *totals.entry(index).or_insert(0) += size;
-        }
+    for (index, size) in packet_rows(&output) {
+        *totals.entry(index).or_insert(0) += size;
     }
     Ok(totals)
+}
+
+fn packet_rows(output: &str) -> impl Iterator<Item = (i32, i64)> {
+    output.lines().filter_map(|line| {
+        let mut cells = line.trim().split(',').map(str::trim);
+        Some((cells.next()?.parse().ok()?, cells.next()?.parse().ok()?))
+    })
+}
+
+pub fn count_subtitle_packets(
+    path: &str,
+    runner: Runner<'_>,
+) -> Result<Option<HashMap<i32, i32>>, ProbeError> {
+    let output = optional(runner(&command(&[
+        "-select_streams",
+        "s",
+        "-show_entries",
+        "packet=stream_index,size",
+        "-of",
+        "csv=p=0",
+        path,
+    ])))?;
+    Ok(output.map(|output| {
+        let mut counts = HashMap::new();
+        for (index, _) in packet_rows(&output) {
+            *counts.entry(index).or_insert(0) += 1;
+        }
+        counts
+    }))
+}
+
+pub fn find_foreign_audio(
+    info: &MediaInfo,
+    preferred: Option<&str>,
+    runner: Runner<'_>,
+) -> Result<ForeignAudioPick, ProbeError> {
+    if let Some(pick) = flagged(info, preferred) {
+        return Ok(pick);
+    }
+    let unmeasured = decide(info, None, preferred);
+    if unmeasured.outcome != ForeignAudioOutcome::NotMeasured {
+        return Ok(unmeasured);
+    }
+    let packets = count_subtitle_packets(&info.file_path, runner)?;
+    Ok(decide(info, packets.as_ref(), preferred))
 }
 
 fn first_frame_has_hdr10_plus(

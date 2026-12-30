@@ -5155,6 +5155,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "vidshrink-subtitles"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "parking_lot",
+ "serde_json",
+ "thiserror",
+ "ureq",
+ "vidshrink-core",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "vidshrink-ui"
 version = "0.1.0"
 dependencies = [

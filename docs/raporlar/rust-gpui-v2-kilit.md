@@ -503,3 +503,13 @@ Sistem sesi (genel ve uygulama başına), bas-konuş ve ekran görüntüsü C# i
 - **Claude, `claude/tur16`:** `SubtitleCharset`, `SubtitleSession`, `OpenSubtitlesProvider`, `foreign_audio` bağlantısı.
 
 Bölüşme 5 saatlik kalan limite göre: Antigravity %100, Claude %84, Codex %67.
+
+### Altyazı, ikinci parça (`claude/tur16`)
+
+- `vidshrink_core::subtitles::charset`: altyazı dosyasının karakter kodlaması. 282 dosya örneği ve 42 dil C# ile aynı sonucu veriyor.
+- `vidshrink-subtitles` (yeni sandık): OpenSubtitles oturumu, araması ve indirmesi. 73 örnekte giden istekler, sonuç ve kasada kalan oturum C# ile aynı. Oturum dosyası 0.0.3 ile ortak.
+- `vidshrink_ffmpeg::ffprobe::find_foreign_audio`: işaretli iz varsa dosyayı taramaz, yoksa altyazı paketlerini sayar.
+
+C#'tan bilerek ayrılan yer: altyazının dil kodu dosya adına yalnız harf, rakam, `-` ve `_` ile girer; var olan dosyanın üstüne yarışta da yazılmaz.
+
+Denenmeyen: gerçek OpenSubtitles hesabı ve sunucusu, macOS. Bağlı olmayan: `--altyazi-tara` bayrağı (Rust komut satırında altyazı gömme seçeneği yok) ve arayüz.
