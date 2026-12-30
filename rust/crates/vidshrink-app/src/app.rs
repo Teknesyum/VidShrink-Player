@@ -350,9 +350,7 @@ impl VidShrinkApp {
         let convert_queue = ConvertQueueManager::new(&storage_dir);
         let convert_presets = load_conversion_presets(&storage_dir);
         if bench.is_none() {
-            for orphan in convert_queue.take_orphans() {
-                convert_queue.enqueue(orphan, ConvertUiOptions::default());
-            }
+            convert_queue.restore_orphans();
         }
         let app_version = app_version();
         let strings = UiStrings::load_for(settings.language.as_deref());
@@ -1109,6 +1107,12 @@ impl VidShrinkApp {
                     ),
             )
             .into_any_element()
+    }
+}
+
+impl Drop for VidShrinkApp {
+    fn drop(&mut self) {
+        self.editor.flush_autosave(&self.storage_dir);
     }
 }
 

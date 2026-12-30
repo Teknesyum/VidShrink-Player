@@ -118,6 +118,12 @@ impl EditorExportHandle {
     }
 }
 
+impl Drop for EditorExportHandle {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
 pub struct EditorWorkspace {
     pub source_path: Option<PathBuf>,
     pub source_info: Option<MediaInfo>,
@@ -223,10 +229,7 @@ impl EditorWorkspace {
         if self.ensure_preview_engine().is_ok()
             && let Some(ref engine) = self.preview_engine
         {
-            let _ = engine.open_async(&uri);
-            if edl_target > 0.01 {
-                let _ = engine.seek(edl_target, SeekPrecision::Exact);
-            }
+            let _ = engine.open_async_at(&uri, (edl_target > 0.001).then_some(edl_target));
             if keep_playing {
                 let _ = engine.play();
             } else {
@@ -315,6 +318,16 @@ impl EditorWorkspace {
 
     pub fn mark_dirty(&mut self) {
         self.autosave_dirty_since = Some(Instant::now());
+    }
+
+    pub fn flush_autosave(&mut self, storage_dir: &Path) {
+        if self.autosave_dirty_since.take().is_none() {
+            return;
+        }
+        if let Ok(project) = self.build_project() {
+            let _ = save_editor_project(storage_dir, &project);
+            self.last_autosave_note = Some("Otomatik kaydedildi.".to_string());
+        }
     }
 
     pub fn build_project(&self) -> Result<EditProject, String> {
@@ -743,5 +756,67 @@ mod tests {
         assert!(!out_path.exists());
         assert!(!has_partial_files(&dir));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn edl_preview_open_at_seeks_to_exact_position() {
+        let Ok(tools) = Tools::locate(None) else {
+            eprintln!("SKIPPED: ffmpeg/ffprobe bulunamadı");
+            return;
+        };
+        let Ok(engine) = MpvEngine::new_with_options(HardwareDecoding::No) else {
+            eprintln!("SKIPPED: libmpv bulunamadı");
+            return;
+        };
+        let dir = temp_dir("edl-seek");
+        let input = dir.join("sample.mp4");
+        if !generate_sample(&tools.ffmpeg, &input, 10) {
+            eprintln!("SKIPPED: test videosu üretilemedi");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        let mut tl = EditTimeline::from_source(ticks(10.0)).expect("timeline");
+        assert!(tl.split(ticks(3.0)).expect("split 1"));
+        assert!(tl.split(ticks(5.0)).expect("split 2"));
+        tl.delete(1).expect("delete middle");
+        let edl = EdlPreview::new(
+            vec![input.to_string_lossy().into_owned()],
+            &tl,
+            &BTreeMap::new(),
+            &[],
+        )
+        .expect("edl");
+        let uri = edl.uri();
+        let target = 5.0;
+        engine
+            .open_blocking_at(&uri, Some(target), Duration::from_secs(8))
+            .expect("open edl");
+        let deadline = Instant::now() + Duration::from_secs(4);
+        let mut pos = 0.0;
+        while Instant::now() < deadline {
+            pos = engine.position();
+            if (pos - target).abs() < 0.35 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(40));
+        }
+        assert!(
+            (pos - target).abs() < 0.35,
+            "EDL seek hedefi {target}s yerine {pos:.3}s konumunda kaldı"
+        );
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn editor_export_handle_drop_cancels_flag() {
+        let cancel = Cancel::default();
+        let handle = EditorExportHandle {
+            cancel: cancel.clone(),
+            state: Arc::new(Mutex::new(EditorExportState::default())),
+        };
+        assert!(!cancel.is_canceled());
+        drop(handle);
+        assert!(cancel.is_canceled());
     }
 }

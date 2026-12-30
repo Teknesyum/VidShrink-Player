@@ -41,6 +41,7 @@ impl VidShrinkApp {
         if let Some(prev) = self.editor.peaks_cancel.take() {
             prev.cancel();
         }
+        self.editor.flush_autosave(&self.storage_dir);
         self.editor_playing = false;
         self.focus.release(SurfaceId::Editor);
         self.editor.loading = true;

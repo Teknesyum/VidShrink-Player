@@ -1,8 +1,11 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf, absolute};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
 
 use vidshrink_core::MediaInfo;
 use vidshrink_core::engine::codec::crf_range;
@@ -61,7 +64,8 @@ pub const CONVERT_AUDIO_CODECS: [(Option<&str>, &str); 7] = [
     (None, "Ses Yok"),
 ];
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ConvertUiOptions {
     pub container: String,
     pub video_codec_id: String,
@@ -289,6 +293,7 @@ pub struct ConvertQueueJob {
     pub id: u64,
     pub input_path: PathBuf,
     pub options: ConvertUiOptions,
+    pub needs_options: bool,
     pub state: Arc<Mutex<ConvertJobState>>,
 }
 
@@ -299,9 +304,12 @@ impl ConvertQueueJob {
     }
 }
 
+const QUEUE_OPTIONS_FILE: &str = "convert-queue-options.json";
+
 pub struct ConvertQueueManager {
     pump: JobPump<ConvertQueueJob>,
     journal: Arc<QueueJournal>,
+    options_file: PathBuf,
     history: Arc<Mutex<Vec<Arc<ConvertQueueJob>>>>,
     dirty: Arc<AtomicBool>,
     next_id: AtomicU64,
@@ -319,6 +327,7 @@ impl ConvertQueueManager {
             storage_dir.join(JOURNAL_FOLDER),
             std::process::id(),
         ));
+        let options_file = storage_dir.join(QUEUE_OPTIONS_FILE);
         let history: Arc<Mutex<Vec<Arc<ConvertQueueJob>>>> = Arc::new(Mutex::new(Vec::new()));
         let dirty = Arc::new(AtomicBool::new(false));
         let dirty_notify = Arc::clone(&dirty);
@@ -326,6 +335,19 @@ impl ConvertQueueManager {
         let pump = JobPump::new(
             1,
             move |job: &ConvertQueueJob, cancel: &Cancel| {
+                if job.needs_options {
+                    let msg = "Önce dönüştürme ayarlarını seçin.".to_string();
+                    let mut guard = job.state.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.running = false;
+                    guard.outcome = Some(ConvertOutcome {
+                        status: ConvertStatus::Failed,
+                        input_mb: 0.0,
+                        output_mb: 0.0,
+                        output_path: None,
+                        message: Some(msg.clone()),
+                    });
+                    return JobEnd::Failed(msg);
+                }
                 let codec = job.options.to_plan().video_codec;
                 {
                     let mut guard = job.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -375,6 +397,7 @@ impl ConvertQueueManager {
         Self {
             pump,
             journal,
+            options_file,
             history,
             dirty,
             next_id: AtomicU64::new(1),
@@ -383,20 +406,45 @@ impl ConvertQueueManager {
         }
     }
 
-    pub fn take_orphans(&self) -> Vec<PathBuf> {
-        self.journal
-            .take_orphans(is_alive, Path::is_file)
-            .into_iter()
-            .map(|j| PathBuf::from(j.path))
-            .collect()
+    pub fn restore_orphans(&self) -> usize {
+        let orphans = self.journal.take_orphans(is_alive, Path::is_file);
+        if orphans.is_empty() {
+            return 0;
+        }
+        self.pump.set_paused(true);
+        let saved: HashMap<String, ConvertUiOptions> = std::fs::read_to_string(&self.options_file)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        let count = orphans.len();
+        for item in orphans {
+            let path = PathBuf::from(&item.path);
+            let key = item.path.to_uppercase();
+            let (options, needs_options) = match saved.get(&key) {
+                Some(opts) => (opts.clone(), false),
+                None => (ConvertUiOptions::default(), true),
+            };
+            self.enqueue_inner(path, options, needs_options);
+        }
+        count
     }
 
     pub fn enqueue(&self, input_path: PathBuf, options: ConvertUiOptions) -> Arc<ConvertQueueJob> {
+        self.enqueue_inner(input_path, options, false)
+    }
+
+    fn enqueue_inner(
+        &self,
+        input_path: PathBuf,
+        options: ConvertUiOptions,
+        needs_options: bool,
+    ) -> Arc<ConvertQueueJob> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let job = Arc::new(ConvertQueueJob {
             id,
             input_path,
             options,
+            needs_options,
             state: Arc::new(Mutex::new(ConvertJobState::default())),
         });
         self.history
@@ -496,14 +544,24 @@ impl ConvertQueueManager {
 
     pub fn sync_journal(&self) {
         let mut active = Vec::new();
+        let mut saved_opts: HashMap<String, ConvertUiOptions> = HashMap::new();
         for job in self.pump.running().into_iter().chain(self.pump.pending()) {
+            let path_str = job.input_path.to_string_lossy().into_owned();
+            if !job.needs_options {
+                saved_opts.insert(path_str.to_uppercase(), job.options.clone());
+            }
             active.push(JournalJob {
-                path: job.input_path.to_string_lossy().into_owned(),
+                path: path_str,
                 target_mb: 0.0,
-                ceiling: false,
+                ceiling: true,
             });
         }
         let _ = self.journal.update("convert", active);
+        if saved_opts.is_empty() {
+            let _ = std::fs::remove_file(&self.options_file);
+        } else if let Ok(json) = serde_json::to_string(&saved_opts) {
+            let _ = preset_files::write_text(&self.options_file, &json);
+        }
     }
 }
 
@@ -1005,6 +1063,53 @@ mod tests {
             ConvertStatus::Completed
         );
         assert!(!has_partial_files(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restored_orphan_queue_starts_paused_with_saved_options() {
+        let dir = temp_dir("orphan-paused");
+        let storage = dir.join("storage");
+        let sample = dir.join("clip.mp4");
+        std::fs::write(&sample, b"fake").expect("write clip");
+
+        let dead_pid = 999_999u32;
+        let dead_journal = QueueJournal::new(storage.join(JOURNAL_FOLDER), dead_pid);
+        let path_str = sample.to_string_lossy().into_owned();
+        dead_journal
+            .update(
+                "convert",
+                vec![JournalJob {
+                    path: path_str.clone(),
+                    target_mb: 0.0,
+                    ceiling: true,
+                }],
+            )
+            .expect("write dead journal");
+        let mut saved = HashMap::new();
+        let custom_opts = ConvertUiOptions {
+            container: "webm".to_string(),
+            video_codec_id: "libvpx-vp9".to_string(),
+            audio_codec: Some("libopus".to_string()),
+            crf: 30,
+            ..ConvertUiOptions::default()
+        };
+        saved.insert(path_str.to_uppercase(), custom_opts.clone());
+        preset_files::write_text(
+            &storage.join(QUEUE_OPTIONS_FILE),
+            &serde_json::to_string(&saved).expect("json"),
+        )
+        .expect("write options");
+
+        let mgr = ConvertQueueManager::new(&storage);
+        let restored = mgr.restore_orphans();
+        assert_eq!(restored, 1);
+        assert!(mgr.paused());
+        assert!(mgr.running().is_empty());
+        let pending = mgr.pending();
+        assert_eq!(pending.len(), 1);
+        assert!(!pending[0].needs_options);
+        assert_eq!(pending[0].options, custom_opts);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
