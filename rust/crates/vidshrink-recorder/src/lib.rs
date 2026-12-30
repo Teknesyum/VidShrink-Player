@@ -1,9 +1,12 @@
 pub mod arguments;
 pub mod audio;
 pub mod auto_plan;
+pub mod chapters;
 pub mod devices;
 pub mod geometry;
 pub mod hdr;
+pub mod replay;
+pub mod session;
 
 mod request;
 
