@@ -4,6 +4,7 @@ pub mod auto_plan;
 pub mod devices;
 pub mod geometry;
 pub mod hdr;
+pub mod session;
 
 mod request;
 
