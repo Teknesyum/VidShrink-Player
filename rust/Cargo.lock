@@ -5048,6 +5048,7 @@ dependencies = [
  "vidshrink-core",
  "vidshrink-ffmpeg",
  "vidshrink-resource",
+ "vidshrink-update",
 ]
 
 [[package]]

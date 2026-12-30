@@ -8,10 +8,12 @@ use vidshrink_ffmpeg::attempts::EncodeResult;
 
 pub mod convert;
 pub mod edit;
+pub mod watch;
 
 pub const USAGE: &str = "\
 Kullanım:
   vidshrink kucult <dosya> --hedef <MB> [seçenekler]
+  vidshrink izle <klasör> --cikti <klasör> --hedef <MB> [seçenekler]
   vidshrink donustur <dosya> [seçenekler]
   vidshrink teslim <proje> [seçenekler]
 
@@ -24,6 +26,12 @@ kucult:
   --olcumsuz, --no-measure  kaynağı örneklemeden karar ver
   --kirp, --crop          siyah kenarları bulup kırp
   --kirpma-kipi, --crop-mode  otomatik ya da temkinli
+
+izle (klasöre düşen videoları küçültür, Ctrl+C ile durur):
+  --cikti, --output, -o   çıktı klasörü, izlenenden farklı olmalı
+  --aralik, --interval    kaç saniyede bir bakılacağı (varsayılan 2)
+  --bir-kez, --once       klasördekiler bitince çık
+  --hedef, --kodek, --hizli, --olcumsuz   kucult ile aynı
 
 donustur:
   --kap, --container      mp4 mkv webm mov avi mxf gif webp avif apng png jpg
@@ -50,9 +58,10 @@ teslim (düzenleyici projesini videoya yazar):
   --cikti, --output, -o   çıktı dosyası (varsayılan kaynağın yanı)
 
 Çıkış kodları: 0 hedefte, 1 hata, 2 hedefin altında kaldı, 3 hedefi aştı,
-64 yanlış kullanım, 130 iptal
+4 izlemede düşen ya da atlanan dosya var, 64 yanlış kullanım, 130 iptal
 ";
 
+const NO_INPUT: &str = "dosya verilmedi";
 const OUTPUT_EXTENSIONS: [&str; 4] = ["mp4", "mkv", "webm", "mov"];
 
 pub mod exit {
@@ -60,6 +69,7 @@ pub mod exit {
     pub const ERROR: u8 = 1;
     pub const UNDER_BAND: u8 = 2;
     pub const CEILING_EXCEEDED: u8 = 3;
+    pub const WATCH_FAILURES: u8 = 4;
     pub const USAGE: u8 = 64;
     pub const CANCELED: u8 = 130;
 }
@@ -115,12 +125,15 @@ pub fn parse_codec(text: &str) -> Option<Codec> {
 }
 
 pub fn parse(args: &[String]) -> Result<Request, String> {
-    let mut args = args.iter();
-    match args.next().map(String::as_str) {
-        Some("kucult" | "shrink") => {}
-        Some(other) => return Err(format!("bilinmeyen komut: {other}")),
-        None => return Err("komut verilmedi".into()),
+    match args.first().map(String::as_str) {
+        Some("kucult" | "shrink") => parse_options(&args[1..]),
+        Some(other) => Err(format!("bilinmeyen komut: {other}")),
+        None => Err("komut verilmedi".into()),
     }
+}
+
+fn parse_options(args: &[String]) -> Result<Request, String> {
+    let mut args = args.iter();
     let (mut input, mut target, mut output) = (None, None, None);
     let mut codec = Codec::Auto;
     let (mut speed, mut measure, mut crop) = (SpeedMode::default(), true, None);
@@ -165,7 +178,7 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
         }
     }
     Ok(Request {
-        input: input.ok_or("dosya verilmedi")?,
+        input: input.ok_or(NO_INPUT)?,
         target_mb: target.ok_or("--hedef verilmedi")?,
         codec,
         output,
