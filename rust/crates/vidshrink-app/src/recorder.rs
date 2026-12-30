@@ -9,7 +9,7 @@ use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use vidshrink_core::engine::codec::EncoderAvailability;
+use vidshrink_core::engine::plan::EncoderAvailability;
 use vidshrink_core::naming::{self, NameDate};
 use vidshrink_ffmpeg::capabilities::Capabilities;
 use vidshrink_ffmpeg::tools::{Cancel, Tools};
@@ -2016,9 +2016,14 @@ mod tests {
                 height: 480,
             }),
             dda_outputs: vec![DdaOutput {
+                index: 0,
+                x: 0,
+                y: 0,
                 width: 1920,
                 height: 1080,
-                ..DdaOutput::default()
+                hdr: false,
+                display: None,
+                sdr_white_nits: None,
             }],
             ..RecorderRequest::default()
         };
