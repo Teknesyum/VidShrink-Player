@@ -150,7 +150,47 @@ impl Default for AppSettings {
 
 impl AppSettings {
     pub fn load_from(dir: &Path) -> Self {
-        let mut s: Self = read_json_or_default(&dir.join(SETTINGS_FILE));
+        let legacy = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .and_then(|app_dir| vidshrink_update::Folders::locate(&app_dir))
+            .map(|f| f.settings_file());
+        Self::load_with_legacy(dir, legacy.as_deref())
+    }
+
+    pub fn load_with_legacy(dir: &Path, legacy_file: Option<&Path>) -> Self {
+        let v2_path = dir.join(SETTINGS_FILE);
+        let mut s: Self = if v2_path.is_file() {
+            read_json_or_default(&v2_path)
+        } else {
+            let mut migrated = Self::default();
+            if let Some(path) = legacy_file
+                && let Ok(text) = fs::read_to_string(path)
+                && let Ok(val) = serde_json::from_str::<serde_json::Value>(&text)
+            {
+                if let Some(lang) = val
+                    .get("language")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                {
+                    migrated.language = Some(lang.to_string());
+                }
+                if let Some(theme) = val
+                    .get("theme")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                {
+                    migrated.theme_name = theme.to_string();
+                }
+                if let Some(chosen) = val.get("themeChosen").and_then(|v| v.as_bool()) {
+                    migrated.theme_chosen_by_user = chosen;
+                    migrated.theme_follow_system = !chosen;
+                }
+            }
+            migrated
+        };
         s.volume = s.volume.clamp(0.0, 200.0);
         s.sub_scale = s.sub_scale.clamp(0.4, 3.0);
         s.ui_scale = s.ui_scale.clamp(0.85, 1.50);
@@ -537,6 +577,23 @@ mod tests {
         s.save_to(&dir).expect("save");
         let loaded = AppSettings::load_from(&dir);
         assert_eq!(loaded, s);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_loads_language_and_theme_from_legacy_003_file_when_v2_missing() {
+        let dir = temp_dir("legacy-settings");
+        let legacy = dir.join("settings.json");
+        fs::write(
+            &legacy,
+            r#"{"language":"ar","theme":"Nord","themeChosen":true}"#,
+        )
+        .expect("write legacy");
+        let loaded = AppSettings::load_with_legacy(&dir, Some(&legacy));
+        assert_eq!(loaded.language.as_deref(), Some("ar"));
+        assert_eq!(loaded.theme_name, "Nord");
+        assert!(loaded.theme_chosen_by_user);
+        assert!(!loaded.theme_follow_system);
         let _ = fs::remove_dir_all(&dir);
     }
 

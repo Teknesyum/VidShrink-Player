@@ -21,7 +21,7 @@ use crate::shrink::{
     ShrinkQueueItem, ShrinkStatus, ShrinkUiOptions, parse_size_mb, trim_output_manual,
 };
 use crate::storage::{AppSettings, PlaybackHistory, PlayerQueueStore, app_data_dir, now_unix_ms};
-use crate::update_ui::UpdateController;
+use crate::update_ui::{UpdateController, UpdatePhase};
 use gpui::{
     AnyElement, Bounds, ClickEvent, ClipboardItem, ElementInputHandler, EntityInputHandler,
     ExternalPaths, FocusHandle, FontWeight, ImageSource, KeyDownEvent, MouseButton, MouseDownEvent,
@@ -43,7 +43,6 @@ use vidshrink_core::engine::presets::ConversionPreset;
 use vidshrink_core::engine::retry::TrimSide;
 use vidshrink_core::engine::strategy::SpeedMode;
 use vidshrink_core::engine::streams::OutputContainer;
-use vidshrink_core::update::BadgeState;
 use vidshrink_core::{PlaybackFocus, SurfaceId};
 use vidshrink_ffmpeg::attempts::OvershootChoice;
 use vidshrink_ffmpeg::tools::{Cancel, Tools};
@@ -355,6 +354,9 @@ impl VidShrinkApp {
         let app_version = app_version();
         let strings = UiStrings::load_for(settings.language.as_deref());
         let update_ui = UpdateController::default();
+        if bench.is_none() {
+            update_ui.start_silent_auto_update();
+        }
         let now = Instant::now();
 
         let mut app = Self {
@@ -1113,6 +1115,7 @@ impl VidShrinkApp {
 impl Drop for VidShrinkApp {
     fn drop(&mut self) {
         self.editor.flush_autosave(&self.storage_dir);
+        self.update_ui.install_on_exit();
     }
 }
 
@@ -1372,15 +1375,22 @@ impl Render for VidShrinkApp {
             win_label_owned[2].as_str(),
         ];
         let update_snap = self.update_ui.snapshot();
-        let update_badge_owned = update_snap.badge.map(|b| match b {
-            BadgeState::Checking => self.strings.t("main.update.checking"),
-            BadgeState::UpToDate => self.strings.t("main.update.current"),
-            BadgeState::NewVersion => self.strings.t("main.update.available"),
-            BadgeState::Offline => self.strings.t("main.update.offline"),
-            BadgeState::Installing => self.strings.t("main.update.starting"),
-            BadgeState::Downloading => self.strings.t("main.update.downloading"),
-            BadgeState::Ready => self.strings.t("main.update.ready"),
-        });
+        if update_snap.should_quit {
+            cx.quit();
+        }
+        let update_badge_owned = match update_snap.phase {
+            UpdatePhase::Checking => Some(self.strings.t("main.update.checking")),
+            UpdatePhase::Downloading => Some(self.strings.t("main.update.downloading")),
+            UpdatePhase::Ready => Some(self.strings.t("main.update.ready")),
+            UpdatePhase::ReadyOnExit => Some(self.strings.t("main.update.ready-on-exit")),
+            UpdatePhase::Installing => Some(self.strings.t("main.update.starting")),
+            UpdatePhase::UpToDate => Some(self.strings.t("main.update.current")),
+            UpdatePhase::Offline => Some(self.strings.t("main.update.offline")),
+            UpdatePhase::Idle
+            | UpdatePhase::LockBusy
+            | UpdatePhase::NotInstalled
+            | UpdatePhase::Failed => None,
+        };
         let title_bar = render_title_bar(
             TitleBarProps {
                 active_tab: self.active_tab,

@@ -126,14 +126,8 @@ impl VidShrinkApp {
     pub(super) fn trigger_update_action(&mut self, cx: &mut Context<Self>) {
         let snap = self.update_ui.snapshot();
         if snap.ready {
-            match self.update_ui.apply_ready() {
-                Ok(ver) => {
-                    self.show_osd(format!("{} ({ver})", self.strings.t("main.update.applied")));
-                }
-                Err(err) => {
-                    self.show_osd(format!("{}: {err}", self.strings.t("main.update.failed")));
-                }
-            }
+            self.update_ui.apply_ready_async();
+            self.show_osd(self.strings.t("main.update.starting"));
         } else if snap.busy {
             self.update_ui.cancel();
             self.show_osd(self.strings.t("main.update.cancelled"));
@@ -518,24 +512,28 @@ impl VidShrinkApp {
         let update_snap = self.update_ui.snapshot();
         let update_status_text = if let Some(ref err) = update_snap.error {
             format!("{}: {err}", self.strings.t("main.update.failed"))
-        } else if update_snap.ready {
-            format!(
-                "{} ({})",
-                self.strings.t("main.update.ready"),
-                update_snap.found_version.as_deref().unwrap_or("")
-            )
-        } else if update_snap.busy {
-            format!(
-                "{} %{:.0}",
-                self.strings.t("main.update.downloading"),
-                (update_snap.fraction * 100.0).clamp(0.0, 100.0)
-            )
-        } else if update_snap.badge == Some(BadgeState::UpToDate) {
-            self.strings.t("main.update.current")
-        } else if update_snap.badge == Some(BadgeState::Offline) {
-            self.strings.t("main.update.offline")
         } else {
-            self.app_version.clone()
+            match update_snap.phase {
+                UpdatePhase::Checking => self.strings.t("main.update.checking"),
+                UpdatePhase::Downloading => format!(
+                    "{} %{:.0}",
+                    self.strings.t("main.update.downloading"),
+                    (update_snap.fraction * 100.0).clamp(0.0, 100.0)
+                ),
+                UpdatePhase::Ready => format!(
+                    "{} ({})",
+                    self.strings.t("main.update.ready"),
+                    update_snap.found_version.as_deref().unwrap_or("")
+                ),
+                UpdatePhase::ReadyOnExit => self.strings.t("main.update.ready-on-exit"),
+                UpdatePhase::Installing => self.strings.t("main.update.starting"),
+                UpdatePhase::UpToDate => self.strings.t("main.update.current"),
+                UpdatePhase::Offline => self.strings.t("main.update.offline"),
+                UpdatePhase::LockBusy => self.strings.t("main.update.checking"),
+                UpdatePhase::NotInstalled | UpdatePhase::Idle | UpdatePhase::Failed => {
+                    self.app_version.clone()
+                }
+            }
         };
 
         let update_section = div()
