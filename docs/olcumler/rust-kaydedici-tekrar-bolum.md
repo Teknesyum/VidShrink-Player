@@ -14,5 +14,7 @@
 ## Yerel denetimler
 
 - `cargo fmt --all --check` ve `cargo clippy --locked --workspace --all-targets -- -D warnings` geçti.
-- Tam Rust testinde dokunulmayan `vidshrink-update` sandığındaki `geri_alma_da_yarida_kesilse_sonraki_acilis_tamamlar` testi düştü. Aynı test yalnız koşulduğunda da düştü. O tek test hariç çalışma alanı yeşil.
+- Tam Rust testinde dokunulmayan `vidshrink-update` sandığındaki `geri_alma_da_yarida_kesilse_sonraki_acilis_tamamlar` testi düştü. Aynı test yalnız koşulduğunda da düştü. İlk tekrar o test hariç geçti. En son tam yerel koşuda aynı sandıkta `yarim_kalan_takasin_ustune_yeni_takas_once_geri_alir` testi de `Stuck` ile düştü. Kaydedici testleri geçti.
 - FFmpeg ile doğrudan DirectShow yoklaması 2 ses ve 2 video aygıtı bildirdi. Bu yoklama henüz ortak Rust süreç bağdaştırıcısından geçmiyor.
+
+`175a855a9` commit’inin Rust denetimleri GitHub Actions’ta izlenebilir. [Tekrar ve bölüm CI](https://github.com/Teknesyum/VidShrink-Player/actions/runs/52744113404)

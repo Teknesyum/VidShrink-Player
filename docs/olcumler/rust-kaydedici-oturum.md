@@ -15,3 +15,5 @@ Süreçten bağımsız test duraklama ve sürdürme durumlarını, var olan hede
 Masaüstü koşusu test çalıştırıcısını kullandı. Üretim için `vidshrink_ffmpeg::tools::run` ile aygıt bağdaştırıcısı ve `RecordingBackend` uygulaması bekliyor. Birleştirilen tabanda `tools::spawn` stdin'i kapalı açıyor, `stop` ve `run` çağrıları süresiz bekleyebiliyor ve `rust/Cargo.lock` kaydediciden `vidshrink-ffmpeg`e bağımlılık içermiyor. Borulu stdin, süre sınırlı bekleme ve iki çıktı kanalını düzenli boşaltan ortak süreç sahipliği istendi. Bu nedenle uygulama kapanışında üretim FFmpeg sürecinin de kapandığı ve canlı aygıt listesinin ortak süreç yolundan geldiği doğrulanmadı.
 
 Bu koşuda ses, fiziksel kamera, Linux, macOS ve HDR yakalama denenmedi.
+
+`a61930d0c` için Windows ve Linux Rust CI işleri geçti. [Oturum CI](https://github.com/Teknesyum/VidShrink-Player/actions/runs/52741870695)
