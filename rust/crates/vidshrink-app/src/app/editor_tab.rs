@@ -13,7 +13,7 @@ impl VidShrinkApp {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Düzenlenecek video dosyasını seçin".into()),
+            prompt: Some(crate::i18n::tr("rust.ui.editor_tab.t272").into()),
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await
@@ -34,7 +34,7 @@ impl VidShrinkApp {
             .as_ref()
             .is_some_and(|h| h.snapshot().0)
         {
-            self.status_line = "Dışa aktarma sürerken kaynak değiştirilemez.".to_string();
+            self.status_line = crate::i18n::tr("rust.ui.editor_tab.t273");
             cx.notify();
             return;
         }
@@ -50,7 +50,7 @@ impl VidShrinkApp {
         self.editor.thumb_images.clear();
         self.editor.export_last_outcome = None;
         self.editor.export_last_progress = None;
-        self.status_line = "Düzenleyici kaynağı açılıyor...".to_string();
+        self.status_line = crate::i18n::tr("rust.ui.editor_tab.t274");
         cx.notify();
 
         let storage_dir = self.storage_dir.clone();
@@ -75,7 +75,7 @@ impl VidShrinkApp {
                         app.editor.playhead_ticks = 0;
                         app.editor.autosave_dirty_since = None;
                         app.editor.last_autosave_note = if loaded.restored_from_autosave {
-                            Some("Önceki otomatik kayıt geri yüklendi.".to_string())
+                            Some(crate::i18n::tr("rust.ui.editor_tab.t275"))
                         } else {
                             None
                         };
@@ -88,14 +88,15 @@ impl VidShrinkApp {
                         }
                         app.start_editor_peaks(source_str, cx);
                         app.status_line = if loaded.restored_from_autosave {
-                            "Düzenleyici hazır (otomatik kayıt geri yüklendi).".to_string()
+                            crate::i18n::tr("rust.ui.editor_tab.t276")
                         } else {
-                            "Düzenleyici kaynağı hazır.".to_string()
+                            crate::i18n::tr("rust.ui.editor_tab.t277")
                         };
                     }
                     Err(err) => {
                         app.editor.load_error = Some(err.clone());
-                        app.status_line = format!("Düzenleyici açılamadı: {err}");
+                        app.status_line =
+                            crate::i18n::tr_fmt("rust.ui.editor_tab.t259", &[&err.to_string()]);
                     }
                 }
                 cx.notify();
@@ -154,8 +155,10 @@ impl VidShrinkApp {
                         app.editor.last_autosave_note = Some("Otomatik kaydedildi.".to_string());
                     }
                     Err(err) => {
-                        app.editor.last_autosave_note =
-                            Some(format!("Otomatik kayıt hatası: {err}"));
+                        app.editor.last_autosave_note = Some(crate::i18n::tr_fmt(
+                            "rust.ui.editor_tab.t260",
+                            &[&err.to_string()],
+                        ));
                     }
                 }
                 cx.notify();
@@ -176,13 +179,13 @@ impl VidShrinkApp {
 
     pub(super) fn toggle_editor_play(&mut self, cx: &mut Context<Self>) {
         if self.editor.timeline.clips().is_empty() {
-            self.status_line = "Önce düzenleyiciye bir video açın.".to_string();
+            self.status_line = crate::i18n::tr("rust.ui.editor_tab.t278");
             cx.notify();
             return;
         }
         if self.editor_playing {
             self.pause_editor_internal();
-            self.status_line = "Düzenleyici önizleme duraklatıldı.".to_string();
+            self.status_line = crate::i18n::tr("rust.ui.editor_tab.t279");
         } else {
             let claim = self.focus.claim(SurfaceId::Editor);
             self.player_playing = false;
@@ -195,8 +198,8 @@ impl VidShrinkApp {
             }
             self.editor_playing = true;
             self.status_line = match claim.paused_previous {
-                Some(prev) => format!("Düzenleyici önizleme (duraklatıldı: {}).", prev.label()),
-                None => "Düzenleyici önizleme başlatıldı.".to_string(),
+                Some(prev) => crate::i18n::tr_fmt("rust.ui.editor_tab.t261", &[prev.label()]),
+                None => crate::i18n::tr("rust.ui.editor_tab.t280"),
             };
         }
         cx.notify();
@@ -212,7 +215,7 @@ impl VidShrinkApp {
         self.editor.mark_dirty();
         let was_playing = self.editor_playing;
         if let Err(err) = self.editor.rebuild_preview(was_playing) {
-            self.status_line = format!("Önizleme güncellenemedi: {err}");
+            self.status_line = crate::i18n::tr_fmt("rust.ui.editor_tab.t262", &[&err.to_string()]);
         } else {
             self.status_line = msg;
         }
@@ -230,14 +233,18 @@ impl VidShrinkApp {
                     self.editor.selected_clip = idx;
                 }
                 let tc = format_ticks(self.editor.playhead_ticks);
-                self.after_editor_timeline_change(format!("Klip {tc} konumunda bölündü."), cx);
+                self.after_editor_timeline_change(
+                    crate::i18n::tr_fmt("rust.ui.editor_tab.t263", &[&tc.to_string()]),
+                    cx,
+                );
             }
             Ok(false) => {
-                self.status_line = "Oynatma çizgisi zaten klip sınırında.".to_string();
+                self.status_line = crate::i18n::tr("rust.ui.editor_tab.t281");
                 cx.notify();
             }
             Err(err) => {
-                self.status_line = format!("Bölme yapılamadı: {err}");
+                self.status_line =
+                    crate::i18n::tr_fmt("rust.ui.editor_tab.t264", &[&format!("{err}")]);
                 cx.notify();
             }
         }
@@ -245,13 +252,13 @@ impl VidShrinkApp {
 
     pub(super) fn delete_selected_clip(&mut self, cx: &mut Context<Self>) {
         if self.editor.timeline.clips().len() <= 1 {
-            self.status_line = "Çizelgedeki son klip silinemez.".to_string();
+            self.status_line = crate::i18n::tr("rust.ui.editor_tab.t282");
             cx.notify();
             return;
         }
         match self.editor.timeline.delete(self.editor.selected_clip) {
             Ok(()) => {
-                self.after_editor_timeline_change("Seçili klip silindi.".to_string(), cx);
+                self.after_editor_timeline_change(crate::i18n::tr("rust.ui.editor_tab.t283"), cx);
             }
             Err(err) => {
                 self.status_line = format!("Silinemedi: {err}");
@@ -281,15 +288,23 @@ impl VidShrinkApp {
         let next = (current + step_ticks(delta_secs)).clamp(range.0, range.1);
         match self.editor.timeline.trim_edge(idx, head, next) {
             Ok(true) => {
-                let side = if head { "Başı" } else { "Sonu" };
-                self.after_editor_timeline_change(format!("Klibin {side} kırpıldı."), cx);
+                let side = if head {
+                    crate::i18n::tr("rust.ui.editor_tab.t284")
+                } else {
+                    "Sonu".to_string()
+                };
+                self.after_editor_timeline_change(
+                    crate::i18n::tr_fmt("rust.ui.editor_tab.t265", &[&side.to_string()]),
+                    cx,
+                );
             }
             Ok(false) => {
-                self.status_line = "Kırpma sınırına ulaşıldı.".to_string();
+                self.status_line = crate::i18n::tr("rust.ui.editor_tab.t285");
                 cx.notify();
             }
             Err(err) => {
-                self.status_line = format!("Kırpılamadı: {err}");
+                self.status_line =
+                    crate::i18n::tr_fmt("recorder.output.quick-trim-failed", &[&format!("{err}")]);
                 cx.notify();
             }
         }
@@ -305,11 +320,15 @@ impl VidShrinkApp {
         match self.editor.timeline.move_clip(from, to) {
             Ok(true) => {
                 self.editor.selected_clip = to;
-                self.after_editor_timeline_change(format!("Klip {}. sıraya taşındı.", to + 1), cx);
+                self.after_editor_timeline_change(
+                    crate::i18n::tr_fmt("rust.ui.editor_tab.t266", &[&format!("{}", to + 1)]),
+                    cx,
+                );
             }
             Ok(false) => {}
             Err(err) => {
-                self.status_line = format!("Klip taşınamadı: {err}");
+                self.status_line =
+                    crate::i18n::tr_fmt("rust.ui.editor_tab.t267", &[&format!("{err}")]);
                 cx.notify();
             }
         }
@@ -317,13 +336,13 @@ impl VidShrinkApp {
 
     pub(super) fn undo(&mut self, cx: &mut Context<Self>) {
         if self.editor.timeline.undo() {
-            self.after_editor_timeline_change("Son işlem geri alındı.".to_string(), cx);
+            self.after_editor_timeline_change(crate::i18n::tr("rust.ui.editor_tab.t286"), cx);
         }
     }
 
     pub(super) fn redo(&mut self, cx: &mut Context<Self>) {
         if self.editor.timeline.redo() {
-            self.after_editor_timeline_change("İşlem yinelendi.".to_string(), cx);
+            self.after_editor_timeline_change(crate::i18n::tr("rust.ui.editor_tab.t287"), cx);
         }
     }
 
@@ -337,7 +356,7 @@ impl VidShrinkApp {
             return;
         }
         let Some(source) = self.editor.source_path.clone() else {
-            self.status_line = "Önce düzenleyiciye bir dosya açın.".to_string();
+            self.status_line = crate::i18n::tr("rust.ui.editor_tab.t288");
             cx.notify();
             return;
         };
@@ -357,14 +376,14 @@ impl VidShrinkApp {
         self.editor.export_last_outcome = None;
         self.editor.export_last_progress = None;
         self.editor.export_handle = Some(EditorExportHandle::start(job, output_path));
-        self.status_line = "Düzenleyici dışa aktarma başlatıldı...".to_string();
+        self.status_line = crate::i18n::tr("rust.ui.editor_tab.t289");
         cx.notify();
     }
 
     pub(super) fn cancel_editor_export(&mut self, cx: &mut Context<Self>) {
         if let Some(ref handle) = self.editor.export_handle {
             handle.cancel();
-            self.status_line = "Dışa aktarma iptal ediliyor...".to_string();
+            self.status_line = crate::i18n::tr("rust.ui.editor_tab.t290");
             cx.notify();
         }
     }
@@ -390,14 +409,15 @@ impl VidShrinkApp {
             self.editor.export_handle = None;
             if let Some(ref out) = export_outcome {
                 self.status_line = match out.status {
-                    EditorExportStatus::Completed => {
-                        format!("Dışa aktarma tamamlandı: {:.2} MB", out.output_mb)
-                    }
-                    EditorExportStatus::Canceled => "Dışa aktarma iptal edildi.".to_string(),
+                    EditorExportStatus::Completed => crate::i18n::tr_fmt(
+                        "rust.ui.editor_tab.t268",
+                        &[&format!("{:.2}", out.output_mb)],
+                    ),
+                    EditorExportStatus::Canceled => crate::i18n::tr("rust.ui.editor_tab.t291"),
                     EditorExportStatus::Failed => out
                         .message
                         .clone()
-                        .unwrap_or_else(|| "Dışa aktarma başarısız.".to_string()),
+                        .unwrap_or_else(|| crate::i18n::tr("rust.ui.editor_tab.t292")),
                 };
             }
         }
@@ -432,13 +452,13 @@ impl VidShrinkApp {
                 )
         } else {
             let msg = if self.editor.loading {
-                "Video ve otomatik kayıt inceleniyor..."
+                crate::i18n::tr("rust.ui.editor_tab.t293")
             } else if let Some(ref err) = self.editor.load_error {
-                err.as_str()
+                err.clone()
             } else if has_source {
-                "Önizleme hazırlanıyor..."
+                crate::i18n::tr("rust.ui.editor_tab.t294")
             } else {
-                "Düzenlemeye başlamak için bir video seçin ya da pencereye sürükleyin."
+                crate::i18n::tr("rust.ui.editor_tab.t295")
             };
             div()
                 .flex_1()
@@ -457,7 +477,7 @@ impl VidShrinkApp {
                         .text_size(sp(tema::FONT_SIZE_3))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text_body.to_hsla())
-                        .child("Kurgu Monitörü"),
+                        .child(crate::i18n::tr("rust.ui.editor_tab.t296")),
                 )
                 .child(
                     div()
@@ -505,7 +525,7 @@ impl VidShrinkApp {
                     .gap(px(tema::SPACE_1))
                     .child(action_button(
                         "btn-ed-open",
-                        "Video Aç",
+                        crate::i18n::tr("rust.ui.player.t077"),
                         !has_source,
                         cx.listener(|this, _, _, cx| this.open_editor_dialog(cx)),
                     ))
@@ -557,7 +577,7 @@ impl VidShrinkApp {
                     .gap(px(tema::SPACE_1))
                     .child(action_button(
                         "btn-ed-split",
-                        "Böl (S)",
+                        crate::i18n::tr("rust.ui.editor_tab.t297"),
                         false,
                         cx.listener(|this, _, _, cx| this.split_at_playhead(cx)),
                     ))
@@ -569,13 +589,13 @@ impl VidShrinkApp {
                     ))
                     .child(action_button(
                         "btn-ed-trim-head-in",
-                        "Baş +0.5s",
+                        crate::i18n::tr("rust.ui.editor_tab.t298"),
                         false,
                         cx.listener(|this, _, _, cx| this.trim_selected_clip(true, 0.5, cx)),
                     ))
                     .child(action_button(
                         "btn-ed-trim-head-out",
-                        "Baş -0.5s",
+                        crate::i18n::tr("rust.ui.editor_tab.t299"),
                         false,
                         cx.listener(|this, _, _, cx| this.trim_selected_clip(true, -0.5, cx)),
                     ))
@@ -593,13 +613,13 @@ impl VidShrinkApp {
                     ))
                     .child(action_button(
                         "btn-ed-move-left",
-                        "Sola Taşı",
+                        crate::i18n::tr("rust.ui.editor_tab.t300"),
                         false,
                         cx.listener(|this, _, _, cx| this.move_selected_clip(-1, cx)),
                     ))
                     .child(action_button(
                         "btn-ed-move-right",
-                        "Sağa Taşı",
+                        crate::i18n::tr("rust.ui.editor_tab.t301"),
                         false,
                         cx.listener(|this, _, _, cx| this.move_selected_clip(1, cx)),
                     ))
@@ -641,7 +661,7 @@ impl VidShrinkApp {
                             .text_size(sp(tema::FONT_SIZE_1 - 1.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_muted.to_hsla())
-                            .child("Dışa Aktarma Kipi:"),
+                            .child(crate::i18n::tr("rust.ui.editor_tab.t302")),
                     )
                     .child(mode_row)
                     .when_some(self.editor.last_autosave_note.clone(), |el, note| {
@@ -661,7 +681,7 @@ impl VidShrinkApp {
                     .when(!export_running, |el| {
                         el.child(action_button(
                             "btn-ed-export",
-                            "Dışa Aktar",
+                            crate::i18n::tr("rust.ui.editor_tab.t303"),
                             has_source,
                             cx.listener(|this, _, _, cx| this.start_editor_export(cx)),
                         ))
@@ -669,7 +689,7 @@ impl VidShrinkApp {
                     .when(export_running, |el| {
                         el.child(action_button(
                             "btn-ed-export-cancel",
-                            "İptal",
+                            crate::i18n::tr("main.action.cancel"),
                             true,
                             cx.listener(|this, _, _, cx| this.cancel_editor_export(cx)),
                         ))
@@ -706,9 +726,15 @@ impl VidShrinkApp {
                 EditorExportStatus::Failed => pal.danger.to_hsla(),
             };
             let text = match (&out.output_path, &out.message) {
-                (Some(p), _) => format!("Tamamlandı ({:.2} MB): {}", out.output_mb, p.display()),
+                (Some(p), _) => crate::i18n::tr_fmt(
+                    "rust.ui.editor_tab.t269",
+                    &[
+                        &format!("{:.2}", out.output_mb),
+                        &format!("{}", p.display()),
+                    ],
+                ),
                 (None, Some(m)) => m.clone(),
-                (None, None) => "İşlem sonlandı.".to_string(),
+                (None, None) => crate::i18n::tr("rust.ui.convert_tab.t248"),
             };
             let mut out_row = div()
                 .w_full()
@@ -734,13 +760,13 @@ impl VidShrinkApp {
                         .gap(px(tema::SPACE_1))
                         .child(action_button(
                             "btn-ed-out-reveal",
-                            "Klasörde Göster",
+                            crate::i18n::tr("rust.ui.convert_tab.t249"),
                             false,
                             cx.listener(move |this, _, _, _| this.reveal_in_folder(&reveal)),
                         ))
                         .child(action_button(
                             "btn-ed-out-play",
-                            "Oynatıcıda Aç",
+                            crate::i18n::tr("rust.ui.convert_tab.t250"),
                             true,
                             cx.listener(move |this, _, window, cx| {
                                 this.switch_tab(AppTab::Player, window, cx);
@@ -888,9 +914,9 @@ impl VidShrinkApp {
                     .text_size(sp(tema::FONT_SIZE_1 - 3.0))
                     .text_color(pal.text_muted.to_hsla())
                     .child(if has_source {
-                        "Ses dalgası hazırlanıyor veya ses izi yok..."
+                        crate::i18n::tr("rust.ui.editor_tab.t304")
                     } else {
-                        "Ses dalgası"
+                        crate::i18n::tr("rust.ui.editor_tab.t305")
                     }),
             );
         }
@@ -915,10 +941,12 @@ impl VidShrinkApp {
                             .text_size(sp(tema::FONT_SIZE_1 - 1.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_body.to_hsla())
-                            .child(SharedString::from(format!(
-                                "Zaman Çizelgesi ({} klip · toplam {})",
-                                self.editor.timeline.clips().len(),
-                                format_ticks(total_ticks)
+                            .child(SharedString::from(crate::i18n::tr_fmt(
+                                "rust.ui.editor_tab.t270",
+                                &[
+                                    &format!("{}", self.editor.timeline.clips().len()),
+                                    &format_ticks(total_ticks).to_string(),
+                                ],
                             ))),
                     )
                     .when_some(selected_clip, |el, clip| {
@@ -926,10 +954,12 @@ impl VidShrinkApp {
                             div()
                                 .text_size(sp(tema::FONT_SIZE_1 - 2.0))
                                 .text_color(pal.text_muted.to_hsla())
-                                .child(SharedString::from(format!(
-                                    "Seçili: {} → {}",
-                                    format_ticks(clip.source_start()),
-                                    format_ticks(clip.source_end())
+                                .child(SharedString::from(crate::i18n::tr_fmt(
+                                    "rust.ui.editor_tab.t271",
+                                    &[
+                                        &format_ticks(clip.source_start()).to_string(),
+                                        &format_ticks(clip.source_end()).to_string(),
+                                    ],
                                 ))),
                         )
                     }),

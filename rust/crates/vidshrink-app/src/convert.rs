@@ -261,7 +261,7 @@ impl ConvertHandle {
         let state = Arc::new(Mutex::new(ConvertJobState {
             running: true,
             progress: Some(ConvertProgressSnapshot {
-                stage: "Hazırlanıyor".to_string(),
+                stage: crate::i18n::tr("rust.ui.convert.t365"),
                 fraction: 0.0,
                 remaining: None,
                 output_mb: 0.0,
@@ -336,7 +336,7 @@ impl ConvertQueueManager {
             1,
             move |job: &ConvertQueueJob, cancel: &Cancel| {
                 if job.needs_options {
-                    let msg = "Önce dönüştürme ayarlarını seçin.".to_string();
+                    let msg = crate::i18n::tr("rust.ui.convert.t366");
                     let mut guard = job.state.lock().unwrap_or_else(|e| e.into_inner());
                     guard.running = false;
                     guard.outcome = Some(ConvertOutcome {
@@ -353,7 +353,7 @@ impl ConvertQueueManager {
                     let mut guard = job.state.lock().unwrap_or_else(|e| e.into_inner());
                     guard.running = true;
                     guard.progress = Some(ConvertProgressSnapshot {
-                        stage: "Kodlayıcı bekleniyor".to_string(),
+                        stage: crate::i18n::tr("rust.ui.convert.t367"),
                         fraction: 0.0,
                         remaining: None,
                         output_mb: 0.0,
@@ -367,7 +367,7 @@ impl ConvertQueueManager {
                         input_mb: 0.0,
                         output_mb: 0.0,
                         output_path: None,
-                        message: Some("Kuyruk işi iptal edildi.".to_string()),
+                        message: Some(crate::i18n::tr("rust.ui.convert.t368")),
                     });
                     return JobEnd::Canceled;
                 };
@@ -379,7 +379,7 @@ impl ConvertQueueManager {
                         outcome
                             .message
                             .clone()
-                            .unwrap_or_else(|| "Dönüştürme başarısız.".to_string()),
+                            .unwrap_or_else(|| crate::i18n::tr("rust.ui.convert.t369")),
                     ),
                 };
                 {
@@ -662,7 +662,7 @@ pub fn run_convert(
     };
 
     if !input_path.is_file() {
-        return fail("Seçilen dosya bulunamadı.".to_string());
+        return fail(crate::i18n::tr("rust.ui.convert.t370"));
     }
 
     let tools = match Tools::locate(None) {
@@ -682,7 +682,7 @@ pub fn run_convert(
                     input_mb,
                     output_mb: 0.0,
                     output_path: None,
-                    message: Some("Dönüştürme iptal edildi; yarım dosya bırakılmadı.".to_string()),
+                    message: Some(crate::i18n::tr("rust.ui.convert.t371")),
                 };
             }
             return fail(err.to_string());
@@ -699,7 +699,7 @@ pub fn run_convert(
                     input_mb,
                     output_mb: 0.0,
                     output_path: None,
-                    message: Some("Dönüştürme iptal edildi; yarım dosya bırakılmadı.".to_string()),
+                    message: Some(crate::i18n::tr("rust.ui.convert.t371")),
                 };
             }
             return fail(err.to_string());
@@ -707,17 +707,23 @@ pub fn run_convert(
     };
 
     if !conversion::container_available(&plan.container, Some(&capabilities)) {
-        return fail(format!("Bu ffmpeg {} yazamıyor.", plan.container));
+        return fail(crate::i18n::tr_fmt(
+            "rust.ui.convert.t363",
+            &[&plan.container.to_string()],
+        ));
     }
 
     let errors = conversion::validate(&info, &plan);
     if !errors.is_empty() {
-        return fail(format!("Bu seçimle dönüştürülemez: {}", errors.join(" ")));
+        return fail(crate::i18n::tr_fmt(
+            "rust.ui.convert.t364",
+            &[&errors.join(" ").to_string()],
+        ));
     }
 
     let output = unique_convert_output(&input, &plan);
     if same_file(&input, &output) {
-        return fail("Çıktı, kaynak dosyanın kendisi olamaz.".to_string());
+        return fail(crate::i18n::tr("rust.ui.convert.t372"));
     }
 
     let mut report = |progress: &EncodeProgress| {
@@ -748,7 +754,7 @@ pub fn run_convert(
             input_mb,
             output_mb: 0.0,
             output_path: None,
-            message: Some("Dönüştürme iptal edildi; yarım dosya bırakılmadı.".to_string()),
+            message: Some(crate::i18n::tr("rust.ui.convert.t371")),
         },
         Err(err) => fail(err.to_string()),
     }

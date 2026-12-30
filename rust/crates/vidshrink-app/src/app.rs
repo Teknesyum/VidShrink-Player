@@ -353,6 +353,7 @@ impl VidShrinkApp {
         }
         let app_version = app_version();
         let strings = UiStrings::load_for(settings.language.as_deref());
+        crate::i18n::set_active(&strings);
         let update_ui = UpdateController::default();
         if bench.is_none() {
             update_ui.start_silent_auto_update();
@@ -1820,25 +1821,28 @@ fn slider_step_row(
 
 fn action_button(
     id: &'static str,
-    label: &'static str,
+    label: impl Into<SharedString>,
     primary: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
-    action_button_aria(id, label, label, primary, on_click)
+    let text: SharedString = label.into();
+    action_button_aria(id, text.clone(), text, primary, on_click)
 }
 
 fn action_button_aria(
     id: &'static str,
-    label: &'static str,
-    aria_label: &'static str,
+    label: impl Into<SharedString>,
+    aria_label: impl Into<SharedString>,
     primary: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
     let pal = palette();
+    let label_str: SharedString = label.into();
+    let aria_str: SharedString = aria_label.into();
     div()
         .id(id)
         .role(Role::Button)
-        .aria_label(aria_label)
+        .aria_label(aria_str)
         .cursor_pointer()
         .px(px(tema::SPACE_3))
         .py(px(tema::SPACE_1 + 2.0))
@@ -1866,7 +1870,7 @@ fn action_button_aria(
             pal.border_decorative.to_hsla()
         })
         .on_click(on_click)
-        .child(label)
+        .child(label_str)
         .into_any_element()
 }
 

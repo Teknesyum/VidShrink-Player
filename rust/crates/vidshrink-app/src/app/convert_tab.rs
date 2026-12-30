@@ -11,7 +11,7 @@ impl VidShrinkApp {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("Dönüştürülecek medya dosyalarını seçin".into()),
+            prompt: Some(crate::i18n::tr("rust.ui.convert_tab.t221").into()),
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await
@@ -26,7 +26,7 @@ impl VidShrinkApp {
                         for p in paths {
                             app.convert_queue.enqueue(p, app.convert_options.clone());
                         }
-                        app.status_line = "Dosyalar dönüştürme kuyruğuna eklendi.".to_string();
+                        app.status_line = crate::i18n::tr("rust.ui.convert_tab.t222");
                         cx.notify();
                     }
                 });
@@ -37,13 +37,13 @@ impl VidShrinkApp {
 
     pub(super) fn enqueue_current_convert(&mut self, cx: &mut Context<Self>) {
         let Some(input) = self.convert_input.clone() else {
-            self.status_line = "Önce kuyruğa eklenecek bir dosya seçin.".to_string();
+            self.status_line = crate::i18n::tr("rust.ui.convert_tab.t223");
             cx.notify();
             return;
         };
         self.convert_queue
             .enqueue(input, self.convert_options.clone());
-        self.status_line = "Dosya dönüştürme kuyruğuna eklendi.".to_string();
+        self.status_line = crate::i18n::tr("rust.ui.convert_tab.t224");
         cx.notify();
     }
 
@@ -64,10 +64,12 @@ impl VidShrinkApp {
         match save_conversion_preset(&self.storage_dir, preset) {
             Ok(list) => {
                 self.convert_presets = list;
-                self.status_line = format!("Ön ayar kaydedildi: {name}");
+                self.status_line =
+                    crate::i18n::tr_fmt("rust.ui.convert_tab.t211", &[&name.to_string()]);
             }
             Err(err) => {
-                self.status_line = format!("Ön ayar kaydedilemedi: {err}");
+                self.status_line =
+                    crate::i18n::tr_fmt("rust.ui.convert_tab.t212", &[&err.to_string()]);
             }
         }
         cx.notify();
@@ -77,10 +79,11 @@ impl VidShrinkApp {
         match delete_conversion_preset(&self.storage_dir, id) {
             Ok(list) => {
                 self.convert_presets = list;
-                self.status_line = "Ön ayar silindi.".to_string();
+                self.status_line = crate::i18n::tr("rust.ui.convert_tab.t225");
             }
             Err(err) => {
-                self.status_line = format!("Ön ayar silinemedi: {err}");
+                self.status_line =
+                    crate::i18n::tr_fmt("rust.ui.convert_tab.t213", &[&err.to_string()]);
             }
         }
         cx.notify();
@@ -88,7 +91,7 @@ impl VidShrinkApp {
 
     pub(super) fn set_convert_source(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         if self.convert_handle.as_ref().is_some_and(|h| h.snapshot().0) {
-            self.status_line = "Dönüştürme sürerken kaynak dosya değiştirilemez.".to_string();
+            self.status_line = crate::i18n::tr("rust.ui.convert_tab.t226");
             cx.notify();
             return;
         }
@@ -98,7 +101,7 @@ impl VidShrinkApp {
         self.convert_last_outcome = None;
         self.convert_last_progress = None;
         self.convert_probing = true;
-        self.status_line = "Dönüştürme kaynağı taranıyor...".to_string();
+        self.status_line = crate::i18n::tr("rust.ui.convert_tab.t227");
         cx.notify();
 
         let target = path.clone();
@@ -114,10 +117,12 @@ impl VidShrinkApp {
                 app.convert_probing = false;
                 match res {
                     Ok(src) => {
-                        app.status_line = format!(
-                            "Dönüştürme kaynağı hazır: {} ({:.2} MB)",
-                            path.file_name().and_then(|s| s.to_str()).unwrap_or("dosya"),
-                            src.size_mb
+                        app.status_line = crate::i18n::tr_fmt(
+                            "rust.ui.convert_tab.t214",
+                            &[
+                                path.file_name().and_then(|s| s.to_str()).unwrap_or("dosya"),
+                                &format!("{:.2}", src.size_mb),
+                            ],
                         );
                         app.convert_source = Some(src);
                         app.convert_probe_error = None;
@@ -125,7 +130,8 @@ impl VidShrinkApp {
                     Err(err) => {
                         app.convert_source = None;
                         app.convert_probe_error = Some(err.clone());
-                        app.status_line = format!("Kaynak okunamadı: {err}");
+                        app.status_line =
+                            crate::i18n::tr_fmt("rust.ui.convert_tab.t215", &[&err.to_string()]);
                     }
                 }
                 cx.notify();
@@ -139,7 +145,7 @@ impl VidShrinkApp {
             return;
         }
         let Some(input) = self.convert_input.clone() else {
-            self.status_line = "Önce dönüştürülecek bir dosya seçin.".to_string();
+            self.status_line = crate::i18n::tr("rust.ui.convert_tab.t228");
             cx.notify();
             return;
         };
@@ -147,14 +153,14 @@ impl VidShrinkApp {
         self.convert_last_progress = None;
         let handle = ConvertHandle::start(input, self.convert_options.clone());
         self.convert_handle = Some(handle);
-        self.status_line = "Dönüştürme başlatıldı...".to_string();
+        self.status_line = crate::i18n::tr("rust.ui.convert_tab.t229");
         cx.notify();
     }
 
     pub(super) fn cancel_convert(&mut self, cx: &mut Context<Self>) {
         if let Some(ref handle) = self.convert_handle {
             handle.cancel();
-            self.status_line = "Dönüştürme iptal ediliyor...".to_string();
+            self.status_line = crate::i18n::tr("rust.ui.convert_tab.t230");
             cx.notify();
         }
     }
@@ -179,15 +185,18 @@ impl VidShrinkApp {
             self.convert_handle = None;
             if let Some(ref out) = outcome {
                 self.status_line = match out.status {
-                    ConvertStatus::Completed => format!(
-                        "Dönüştürme tamamlandı: {:.2} MB → {:.2} MB",
-                        out.input_mb, out.output_mb
+                    ConvertStatus::Completed => crate::i18n::tr_fmt(
+                        "rust.ui.convert_tab.t216",
+                        &[
+                            &format!("{:.2}", out.input_mb),
+                            &format!("{:.2}", out.output_mb),
+                        ],
                     ),
-                    ConvertStatus::Canceled => "Dönüştürme iptal edildi.".to_string(),
+                    ConvertStatus::Canceled => crate::i18n::tr("rust.ui.convert_tab.t231"),
                     ConvertStatus::Failed => out
                         .message
                         .clone()
-                        .unwrap_or_else(|| "Dönüştürme başarısız oldu.".to_string()),
+                        .unwrap_or_else(|| crate::i18n::tr("rust.ui.convert_tab.t232")),
                 };
             }
         }
@@ -202,7 +211,7 @@ impl VidShrinkApp {
         let source_summary = if self.convert_probing {
             "Dosya inceleniyor...".to_string()
         } else if let Some(ref err) = self.convert_probe_error {
-            format!("İnceleme hatası: {err}")
+            crate::i18n::tr_fmt("rust.ui.convert_tab.t217", &[&err.to_string()])
         } else if let Some(ref src) = self.convert_source {
             let name = src
                 .path
@@ -228,8 +237,7 @@ impl VidShrinkApp {
                 )
             }
         } else {
-            "Henüz dosya seçilmedi. Tek veya çoklu dosya seçin ya da pencereye sürükleyin."
-                .to_string()
+            crate::i18n::tr("rust.ui.convert_tab.t233").to_string()
         };
 
         let mut container_row = div().flex().flex_row().flex_wrap().gap(px(tema::SPACE_1));
@@ -354,9 +362,9 @@ impl VidShrinkApp {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if !running {
                                     this.convert_options = ConvertUiOptions::from_preset(&p_apply);
-                                    this.status_line = format!(
-                                        "Ön ayar uygulandı: {}",
-                                        p_apply.name.as_deref().unwrap_or(&p_apply.container)
+                                    this.status_line = crate::i18n::tr_fmt(
+                                        "rust.ui.convert_tab.t218",
+                                        &[p_apply.name.as_deref().unwrap_or(&p_apply.container)],
                                     );
                                     cx.notify();
                                 }
@@ -367,7 +375,7 @@ impl VidShrinkApp {
                         div()
                             .id(("conv-preset-del", idx))
                             .role(Role::Button)
-                            .aria_label("Ön ayarı sil")
+                            .aria_label(crate::i18n::tr("rust.ui.convert_tab.t234"))
                             .cursor_pointer()
                             .px(px(4.0))
                             .text_size(sp(tema::FONT_SIZE_1 - 2.0))
@@ -409,13 +417,13 @@ impl VidShrinkApp {
                                     .text_size(sp(tema::FONT_SIZE_3))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(pal.renk_1.to_hsla())
-                                    .child("Dönüştür"),
+                                    .child(crate::i18n::tr("main.tab.convert")),
                             )
                             .child(
                                 div()
                                     .text_size(sp(tema::FONT_SIZE_1 - 2.0))
                                     .text_color(pal.text_muted.to_hsla())
-                                    .child("Tek dosya veya kuyruk ile biçim ve kodek dönüştürme."),
+                                    .child(crate::i18n::tr("rust.ui.convert_tab.t235")),
                             ),
                     )
                     .child(
@@ -426,26 +434,26 @@ impl VidShrinkApp {
                             .gap(px(tema::SPACE_2))
                             .child(action_button(
                                 "btn-convert-pick",
-                                "Dosya Seç",
+                                crate::i18n::tr("rust.ui.convert_tab.t236"),
                                 self.convert_input.is_none(),
                                 cx.listener(|this, _, _, cx| this.open_convert_dialog(cx)),
                             ))
                             .child(action_button(
                                 "btn-convert-enqueue",
-                                "Kuyruğa Ekle",
+                                crate::i18n::tr("rust.ui.convert_tab.t237"),
                                 false,
                                 cx.listener(|this, _, _, cx| this.enqueue_current_convert(cx)),
                             ))
                             .child(action_button(
                                 "btn-convert-save-preset",
-                                "Ön Ayarı Kaydet",
+                                crate::i18n::tr("rust.ui.convert_tab.t238"),
                                 false,
                                 cx.listener(|this, _, _, cx| this.save_current_convert_preset(cx)),
                             ))
                             .when(!running, |el| {
                                 el.child(action_button(
                                     "btn-convert-start",
-                                    "Dönüştür",
+                                    crate::i18n::tr("main.tab.convert"),
                                     self.convert_input.is_some() && validation_errors.is_empty(),
                                     cx.listener(|this, _, _, cx| this.start_convert(cx)),
                                 ))
@@ -453,7 +461,7 @@ impl VidShrinkApp {
                             .when(running, |el| {
                                 el.child(action_button(
                                     "btn-convert-cancel",
-                                    "İptal",
+                                    crate::i18n::tr("main.action.cancel"),
                                     true,
                                     cx.listener(|this, _, _, cx| this.cancel_convert(cx)),
                                 ))
@@ -483,7 +491,7 @@ impl VidShrinkApp {
                             .text_size(sp(tema::FONT_SIZE_1 - 1.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_muted.to_hsla())
-                            .child("Ön Ayarlar"),
+                            .child(crate::i18n::tr("rust.ui.convert_tab.t239")),
                     )
                     .child(preset_row),
             );
@@ -499,7 +507,7 @@ impl VidShrinkApp {
                         .text_size(sp(tema::FONT_SIZE_1 - 1.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text_muted.to_hsla())
-                        .child("Çıktı Kabı"),
+                        .child(crate::i18n::tr("rust.ui.convert_tab.t240")),
                 )
                 .child(container_row),
         );
@@ -515,7 +523,7 @@ impl VidShrinkApp {
                             .text_size(sp(tema::FONT_SIZE_1 - 1.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_muted.to_hsla())
-                            .child("Video Kodeği"),
+                            .child(crate::i18n::tr("rust.ui.convert_tab.t241")),
                     )
                     .child(video_codec_row),
             );
@@ -534,8 +542,13 @@ impl VidShrinkApp {
                         div()
                             .text_size(sp(tema::FONT_SIZE_1 - 1.0))
                             .text_color(pal.text_body.to_hsla())
-                            .child(SharedString::from(format!(
-                                "Kalite (CRF): {crf_val} (aralık {crf_min}–{crf_max}, düşük değer yüksek kalite)"
+                            .child(SharedString::from(crate::i18n::tr_fmt(
+                                "rust.ui.convert_tab.t219",
+                                &[
+                                    &format!("{crf_val}"),
+                                    &format!("{crf_min}"),
+                                    &format!("{crf_max}"),
+                                ],
                             ))),
                     )
                     .child(
@@ -546,7 +559,7 @@ impl VidShrinkApp {
                             .child(action_button_aria(
                                 "btn-conv-crf-dec",
                                 "−",
-                                "CRF değerini azalt",
+                                crate::i18n::tr("rust.ui.convert_tab.t242"),
                                 false,
                                 cx.listener(move |this, _, _, cx| {
                                     if !running {
@@ -559,7 +572,7 @@ impl VidShrinkApp {
                             .child(action_button_aria(
                                 "btn-conv-crf-inc",
                                 "+",
-                                "CRF değerini artır",
+                                crate::i18n::tr("rust.ui.convert_tab.t243"),
                                 false,
                                 cx.listener(move |this, _, _, cx| {
                                     if !running {
@@ -584,7 +597,7 @@ impl VidShrinkApp {
                             .text_size(sp(tema::FONT_SIZE_1 - 1.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_muted.to_hsla())
-                            .child("Ses Kodeği"),
+                            .child(crate::i18n::tr("rust.ui.convert_tab.t244")),
                     )
                     .child(audio_codec_row),
             );
@@ -654,9 +667,18 @@ impl VidShrinkApp {
 
         if let Some(ref out) = outcome {
             let (title, accent) = match out.status {
-                ConvertStatus::Completed => ("Dönüştürme Tamamlandı", pal.success.to_hsla()),
-                ConvertStatus::Canceled => ("Dönüştürme İptal Edildi", pal.warning.to_hsla()),
-                ConvertStatus::Failed => ("Dönüştürme Hatası", pal.danger.to_hsla()),
+                ConvertStatus::Completed => (
+                    crate::i18n::tr("rust.ui.convert_tab.t245"),
+                    pal.success.to_hsla(),
+                ),
+                ConvertStatus::Canceled => (
+                    crate::i18n::tr("rust.ui.convert_tab.t246"),
+                    pal.warning.to_hsla(),
+                ),
+                ConvertStatus::Failed => (
+                    crate::i18n::tr("rust.ui.convert_tab.t247"),
+                    pal.danger.to_hsla(),
+                ),
             };
             let detail = match (&out.output_path, &out.message) {
                 (Some(path), _) => format!(
@@ -666,7 +688,7 @@ impl VidShrinkApp {
                     path.display()
                 ),
                 (None, Some(msg)) => msg.clone(),
-                (None, None) => "İşlem sonlandı.".to_string(),
+                (None, None) => crate::i18n::tr("rust.ui.convert_tab.t248"),
             };
             let mut result_box = div()
                 .p(px(tema::SPACE_3))
@@ -701,14 +723,14 @@ impl VidShrinkApp {
                     .gap(px(tema::SPACE_2))
                     .child(action_button(
                         "btn-conv-reveal",
-                        "Klasörde Göster",
+                        crate::i18n::tr("rust.ui.convert_tab.t249"),
                         false,
                         cx.listener(move |this, _, _, _| this.reveal_in_folder(&reveal_path)),
                     ));
                 if is_file {
                     actions = actions.child(action_button(
                         "btn-conv-play",
-                        "Oynatıcıda Aç",
+                        crate::i18n::tr("rust.ui.convert_tab.t250"),
                         true,
                         cx.listener(move |this, _, window, cx| {
                             this.switch_tab(AppTab::Player, window, cx);
@@ -750,11 +772,15 @@ impl VidShrinkApp {
                                 .text_size(sp(tema::FONT_SIZE_1))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.renk_1.to_hsla())
-                                .child(SharedString::from(format!(
-                                    "Dönüştürme Kuyruğu ({} çalışıyor, {} bekliyor, {} bitti · eşzamanlı {par}/{max_par})",
-                                    q_running.len(),
-                                    q_pending.len(),
-                                    q_finished.len()
+                                .child(SharedString::from(crate::i18n::tr_fmt(
+                                    "rust.ui.convert_tab.t220",
+                                    &[
+                                        &format!("{}", q_running.len()),
+                                        &format!("{}", q_pending.len()),
+                                        &format!("{}", q_finished.len()),
+                                        &format!("{par}"),
+                                        &format!("{max_par}"),
+                                    ],
                                 ))),
                         )
                         .child(
@@ -765,7 +791,11 @@ impl VidShrinkApp {
                                 .gap(px(tema::SPACE_1))
                                 .child(action_button(
                                     "btn-cq-pause",
-                                    if paused { "Sürdür" } else { "Duraklat" },
+                                    if paused {
+                                        crate::i18n::tr("main.action.resume-run")
+                                    } else {
+                                        crate::i18n::tr("main.action.pause")
+                                    },
                                     false,
                                     cx.listener(move |this, _, _, cx| {
                                         this.convert_queue.set_paused(!paused);
@@ -775,7 +805,7 @@ impl VidShrinkApp {
                                 .child(action_button_aria(
                                     "btn-cq-par-dec",
                                     "−",
-                                    "Eşzamanlı iş sayısını azalt",
+                                    crate::i18n::tr("rust.ui.convert_tab.t251"),
                                     false,
                                     cx.listener(move |this, _, _, cx| {
                                         this.convert_queue
@@ -786,7 +816,7 @@ impl VidShrinkApp {
                                 .child(action_button_aria(
                                     "btn-cq-par-inc",
                                     "+",
-                                    "Eşzamanlı iş sayısını artır",
+                                    crate::i18n::tr("rust.ui.convert_tab.t252"),
                                     false,
                                     cx.listener(move |this, _, _, cx| {
                                         this.convert_queue.set_parallel_limit(par + 1);
@@ -807,7 +837,7 @@ impl VidShrinkApp {
                                 .when(!q_running.is_empty() || !q_pending.is_empty(), |el| {
                                     el.child(action_button(
                                         "btn-cq-cancel-all",
-                                        "Tümünü İptal Et",
+                                        crate::i18n::tr("rust.ui.convert_tab.t253"),
                                         false,
                                         cx.listener(|this, _, _, cx| {
                                             this.convert_queue.cancel_all();
@@ -852,7 +882,7 @@ impl VidShrinkApp {
                                     this.convert_queue.cancel_job(&j_cancel);
                                     cx.notify();
                                 }))
-                                .child("İptal"),
+                                .child(crate::i18n::tr("main.action.cancel")),
                         ),
                 );
             }
@@ -888,7 +918,7 @@ impl VidShrinkApp {
                                     div()
                                         .id(("cq-up", job.id as usize))
                                         .role(Role::Button)
-                                        .aria_label("Sırada yukarı taşı")
+                                        .aria_label(crate::i18n::tr("rust.ui.convert_tab.t254"))
                                         .cursor_pointer()
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.convert_queue.move_pending(&j_up, -1);
@@ -900,7 +930,7 @@ impl VidShrinkApp {
                                     div()
                                         .id(("cq-dn", job.id as usize))
                                         .role(Role::Button)
-                                        .aria_label("Sırada aşağı taşı")
+                                        .aria_label(crate::i18n::tr("rust.ui.convert_tab.t255"))
                                         .cursor_pointer()
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.convert_queue.move_pending(&j_dn, 1);
@@ -912,14 +942,14 @@ impl VidShrinkApp {
                                     div()
                                         .id(("cq-rm", job.id as usize))
                                         .role(Role::Button)
-                                        .aria_label("Kuyruktan çıkar")
+                                        .aria_label(crate::i18n::tr("rust.ui.convert_tab.t256"))
                                         .cursor_pointer()
                                         .text_color(pal.danger.to_hsla())
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.convert_queue.remove_pending(&j_rm);
                                             cx.notify();
                                         }))
-                                        .child("Çıkar"),
+                                        .child(crate::i18n::tr("rust.ui.convert_tab.t257")),
                                 ),
                         ),
                 );
@@ -970,8 +1000,7 @@ impl VidShrinkApp {
                     for p in dropped {
                         this.convert_queue.enqueue(p, this.convert_options.clone());
                     }
-                    this.status_line =
-                        "Bırakılan dosyalar dönüştürme kuyruğuna eklendi.".to_string();
+                    this.status_line = crate::i18n::tr("rust.ui.convert_tab.t258");
                     cx.notify();
                 }
             }))

@@ -90,7 +90,7 @@ impl EditorExportHandle {
         let state = Arc::new(Mutex::new(EditorExportState {
             running: true,
             progress: Some(EditorExportProgress {
-                stage: "Dışa aktarma hazırlanıyor".to_string(),
+                stage: crate::i18n::tr("rust.ui.editor.t374"),
                 fraction: 0.0,
                 remaining: None,
                 output_mb: 0.0,
@@ -334,12 +334,14 @@ impl EditorWorkspace {
         let first = self
             .sources
             .first()
-            .ok_or_else(|| "Açık bir düzenleyici kaynağı yok.".to_string())?;
-        let primary = source_stamp(first).ok_or_else(|| format!("Kaynak okunamadı: {first}"))?;
+            .ok_or_else(|| crate::i18n::tr("rust.ui.editor.t375"))?;
+        let primary = source_stamp(first).ok_or_else(|| {
+            crate::i18n::tr_fmt("rust.ui.convert_tab.t215", &[&first.to_string()])
+        })?;
         let mut extras = Vec::new();
         for extra in self.sources.iter().skip(1) {
-            let stamp =
-                source_stamp(extra).ok_or_else(|| format!("Ek kaynak okunamadı: {extra}"))?;
+            let stamp = source_stamp(extra)
+                .ok_or_else(|| crate::i18n::tr_fmt("rust.ui.editor.t373", &[&extra.to_string()]))?;
             extras.push(stamp);
         }
         let mut project = EditProject::from_timeline(primary, &self.timeline, extras)
@@ -351,7 +353,7 @@ impl EditorWorkspace {
 
     pub fn build_export_job(&self) -> Result<EditProjectJob, String> {
         if self.sources.is_empty() || self.timeline.clips().is_empty() {
-            return Err("Dışa aktarılacak klip yok.".to_string());
+            return Err(crate::i18n::tr("rust.ui.editor.t376"));
         }
         Ok(EditProjectJob {
             sources: self.sources.clone(),
@@ -370,11 +372,11 @@ pub fn mode_key(mode: ExportMode) -> &'static str {
     }
 }
 
-pub fn mode_label(mode: ExportMode) -> &'static str {
+pub fn mode_label(mode: ExportMode) -> String {
     match mode {
-        ExportMode::Smart => "Akıllı",
-        ExportMode::Fast => "Hızlı",
-        ExportMode::Full => "Tam",
+        ExportMode::Smart => crate::i18n::tr("editor.export.smart"),
+        ExportMode::Fast => crate::i18n::tr("main.player.speed.fast"),
+        ExportMode::Full => "Tam".to_string(),
     }
 }
 
@@ -403,12 +405,12 @@ pub fn load_editor_source(
     let tools = Tools::locate(None).map_err(|e| e.to_string())?;
     let input = absolute(input_path).map_err(|e| e.to_string())?;
     if !input.is_file() {
-        return Err("Seçilen dosya bulunamadı.".to_string());
+        return Err(crate::i18n::tr("rust.ui.convert.t370"));
     }
     let cancel = Cancel::default();
     let info = probe_media(&tools, &input, false, &cancel).map_err(|e| e.to_string())?;
     if info.duration_seconds <= 0.0 || !info.duration_seconds.is_finite() {
-        return Err("Dosya süresi okunamadı.".to_string());
+        return Err(crate::i18n::tr("rust.ui.editor.t377"));
     }
     let source_str = input.to_string_lossy().into_owned();
     let store = EditProjectStore::new(
@@ -511,7 +513,7 @@ pub fn run_editor_export(
             (Ok(a), Ok(b)) if a == b
         ) || Path::new(src) == output
     }) {
-        return fail("Çıktı, kaynak dosyanın kendisi olamaz.".to_string());
+        return fail(crate::i18n::tr("rust.ui.convert.t372"));
     }
     if let Some(parent) = output.parent()
         && let Err(err) = std::fs::create_dir_all(parent)
@@ -544,7 +546,7 @@ pub fn run_editor_export(
                 status: EditorExportStatus::Canceled,
                 output_path: None,
                 output_mb: 0.0,
-                message: Some("Dışa aktarma iptal edildi; yarım dosya bırakılmadı.".to_string()),
+                message: Some(crate::i18n::tr("rust.ui.editor.t378")),
             };
         }
         Err(err) => return fail(err.to_string()),
@@ -576,7 +578,7 @@ pub fn run_editor_export(
             status: EditorExportStatus::Canceled,
             output_path: None,
             output_mb: 0.0,
-            message: Some("Dışa aktarma iptal edildi; yarım dosya bırakılmadı.".to_string()),
+            message: Some(crate::i18n::tr("rust.ui.editor.t378")),
         },
         Err(EditExportError::Edit(err)) => fail(err.to_string()),
         Err(err) => fail(err.to_string()),

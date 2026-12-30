@@ -6,6 +6,7 @@ mod convert;
 mod editor;
 mod gestures;
 mod i18n;
+mod i18n_fallback;
 mod playlist;
 mod shrink;
 mod storage;

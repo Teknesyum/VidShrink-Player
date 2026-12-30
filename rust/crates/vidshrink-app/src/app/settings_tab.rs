@@ -23,9 +23,9 @@ impl VidShrinkApp {
         self.settings.media_controls = !self.settings.media_controls;
         self.persist_settings();
         self.show_osd(if self.settings.media_controls {
-            "Ortam tuşları (SMTC) açık — yeniden başlatmada etkinleşir."
+            crate::i18n::tr("rust.ui.settings.t308")
         } else {
-            "Ortam tuşları (SMTC) kapalı — yeniden başlatmada etkinleşir."
+            crate::i18n::tr("rust.ui.settings.t309")
         });
         cx.notify();
     }
@@ -34,9 +34,9 @@ impl VidShrinkApp {
         self.settings.auto_resume = !self.settings.auto_resume;
         self.persist_settings();
         self.show_osd(if self.settings.auto_resume {
-            "Kaldığı yerden devam: Açık"
+            crate::i18n::tr("rust.ui.settings.t310")
         } else {
-            "Kaldığı yerden devam: Kapalı"
+            crate::i18n::tr("rust.ui.settings.t311")
         });
         cx.notify();
     }
@@ -45,7 +45,10 @@ impl VidShrinkApp {
         let clamped = scale.clamp(0.85, 1.50);
         self.settings.ui_scale = clamped;
         self.persist_settings();
-        self.show_osd(format!("Arayüz ölçeği kaydedildi: %{:.0}", clamped * 100.0));
+        self.show_osd(crate::i18n::tr_fmt(
+            "rust.ui.settings.t306",
+            &[&format!("{:.0}", clamped * 100.0)],
+        ));
         cx.notify();
     }
 
@@ -70,7 +73,7 @@ impl VidShrinkApp {
             let _ = engine.set_subtitle_scale(1.0);
         }
         self.persist_settings();
-        self.show_osd("Ayarlar varsayılana sıfırlandı.");
+        self.show_osd(crate::i18n::tr("rust.ui.settings.t312"));
         cx.notify();
     }
 
@@ -104,9 +107,9 @@ impl VidShrinkApp {
         self.player_drawer.set_reduced_motion(self.reduced_motion);
         self.chrome.set_reduced_motion(self.reduced_motion);
         self.show_osd(if self.reduced_motion {
-            "İndirgenmiş hareket: Açık"
+            crate::i18n::tr("rust.ui.settings.t313")
         } else {
-            "İndirgenmiş hareket: Kapalı"
+            crate::i18n::tr("rust.ui.settings.t314")
         });
         cx.notify();
     }
@@ -114,6 +117,7 @@ impl VidShrinkApp {
     pub(super) fn select_language(&mut self, code: Option<String>, cx: &mut Context<Self>) {
         self.settings.language = code;
         self.strings = UiStrings::load_for(self.settings.language.as_deref());
+        crate::i18n::set_active(&self.strings);
         self.persist_settings();
         self.show_osd(format!(
             "{}: {}",
@@ -141,22 +145,29 @@ impl VidShrinkApp {
     pub(super) fn render_settings_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let pal = palette();
         let hw_mode = if self.hwdec == HardwareDecoding::No {
-            "Yazılım"
+            crate::i18n::tr("main.advanced.encoder-path.software")
         } else {
-            "Otomatik Kopya"
+            "Otomatik Kopya".to_string()
         };
+        let r_vulkan = crate::i18n::tr("rust.ui.settings.t315");
+        let r_data = crate::i18n::tr("rust.ui.settings.t316");
+        let r_focus = crate::i18n::tr("rust.ui.settings.t317");
+        let r_none = crate::i18n::tr("rust.ui.settings.t318");
         let rows = [
             ("libmpv Durumu", self.mpv_status.as_str()),
             (
-                "Vulkan Ton Eşleme Aygıtı",
+                r_vulkan.as_str(),
                 if self.vulkan_available { "Var" } else { "Yok" },
             ),
             ("ffmpeg", self.ffmpeg_status.as_str()),
             ("ffprobe", self.ffprobe_status.as_str()),
-            ("Veri Klasörü", self.storage_dir.to_str().unwrap_or("—")),
+            (r_data.as_str(), self.storage_dir.to_str().unwrap_or("—")),
             (
-                "Aktif Oynatma Odağı",
-                self.focus.owner().map(SurfaceId::label).unwrap_or("Boş"),
+                r_focus.as_str(),
+                self.focus
+                    .owner()
+                    .map(SurfaceId::label)
+                    .unwrap_or(r_none.as_str()),
             ),
         ];
 
@@ -178,7 +189,7 @@ impl VidShrinkApp {
                             .flex_shrink_0()
                             .text_color(pal.text_label.to_hsla())
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(k),
+                            .child(SharedString::from(k.to_string())),
                     )
                     .child(
                         div()
@@ -200,9 +211,9 @@ impl VidShrinkApp {
             .child(action_button(
                 "set-hwdec",
                 if self.hwdec == HardwareDecoding::No {
-                    "Donanım Çözme: Yazılım"
+                    crate::i18n::tr("rust.ui.settings.t319")
                 } else {
-                    "Donanım Çözme: Otomatik Kopya"
+                    crate::i18n::tr("rust.ui.settings.t320")
                 },
                 false,
                 cx.listener(|this, _, _, cx| this.toggle_hwdec(cx)),
@@ -210,9 +221,9 @@ impl VidShrinkApp {
             .child(action_button(
                 "set-hdr",
                 if self.cached_tone_mapping {
-                    "HDR Ton Eşleme: Açık"
+                    crate::i18n::tr("rust.ui.settings.t321")
                 } else {
-                    "HDR Ton Eşleme: Kapalı"
+                    crate::i18n::tr("rust.ui.settings.t322")
                 },
                 false,
                 cx.listener(|this, _, _, cx| this.toggle_tone_mapping(cx)),
@@ -220,9 +231,9 @@ impl VidShrinkApp {
             .child(action_button(
                 "set-motion",
                 if self.reduced_motion {
-                    "İndirgenmiş Hareket: Açık"
+                    crate::i18n::tr("rust.ui.settings.t323")
                 } else {
-                    "İndirgenmiş Hareket: Kapalı"
+                    crate::i18n::tr("rust.ui.settings.t324")
                 },
                 false,
                 cx.listener(|this, _, _, cx| this.toggle_reduced_motion(cx)),
@@ -230,9 +241,9 @@ impl VidShrinkApp {
             .child(action_button(
                 "set-media-ctrl",
                 if self.settings.media_controls {
-                    "Ortam Tuşları (SMTC): Açık"
+                    crate::i18n::tr("rust.ui.settings.t325")
                 } else {
-                    "Ortam Tuşları (SMTC): Kapalı"
+                    crate::i18n::tr("rust.ui.settings.t326")
                 },
                 false,
                 cx.listener(|this, _, _, cx| this.toggle_media_controls(cx)),
@@ -240,22 +251,22 @@ impl VidShrinkApp {
             .child(action_button(
                 "set-resume",
                 if self.settings.auto_resume {
-                    "Otomatik Devam: Açık"
+                    crate::i18n::tr("rust.ui.settings.t327")
                 } else {
-                    "Otomatik Devam: Kapalı"
+                    crate::i18n::tr("rust.ui.settings.t328")
                 },
                 false,
                 cx.listener(|this, _, _, cx| this.toggle_auto_resume(cx)),
             ))
             .child(action_button(
                 "set-open-data",
-                "Veri Klasörünü Aç",
+                crate::i18n::tr("rust.ui.settings.t329"),
                 false,
                 cx.listener(|this, _, _, _cx| this.open_data_dir()),
             ))
             .child(action_button(
                 "set-reset-all",
-                "Varsayılana Sıfırla",
+                crate::i18n::tr("rust.ui.settings.t330"),
                 false,
                 cx.listener(|this, _, _, cx| this.reset_settings(cx)),
             ));
@@ -270,7 +281,7 @@ impl VidShrinkApp {
                 div()
                     .text_size(sp(tema::FONT_SIZE_1 - 1.0))
                     .text_color(pal.text_label.to_hsla())
-                    .child("Arayüz Ölçeği:"),
+                    .child(crate::i18n::tr("rust.ui.settings.t331")),
             )
             .child(action_button(
                 "scale-100",
@@ -402,9 +413,9 @@ impl VidShrinkApp {
                     .child(action_button(
                         "theme-follow-sys",
                         if self.settings.theme_follow_system {
-                            "Sistem Temasını İzle: Açık ✓"
+                            crate::i18n::tr("rust.ui.settings.t332")
                         } else {
-                            "Sistem Temasını İzle: Kapalı"
+                            crate::i18n::tr("rust.ui.settings.t333")
                         },
                         self.settings.theme_follow_system,
                         cx.listener(|this, _, window, cx| {
@@ -426,7 +437,7 @@ impl VidShrinkApp {
                 div()
                     .text_size(sp(tema::FONT_SIZE_1 - 2.0))
                     .text_color(pal.text_muted.to_hsla())
-                    .child("Açık Temalar"),
+                    .child(crate::i18n::tr("rust.ui.settings.t334")),
             )
             .child(light_chips);
 
@@ -573,11 +584,11 @@ impl VidShrinkApp {
             .child(action_button(
                 "btn-settings-update",
                 if update_snap.ready {
-                    "Yükle"
+                    crate::i18n::tr("main.action.install")
                 } else if update_snap.busy {
-                    "İptal"
+                    crate::i18n::tr("main.action.cancel")
                 } else {
-                    "Denetle"
+                    "Denetle".to_string()
                 },
                 update_snap.ready,
                 cx.listener(|this, _, _, cx| this.trigger_update_action(cx)),
@@ -602,7 +613,10 @@ impl VidShrinkApp {
                 div()
                     .text_size(sp(tema::FONT_SIZE_1 - 1.0))
                     .text_color(pal.text_muted.to_hsla())
-                    .child(SharedString::from(format!("Etkin çözücü: {hw_mode}"))),
+                    .child(SharedString::from(crate::i18n::tr_fmt(
+                        "rust.ui.settings.t307",
+                        &[&hw_mode.to_string()],
+                    ))),
             )
             .child(update_section)
             .child(lang_section)
