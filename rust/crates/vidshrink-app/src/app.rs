@@ -6,7 +6,8 @@ mod shrink_tab;
 
 use crate::bench::{BenchConfig, BenchRecorder};
 use crate::convert::{
-    ConvertHandle, ConvertOutcome, ConvertProgressSnapshot, ConvertSourceInfo, ConvertUiOptions,
+    ConvertHandle, ConvertOutcome, ConvertProgressSnapshot, ConvertQueueManager, ConvertSourceInfo,
+    ConvertUiOptions, load_conversion_presets,
 };
 use crate::editor::EditorWorkspace;
 use crate::gestures::{
@@ -36,6 +37,7 @@ use vidshrink_core::engine::options::FillPolicy;
 use vidshrink_core::engine::plan::{
     AudioChannelOverride, EncodePriority, EncoderPathOverride, HdrPolicy, Intent,
 };
+use vidshrink_core::engine::presets::ConversionPreset;
 use vidshrink_core::engine::retry::TrimSide;
 use vidshrink_core::engine::strategy::SpeedMode;
 use vidshrink_core::engine::streams::OutputContainer;
@@ -224,6 +226,8 @@ pub struct VidShrinkApp {
     convert_handle: Option<ConvertHandle>,
     convert_last_progress: Option<ConvertProgressSnapshot>,
     convert_last_outcome: Option<ConvertOutcome>,
+    convert_queue: ConvertQueueManager,
+    convert_presets: Vec<ConversionPreset>,
     show_media_info: bool,
     ab_loop_a: Option<f64>,
     ab_loop_b: Option<f64>,
@@ -337,6 +341,13 @@ impl VidShrinkApp {
             codec: initial_codec,
             ..ShrinkUiOptions::default()
         };
+        let convert_queue = ConvertQueueManager::new(&storage_dir);
+        let convert_presets = load_conversion_presets(&storage_dir);
+        if bench.is_none() {
+            for orphan in convert_queue.take_orphans() {
+                convert_queue.enqueue(orphan, ConvertUiOptions::default());
+            }
+        }
         let now = Instant::now();
 
         let mut app = Self {
@@ -389,6 +400,8 @@ impl VidShrinkApp {
             convert_handle: None,
             convert_last_progress: None,
             convert_last_outcome: None,
+            convert_queue,
+            convert_presets,
             show_media_info: false,
             ab_loop_a: None,
             ab_loop_b: None,
@@ -1201,7 +1214,9 @@ impl Render for VidShrinkApp {
         }
 
         let shrink_running = self.shrink_handle.as_ref().is_some_and(|h| h.snapshot().0);
-        let convert_running = self.convert_handle.as_ref().is_some_and(|h| h.snapshot().0);
+        let convert_queue_dirty = self.convert_queue.poll_events();
+        let convert_running = self.convert_handle.as_ref().is_some_and(|h| h.snapshot().0)
+            || self.convert_queue.has_active();
         let editor_export_running = self
             .editor
             .export_handle
@@ -1306,6 +1321,7 @@ impl Render for VidShrinkApp {
             || self.mpv_initializing
             || shrink_running
             || convert_running
+            || convert_queue_dirty
             || editor_export_running
             || editor_autosave_pending
             || editor_thumb_updated
