@@ -10,7 +10,6 @@ path = "src/main.rs"
 
 [dependencies]
 ctrlc = { version = "3", features = ["termination"] }
-fs4 = "0.13"
 serde_json = { workspace = true, features = ["preserve_order"] }
 vidshrink-core.workspace = true
 vidshrink-ffmpeg.workspace = true

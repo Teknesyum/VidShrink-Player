@@ -77,17 +77,22 @@ pub struct JournalJob {
     pub path: String,
     pub target_mb: f64,
     pub ceiling: bool,
+    pub options: Option<Json>,
 }
 
 pub fn write_journal(jobs: &[JournalJob]) -> String {
     let jobs = jobs
         .iter()
         .map(|job| {
-            Json::Obj(vec![
+            let mut row = vec![
                 ("path".to_owned(), Json::Str(job.path.clone())),
                 ("targetMb".to_owned(), Json::Num(genel(job.target_mb))),
                 ("ceiling".to_owned(), Json::Bool(job.ceiling)),
-            ])
+            ];
+            if let Some(options) = &job.options {
+                row.push(("options".to_owned(), options.clone()));
+            }
+            Json::Obj(row)
         })
         .collect();
     Json::Obj(vec![
@@ -117,6 +122,7 @@ pub fn read_journal(text: &str) -> Vec<JournalJob> {
                 path: path.to_owned(),
                 target_mb,
                 ceiling,
+                options: row.get("options").filter(|o| **o != Json::Null).cloned(),
             })
         })
         .collect()

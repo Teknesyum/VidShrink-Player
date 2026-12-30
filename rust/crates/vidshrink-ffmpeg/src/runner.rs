@@ -2,7 +2,7 @@ use std::env;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use vidshrink_core::engine::arguments::{self, BuildContext, Pass};
 use vidshrink_core::engine::plan::{EncodeMode, EncodePlan, EncodePriority};
@@ -16,6 +16,7 @@ use crate::attempts::{
 };
 use crate::capabilities::{Capabilities, NULL_SINK};
 use crate::command::{Command, EncodeProgress, OnProgress, run_command};
+use crate::leftovers::claim;
 use crate::probe_media;
 use crate::probes::{read_hdr10_plus, resolve_filters};
 use crate::tools::{Cancel, Tools};
@@ -59,6 +60,7 @@ pub(crate) struct Scratch(PathBuf);
 
 impl Scratch {
     pub(crate) fn new() -> Self {
+        claim();
         Self(env::temp_dir().join(format!("vidshrink_{}", unique_id())))
     }
 
@@ -95,6 +97,10 @@ struct Ffmpeg<'a, 'p> {
 }
 
 impl EncodeBackend for Ffmpeg<'_, '_> {
+    fn active_since(&self, started: Instant) -> Duration {
+        self.runner.cancel.active_since(started)
+    }
+
     fn encode(
         &mut self,
         plan: &EncodePlan,
@@ -348,7 +354,7 @@ impl Runner<'_> {
             if let Some(progress) = progress.as_mut() {
                 progress(&EncodeProgress {
                     fraction: (frames as f64 / expected).min(1.0),
-                    elapsed: started.elapsed(),
+                    elapsed: self.cancel.active_since(started),
                     remaining: None,
                     output_mb: 0.0,
                     stage: HDR10_PLUS_STAGE.to_owned(),

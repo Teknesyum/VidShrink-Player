@@ -1,7 +1,9 @@
 pub mod attempts;
 pub mod capabilities;
 pub mod command;
+pub mod control;
 pub mod convert;
+pub mod disk;
 pub mod edit_assets;
 pub mod edit_batch;
 pub mod edit_export;
@@ -9,6 +11,7 @@ pub mod edit_media;
 pub mod edit_projects;
 pub mod ffprobe;
 pub mod journal;
+pub mod leftovers;
 pub mod live;
 pub mod measure;
 pub mod preset_files;

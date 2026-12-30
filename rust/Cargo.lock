@@ -5043,7 +5043,6 @@ name = "vidshrink-cli"
 version = "0.1.0"
 dependencies = [
  "ctrlc",
- "fs4",
  "serde_json",
  "vidshrink-core",
  "vidshrink-ffmpeg",
@@ -5067,6 +5066,7 @@ dependencies = [
 name = "vidshrink-ffmpeg"
 version = "0.1.0"
 dependencies = [
+ "fs4",
  "serde_json",
  "sha2",
  "thiserror",

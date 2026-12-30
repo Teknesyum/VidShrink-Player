@@ -224,6 +224,26 @@ fn defter_csharp_ile_ayni() {
 }
 
 #[test]
+fn defter_is_ayarlarini_tasir() {
+    use vidshrink_core::json::Json;
+
+    let ayar = Json::Obj(vec![
+        ("codec".into(), Json::Str("libx265".into())),
+        ("crf".into(), Json::Num("23.5".into())),
+    ]);
+    let is = |options| queue::JournalJob {
+        path: "a.mp4".into(),
+        target_mb: 8.5,
+        ceiling: true,
+        options,
+    };
+    let isler = vec![is(Some(ayar)), is(None)];
+    let metin = queue::write_journal(&isler);
+    assert_eq!(metin.matches("\"options\"").count(), 1);
+    assert_eq!(queue::read_journal(&metin), isler);
+}
+
+#[test]
 fn sayi_yazimi_csharp_ile_ayni() {
     for v in satirlar("genel", 24) {
         let x = f64::from_bits(v["x"].as_str().unwrap().parse::<i64>().unwrap() as u64);

@@ -3,13 +3,13 @@ use std::ffi::OsStr;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use thiserror::Error;
 use vidshrink_core::engine::plan::EncodePriority;
+
+pub use crate::control::Cancel;
 
 const POLL: Duration = Duration::from_millis(5);
 const MAC_DIRS: [&str; 3] = ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"];
@@ -26,19 +26,6 @@ pub enum ToolError {
     Canceled,
     #[error("the process did not finish within {0} ms")]
     TimedOut(u128),
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct Cancel(Arc<AtomicBool>);
-
-impl Cancel {
-    pub fn cancel(&self) {
-        self.0.store(true, Ordering::SeqCst);
-    }
-
-    pub fn is_canceled(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -251,11 +238,13 @@ pub(crate) fn run_with<T: Default + Send + 'static>(
     cancel: &Cancel,
     read: impl FnOnce(ChildStdout) -> T + Send + 'static,
 ) -> Result<(i32, T, Vec<u8>), ToolError> {
+    cancel.wait_while_paused();
     if cancel.is_canceled() {
         return Err(ToolError::Canceled);
     }
     let started = Instant::now();
     let mut child = spawn(program, args, priority)?;
+    let tracked = cancel.track(&child);
     let stdout = child.stdout.take().map(|p| thread::spawn(|| read(p)));
     let stderr = child.stderr.take().map(|p| thread::spawn(|| read_all(p)));
     let status = loop {
@@ -266,12 +255,13 @@ pub(crate) fn run_with<T: Default + Send + 'static>(
             stop(&mut child);
             return Err(ToolError::Canceled);
         }
-        if let Some(limit) = timeout.filter(|t| started.elapsed() >= *t) {
+        if let Some(limit) = timeout.filter(|t| cancel.active_since(started) >= *t) {
             stop(&mut child);
             return Err(ToolError::TimedOut(limit.as_millis()));
         }
         thread::sleep(POLL);
     };
+    drop(tracked);
     Ok((
         status.code().unwrap_or(-1),
         stdout.and_then(|t| t.join().ok()).unwrap_or_default(),
