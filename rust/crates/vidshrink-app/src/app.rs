@@ -22,7 +22,7 @@ use crate::recorder::{RecorderPhase, RecorderSettings, RecorderWorker};
 use crate::recorder_helpers::{
     HotkeyController, InputHookController, InputOverlayState, PushToTalkState, gpui_key_to_vk,
 };
-use crate::recorder_targets::{enumerate_dda_outputs, enumerate_screens, enumerate_window_titles};
+use crate::recorder_targets::{enumerate_screens, enumerate_window_titles};
 use crate::shrink::{
     MeasuredPlanEntry, PendingOvershoot, PreviewMeasureHandle, ProbeCache, ShrinkBatchHandle,
     ShrinkCodec, ShrinkCropMode, ShrinkOutcome, ShrinkPreview, ShrinkProgressSnapshot,
@@ -40,7 +40,10 @@ use gpui::{
     img, prelude::*, px,
 };
 use image::{Frame, RgbaImage};
-use recorder_windows::{MiniSharedState, PrompterSharedState};
+use recorder_windows::{
+    MagnifierSharedState, MiniSharedState, PrompterSharedState, SketchSharedState,
+    sync_prompter_to_settings,
+};
 use smallvec::smallvec;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -297,7 +300,6 @@ pub struct VidShrinkApp {
     recorder_worker: RecorderWorker,
     recorder_screens: Vec<vidshrink_recorder::ScreenBounds>,
     recorder_windows: Vec<String>,
-    recorder_dda: Vec<vidshrink_recorder::DdaOutput>,
     recorder_countdown_until: Option<Instant>,
     recorder_pending_start: bool,
     recorder_region_pick: Arc<std::sync::Mutex<Option<vidshrink_recorder::RecorderRegion>>>,
@@ -310,6 +312,10 @@ pub struct VidShrinkApp {
     recorder_overlay_close: Arc<std::sync::atomic::AtomicBool>,
     recorder_mini_state: Arc<std::sync::Mutex<MiniSharedState>>,
     recorder_prompter_state: Arc<std::sync::Mutex<PrompterSharedState>>,
+    recorder_sketch_state: Arc<std::sync::Mutex<SketchSharedState>>,
+    recorder_magnifier_state: Arc<std::sync::Mutex<MagnifierSharedState>>,
+    recorder_schedule_time_editing: bool,
+    recorder_last_scheduled_ticks: Option<i64>,
     recorder_level_key: Option<(bool, Option<String>, Option<String>, usize)>,
     window_was_active: bool,
     app_started_at: Instant,
@@ -425,8 +431,8 @@ impl VidShrinkApp {
         };
         let mut recorder_hotkeys = HotkeyController::from_stored(&recorder_settings.hotkeys);
         let recorder_worker = RecorderWorker::spawn_ffmpeg();
-        let (recorder_screens, recorder_windows, recorder_dda) = if is_bench {
-            (Vec::new(), Vec::new(), Vec::new())
+        let (recorder_screens, recorder_windows) = if is_bench {
+            (Vec::new(), Vec::new())
         } else {
             if let Some(icon_state) = vidshrink_recorder::desktop::icon_state_path(&settings_file) {
                 let _ = vidshrink_recorder::desktop::recover_icons(&icon_state);
@@ -434,16 +440,13 @@ impl VidShrinkApp {
             recorder_hotkeys.register_now();
             recorder_worker.refresh_devices(false, recorder_settings.system_audio_name.clone());
             recorder_worker.scan_orphans(recorder_settings.resolved_output_dir(&storage_dir));
-            (
-                enumerate_screens(),
-                enumerate_window_titles(),
-                enumerate_dda_outputs(),
-            )
+            (enumerate_screens(), enumerate_window_titles())
         };
         let prompter_shared = Arc::new(std::sync::Mutex::new(PrompterSharedState {
             text: recorder_settings.prompter_text.clone(),
             step: recorder_settings.prompter_step,
             size_idx: recorder_settings.prompter_size,
+            mirror: recorder_settings.prompter_mirror,
             line_visible: recorder_settings.prompter_line,
             playing: false,
             dirty: false,
@@ -559,7 +562,6 @@ impl VidShrinkApp {
             recorder_worker,
             recorder_screens,
             recorder_windows,
-            recorder_dda,
             recorder_countdown_until: None,
             recorder_pending_start: false,
             recorder_region_pick: Arc::new(std::sync::Mutex::new(None)),
@@ -572,6 +574,12 @@ impl VidShrinkApp {
             recorder_overlay_close: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             recorder_mini_state: Arc::new(std::sync::Mutex::new(MiniSharedState::default())),
             recorder_prompter_state: prompter_shared,
+            recorder_sketch_state: Arc::new(std::sync::Mutex::new(SketchSharedState::default())),
+            recorder_magnifier_state: Arc::new(std::sync::Mutex::new(
+                MagnifierSharedState::default(),
+            )),
+            recorder_schedule_time_editing: false,
+            recorder_last_scheduled_ticks: None,
             recorder_level_key: None,
             window_was_active: true,
             app_started_at: now,
@@ -751,6 +759,7 @@ impl VidShrinkApp {
 
     fn is_editing_text(&self) -> bool {
         (self.active_tab == AppTab::Shrink && self.shrink_size_editing)
+            || (self.active_tab == AppTab::Recorder && self.recorder_schedule_time_editing)
             || self.player_prompt.is_some()
             || self.history_filter_editing
     }
@@ -758,6 +767,9 @@ impl VidShrinkApp {
     fn active_text_mut(&mut self) -> Option<(&mut String, usize)> {
         if self.active_tab == AppTab::Shrink && self.shrink_size_editing {
             return Some((&mut self.shrink_size_text, 12));
+        }
+        if self.active_tab == AppTab::Recorder && self.recorder_schedule_time_editing {
+            return Some((&mut self.recorder_settings.schedule_time, 5));
         }
         if let Some(PlayerPrompt::GoToTime(s) | PlayerPrompt::OpenUrl(s)) = &mut self.player_prompt
         {
@@ -772,6 +784,9 @@ impl VidShrinkApp {
     fn active_text_ref(&self) -> Option<&str> {
         if self.active_tab == AppTab::Shrink && self.shrink_size_editing {
             return Some(&self.shrink_size_text);
+        }
+        if self.active_tab == AppTab::Recorder && self.recorder_schedule_time_editing {
+            return Some(&self.recorder_settings.schedule_time);
         }
         if let Some(PlayerPrompt::GoToTime(s) | PlayerPrompt::OpenUrl(s)) = &self.player_prompt {
             return Some(s);
@@ -841,6 +856,22 @@ impl VidShrinkApp {
                 cx.notify();
                 return;
             }
+            return;
+        }
+
+        if self.active_tab == AppTab::Recorder && self.recorder_schedule_time_editing {
+            match key {
+                "enter" | "escape" => {
+                    self.recorder_schedule_time_editing = false;
+                    self.marked_ime_text = None;
+                    self.rearm_recorder_schedule();
+                }
+                "backspace" => {
+                    self.recorder_settings.schedule_time.pop();
+                }
+                _ => {}
+            }
+            cx.notify();
             return;
         }
 
@@ -1303,21 +1334,21 @@ impl Drop for VidShrinkApp {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .should_close = true;
-        {
-            let mut pr = self
-                .recorder_prompter_state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if pr.dirty {
-                pr.dirty = false;
-                self.recorder_settings.prompter_text = pr.text.clone();
-                self.recorder_settings.prompter_step = pr.step;
-                self.recorder_settings.prompter_size = pr.size_idx;
-                self.recorder_settings.prompter_line = pr.line_visible;
-                self.persist_recorder_settings();
-            }
-            pr.should_close = true;
+        if sync_prompter_to_settings(&self.recorder_prompter_state, &mut self.recorder_settings) {
+            self.persist_recorder_settings();
         }
+        self.recorder_prompter_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .should_close = true;
+        self.recorder_sketch_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .close_and_clear();
+        self.recorder_magnifier_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .should_close = true;
         self.recorder_worker.set_level_monitoring(false, None, None);
         self.recorder_worker.shutdown();
         self.editor.flush_autosave(&self.storage_dir);

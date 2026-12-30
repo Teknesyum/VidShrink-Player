@@ -513,5 +513,12 @@
   "rust.ui.recorder.dismiss": "Gizle",
   "rust.ui.recorder.mark_count": "İşaret: {0}",
   "rust.ui.recorder.press_key": "Tuşa bas...",
-  "rust.ui.recorder.cancel_snapshot": "Kare almayı iptal et"
+  "rust.ui.recorder.cancel_snapshot": "Kare almayı iptal et",
+  "rust.ui.recorder.day_mon": "Pzt",
+  "rust.ui.recorder.day_tue": "Sal",
+  "rust.ui.recorder.day_wed": "Çar",
+  "rust.ui.recorder.day_thu": "Per",
+  "rust.ui.recorder.day_fri": "Cum",
+  "rust.ui.recorder.day_sat": "Cmt",
+  "rust.ui.recorder.day_sun": "Paz"
 }
