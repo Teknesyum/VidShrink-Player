@@ -40,7 +40,7 @@ fn recorder_case(input: &Value) -> Value {
     let (hdr_fallback, fallback_outcome) = hdr::with_hdr_codec(r.clone(), |_| false);
     let dda = hdr::ddagrab_target(&r).map(|(o, local)| json!({"index": o.index, "local": local}));
     json!({
-        "errors": cmd::validate(&r, path),
+        "errors": cmd::validate_messages(&r, path),
         "ffmpeg": command(cmd::build(&r, path)),
         "snapshot": command(cmd::build_snapshot(&r, "kare.png")),
         "probe": command(cmd::build_ddagrab_probe(&r)),

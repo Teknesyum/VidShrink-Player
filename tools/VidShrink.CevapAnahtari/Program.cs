@@ -114,10 +114,10 @@ internal static partial class Program
         {
             ("plan", Planlar), ("sayi", Sayilar), ("genis", Genis), ("kosu", Kosular),
             ("yoklama", Yoklamalar), ("kirpma", Kirpmalar), ("hdr10arti", Hdr10Artilar),
-            ("pencere", Pencere), ("sahne", Sahne), ("siyahkenar", SiyahKenar), ("kalibrasyon", Kalibrasyon), ("donustur", Donustur), ("cizelge", Cizelge), ("kaydedici", Kaydedici), ("kaydedici-yardimcilari", KaydediciYardimcilari), ("onayar", OnAyar), ("izleme", Izleme), ("efekt", DuzenleyiciEfekt), ("kurgu", DuzenleyiciKurgu), ("onizleme", DuzenleyiciOnizleme), ("aktarma", DuzenleyiciAktarma), ("adlar", DuzenleyiciAdlar), ("proje", DuzenleyiciProje), ("bicim", DuzenleyiciBicim), ("otio", DuzenleyiciOtio), ("yardimci", DuzenleyiciYardimci), ("guncelleme", Guncelleme), ("dil", Dil), ("kultur", Kulturler), ("kurulum", Kurulum), ("kurulummetin", KurulumMetinleri), ("altyazikodlama", AltyaziKodlama), ("altyaziag", AltyaziAg), ("liste", Liste), ("kaynak", KaynakParcalari)
+            ("pencere", Pencere), ("sahne", Sahne), ("siyahkenar", SiyahKenar), ("kalibrasyon", Kalibrasyon), ("donustur", Donustur), ("cizelge", Cizelge), ("kaydedici", Kaydedici), ("kaydedici-yardimcilari", KaydediciYardimcilari), ("kaydedici-ekranlar", KaydediciEkranlar), ("onayar", OnAyar), ("izleme", Izleme), ("efekt", DuzenleyiciEfekt), ("kurgu", DuzenleyiciKurgu), ("onizleme", DuzenleyiciOnizleme), ("aktarma", DuzenleyiciAktarma), ("adlar", DuzenleyiciAdlar), ("proje", DuzenleyiciProje), ("bicim", DuzenleyiciBicim), ("otio", DuzenleyiciOtio), ("yardimci", DuzenleyiciYardimci), ("guncelleme", Guncelleme), ("dil", Dil), ("kultur", Kulturler), ("kurulum", Kurulum), ("kurulummetin", KurulumMetinleri), ("altyazikodlama", AltyaziKodlama), ("altyaziag", AltyaziAg), ("liste", Liste), ("kaynak", KaynakParcalari)
         };
         foreach (var (ad, uret) in kumeler)
-            if (args.Length == 1 && ad is not ("kultur" or "kurulummetin" or "kaydedici-yardimcilari") || args.Length == 2 && args[1].Split(',').Contains(ad))
+            if (args.Length == 1 && ad is not ("kultur" or "kurulummetin" or "kaydedici-yardimcilari" or "kaydedici-ekranlar") || args.Length == 2 && args[1].Split(',').Contains(ad))
                 Console.WriteLine($"{ad} {uret(Path.Combine(args[0], (ad == "kultur" ? "cultures" : ad == "kurulummetin" ? "texts" : ad) + ".jsonl"))}");
         return 0;
     }

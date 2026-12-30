@@ -113,7 +113,7 @@ pub struct RecorderSession<B: RecordingBackend> {
 impl<B: RecordingBackend> RecorderSession<B> {
     pub fn start(backend: B, mut request: RecorderRequest, output: &Path) -> io::Result<Self> {
         let target = std::path::absolute(output)?;
-        let errors = arguments::validate(&request, text(&target)?);
+        let errors = arguments::validate_messages(&request, text(&target)?);
         if !errors.is_empty() {
             return Err(invalid(errors.join("\n")));
         }
