@@ -127,6 +127,18 @@ impl VidShrinkApp {
         cx.notify();
     }
 
+    pub(super) fn toggle_auto_update(&mut self, cx: &mut Context<Self>) {
+        self.settings.auto_update = !self.settings.auto_update;
+        AppSettings::sync_update_auto_setting(self.settings.auto_update);
+        self.persist_settings();
+        self.show_osd(if self.settings.auto_update {
+            crate::i18n::tr("rust.ui.settings.auto_update_on")
+        } else {
+            crate::i18n::tr("rust.ui.settings.auto_update_off")
+        });
+        cx.notify();
+    }
+
     pub(super) fn trigger_update_action(&mut self, cx: &mut Context<Self>) {
         let snap = self.update_ui.snapshot();
         if snap.ready {
@@ -147,18 +159,21 @@ impl VidShrinkApp {
         let hw_mode = if self.hwdec == HardwareDecoding::No {
             crate::i18n::tr("main.advanced.encoder-path.software")
         } else {
-            "Otomatik Kopya".to_string()
+            crate::i18n::tr("rust.ui.common.auto_copy")
         };
+        let r_libmpv = crate::i18n::tr("rust.ui.settings.libmpv_status");
         let r_vulkan = crate::i18n::tr("rust.ui.settings.t315");
+        let r_vulkan_val = if self.vulkan_available {
+            crate::i18n::tr("rust.ui.common.present")
+        } else {
+            crate::i18n::tr("rust.ui.common.absent")
+        };
         let r_data = crate::i18n::tr("rust.ui.settings.t316");
         let r_focus = crate::i18n::tr("rust.ui.settings.t317");
         let r_none = crate::i18n::tr("rust.ui.settings.t318");
         let rows = [
-            ("libmpv Durumu", self.mpv_status.as_str()),
-            (
-                r_vulkan.as_str(),
-                if self.vulkan_available { "Var" } else { "Yok" },
-            ),
+            (r_libmpv.as_str(), self.mpv_status.as_str()),
+            (r_vulkan.as_str(), r_vulkan_val.as_str()),
             ("ffmpeg", self.ffmpeg_status.as_str()),
             ("ffprobe", self.ffprobe_status.as_str()),
             (r_data.as_str(), self.storage_dir.to_str().unwrap_or("—")),
@@ -263,6 +278,14 @@ impl VidShrinkApp {
                 crate::i18n::tr("rust.ui.settings.t329"),
                 false,
                 cx.listener(|this, _, _, _cx| this.open_data_dir()),
+            ))
+            .child(action_button(
+                "set-new-window",
+                crate::i18n::tr("rust.ui.settings.new_window"),
+                false,
+                cx.listener(|_this, _, _, _cx| {
+                    let _ = crate::instance::spawn_new_window(None);
+                }),
             ))
             .child(action_button(
                 "set-reset-all",
@@ -430,7 +453,7 @@ impl VidShrinkApp {
                 div()
                     .text_size(sp(tema::FONT_SIZE_1 - 2.0))
                     .text_color(pal.text_muted.to_hsla())
-                    .child("Koyu Temalar"),
+                    .child(crate::i18n::tr("rust.ui.settings.dark_themes")),
             )
             .child(dark_chips)
             .child(
@@ -513,7 +536,7 @@ impl VidShrinkApp {
                     )
                     .child(action_button(
                         "lang-follow-sys",
-                        "Sistem Dili",
+                        crate::i18n::tr("rust.ui.settings.system_language"),
                         self.settings.language.is_none(),
                         cx.listener(|this, _, _, cx| this.select_language(None, cx)),
                     )),
@@ -581,18 +604,36 @@ impl VidShrinkApp {
                             ))),
                     ),
             )
-            .child(action_button(
-                "btn-settings-update",
-                if update_snap.ready {
-                    crate::i18n::tr("main.action.install")
-                } else if update_snap.busy {
-                    crate::i18n::tr("main.action.cancel")
-                } else {
-                    "Denetle".to_string()
-                },
-                update_snap.ready,
-                cx.listener(|this, _, _, cx| this.trigger_update_action(cx)),
-            ));
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(tema::SPACE_2))
+                    .child(action_button(
+                        "set-auto-update",
+                        if self.settings.auto_update {
+                            crate::i18n::tr("rust.ui.settings.auto_update_on")
+                        } else {
+                            crate::i18n::tr("rust.ui.settings.auto_update_off")
+                        },
+                        self.settings.auto_update,
+                        cx.listener(|this, _, _, cx| this.toggle_auto_update(cx)),
+                    ))
+                    .child(action_button(
+                        "btn-settings-update",
+                        if update_snap.ready {
+                            crate::i18n::tr("main.action.install")
+                        } else if update_snap.busy {
+                            crate::i18n::tr("main.action.cancel")
+                        } else {
+                            crate::i18n::tr("rust.ui.settings.check_update")
+                        },
+                        update_snap.ready,
+                        cx.listener(|this, _, _, cx| this.trigger_update_action(cx)),
+                    )),
+            );
 
         div()
             .id("settings-scroll")

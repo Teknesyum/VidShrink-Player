@@ -6,7 +6,7 @@ mod convert;
 mod editor;
 mod gestures;
 mod i18n;
-mod i18n_fallback;
+mod instance;
 mod playlist;
 mod shrink;
 mod storage;
@@ -17,7 +17,6 @@ use bench::BenchConfig;
 use gpui::{
     App, AppContext, Bounds, QuitMode, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
-use std::path::PathBuf;
 
 fn run_startup_hooks() -> bool {
     #[cfg(windows)]
@@ -44,18 +43,27 @@ fn main() {
     if bench_config.is_none() && run_startup_hooks() {
         return;
     }
-    let initial_media = if bench_config.is_some() {
-        None
+    if bench_config.is_none() {
+        vidshrink_ffmpeg::leftovers::cleanup();
+    }
+    let (initial_targets, instance_bridge) = if bench_config.is_some() {
+        (Vec::new(), None)
     } else {
-        args.get(1)
-            .filter(|a| !a.starts_with("--"))
-            .map(PathBuf::from)
+        match instance::startup(&args, &storage::app_data_dir()) {
+            instance::StartupDecision::Forwarded => return,
+            instance::StartupDecision::Launch {
+                initial_targets,
+                bridge,
+            } => (initial_targets, Some(*bridge)),
+        }
     };
 
+    let bridge_slot = std::sync::Mutex::new(instance_bridge);
     gpui_platform::application()
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {
             let bounds = Bounds::centered(None, size(px(1440.0), px(880.0)), cx);
+            let bridge = bridge_slot.lock().unwrap_or_else(|e| e.into_inner()).take();
             let opening = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Maximized(bounds)),
@@ -68,9 +76,9 @@ fn main() {
                     ..Default::default()
                 },
                 move |window, cx| {
-                    let media = initial_media.clone();
+                    let targets = initial_targets.clone();
                     let bench = bench_config.clone();
-                    cx.new(|cx| VidShrinkApp::new(media, bench, window, cx))
+                    cx.new(|cx| VidShrinkApp::new(targets, bench, bridge, window, cx))
                 },
             );
             cx.spawn(async move |cx| {

@@ -45,7 +45,7 @@ impl VidShrinkApp {
         if let Some(prev) = self.shrink_measure_handle.take() {
             prev.cancel();
         }
-        self.shrink_measure_stage = Some("Dosya inceleniyor...".to_string());
+        self.shrink_measure_stage = Some(crate::i18n::tr("rust.ui.shrink_tab.probing_file"));
         self.shrink_measured = None;
         self.shrink_preview = None;
         self.shrink_preview_error = None;
@@ -171,6 +171,25 @@ impl VidShrinkApp {
             cx.notify();
             return;
         }
+        self.start_shrink_with(
+            self.shrink_queue.clone(),
+            self.shrink_options.clone(),
+            self.shrink_measured.clone(),
+            cx,
+        );
+    }
+
+    pub(super) fn start_shrink_with(
+        &mut self,
+        inputs: Vec<PathBuf>,
+        options: ShrinkUiOptions,
+        measured: Option<Arc<MeasuredPlanEntry>>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.shrink_handle.as_ref().is_some_and(|h| h.snapshot().0) {
+            return false;
+        }
+        let count = inputs.len();
         if let Some(prev) = self.shrink_measure_handle.take() {
             prev.cancel();
             self.shrink_measure_stage = None;
@@ -179,22 +198,29 @@ impl VidShrinkApp {
         self.shrink_last_progress = None;
         self.shrink_last_overshoot = None;
         self.shrink_last_items.clear();
-        self.shrink_handle = Some(ShrinkBatchHandle::start(
-            self.shrink_queue.clone(),
-            self.shrink_options.clone(),
-            self.shrink_measured.clone(),
-        ));
-        self.status_line = crate::i18n::tr_fmt(
-            "rust.ui.shrink_tab.t117",
-            &[&format!("{}", self.shrink_queue.len())],
-        );
+        self.shrink_handle = Some(ShrinkBatchHandle::start(inputs, options, measured));
+        self.status_line = crate::i18n::tr_fmt("rust.ui.shrink_tab.t117", &[&count.to_string()]);
         cx.notify();
+        true
     }
 
     pub(super) fn cancel_shrink(&mut self, cx: &mut Context<Self>) {
         if let Some(handle) = &self.shrink_handle {
             handle.cancel();
             self.status_line = crate::i18n::tr("rust.ui.shrink_tab.t142");
+            cx.notify();
+        }
+    }
+
+    pub(super) fn toggle_pause_shrink(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = &self.shrink_handle {
+            if handle.is_paused() {
+                handle.resume();
+                self.status_line = crate::i18n::tr("rust.ui.shrink_tab.resumed");
+            } else {
+                handle.pause();
+                self.status_line = crate::i18n::tr("rust.ui.shrink_tab.paused");
+            }
             cx.notify();
         }
     }
@@ -533,8 +559,10 @@ impl VidShrinkApp {
             .child(action_button(
                 "opt-fill",
                 match o.fill_policy {
-                    FillPolicy::FillTarget => "Hedef: Doldur",
-                    FillPolicy::QualityCeiling => "Hedef: Tavan",
+                    FillPolicy::FillTarget => crate::i18n::tr("rust.ui.shrink_tab.fill_target"),
+                    FillPolicy::QualityCeiling => {
+                        crate::i18n::tr("rust.ui.shrink_tab.fill_ceiling")
+                    }
                 },
                 false,
                 cx.listener(|this, _, _, cx| {
@@ -1286,7 +1314,7 @@ impl VidShrinkApp {
                     crate::i18n::tr_fmt(
                         "rust.ui.shrink_tab.t134",
                         &[
-                            res.status.label(),
+                            &res.status.label(),
                             &format!("{:.2}", res.input_mb),
                             &format!("{:.2}", res.output_mb),
                             &format!("{:.1}", res.target_mb),
@@ -1512,6 +1540,22 @@ impl VidShrinkApp {
                     true,
                     cx.listener(|this, _, _, cx| this.start_shrink(cx)),
                 ))
+                .when(running, |row| {
+                    let is_paused = self
+                        .shrink_handle
+                        .as_ref()
+                        .is_some_and(ShrinkBatchHandle::is_paused);
+                    row.child(action_button(
+                        "btn-shrink-pause",
+                        if is_paused {
+                            crate::i18n::tr("rust.ui.shrink_tab.resume")
+                        } else {
+                            crate::i18n::tr("rust.ui.shrink_tab.pause")
+                        },
+                        is_paused,
+                        cx.listener(|this, _, _, cx| this.toggle_pause_shrink(cx)),
+                    ))
+                })
                 .child(action_button(
                     "btn-shrink-cancel",
                     crate::i18n::tr("rust.ui.shrink_tab.t203"),

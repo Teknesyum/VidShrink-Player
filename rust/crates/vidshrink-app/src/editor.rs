@@ -326,7 +326,7 @@ impl EditorWorkspace {
         }
         if let Ok(project) = self.build_project() {
             let _ = save_editor_project(storage_dir, &project);
-            self.last_autosave_note = Some("Otomatik kaydedildi.".to_string());
+            self.last_autosave_note = Some(crate::i18n::tr("rust.ui.editor.autosaved"));
         }
     }
 
@@ -376,7 +376,7 @@ pub fn mode_label(mode: ExportMode) -> String {
     match mode {
         ExportMode::Smart => crate::i18n::tr("editor.export.smart"),
         ExportMode::Fast => crate::i18n::tr("main.player.speed.fast"),
-        ExportMode::Full => "Tam".to_string(),
+        ExportMode::Full => crate::i18n::tr("rust.ui.common.full"),
     }
 }
 

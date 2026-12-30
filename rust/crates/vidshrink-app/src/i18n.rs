@@ -1,6 +1,6 @@
 use std::path::Path;
 use std::sync::{LazyLock, RwLock};
-use vidshrink_core::locale::{Strings, format_text, is_right_to_left};
+use vidshrink_core::locale::{Strings, is_right_to_left};
 use vidshrink_locales::{Language, choose, languages, load};
 use vidshrink_update::store::APP_VERSION_MARKER;
 
@@ -14,19 +14,12 @@ pub fn set_active(strings: &UiStrings) {
 
 pub fn tr(key: &str) -> String {
     let guard = ACTIVE.read().unwrap_or_else(|e| e.into_inner());
-    if guard.strings.get(key) != key {
-        return guard.strings.display(key);
-    }
-    crate::i18n_fallback::lookup(key).unwrap_or(key).to_string()
+    guard.strings.display(key)
 }
 
 pub fn tr_fmt(key: &str, args: &[&str]) -> String {
     let guard = ACTIVE.read().unwrap_or_else(|e| e.into_inner());
-    if guard.strings.get(key) != key {
-        return guard.strings.display_format(key, args);
-    }
-    let template = crate::i18n_fallback::lookup(key).unwrap_or(key);
-    format_text(template, args)
+    guard.strings.display_format(key, args)
 }
 
 pub fn app_version() -> String {
@@ -116,10 +109,7 @@ impl UiStrings {
     }
 
     pub fn t(&self, key: &str) -> String {
-        if self.strings.get(key) != key {
-            return self.strings.display(key);
-        }
-        crate::i18n_fallback::lookup(key).unwrap_or(key).to_string()
+        self.strings.display(key)
     }
 
     pub fn tab_labels(&self) -> [String; 6] {
@@ -189,31 +179,48 @@ mod tests {
     }
 
     #[test]
-    fn no_hardcoded_turkish_ui_strings_outside_i18n_fallback() {
+    fn no_hardcoded_turkish_ui_strings_outside_locales() {
         let src_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut files = Vec::new();
         collect_rs(&src_dir, &mut files);
         let mut offenders = Vec::new();
         for file in files {
             let name = file.file_name().and_then(|s| s.to_str()).unwrap_or("");
-            if matches!(
-                name,
-                "i18n_fallback.rs" | "i18n.rs" | "storage.rs" | "bench.rs" | "main.rs"
-            ) {
+            if matches!(name, "i18n.rs" | "storage.rs" | "bench.rs" | "main.rs") {
                 continue;
             }
             let text = std::fs::read_to_string(&file).expect("read rs");
-            let prod = match text.find("#[cfg(test)]") {
-                Some(idx) => &text[..idx],
-                None => text.as_str(),
-            };
-            for (line_no, line) in prod.lines().enumerate() {
+            let mut skip_depth: i32 = 0;
+            let mut pending_cfg_test = false;
+            for (line_no, line) in text.lines().enumerate() {
+                let trimmed = line.trim();
+                if skip_depth > 0 {
+                    skip_depth += brace_delta(line);
+                    if skip_depth < 0 {
+                        skip_depth = 0;
+                    }
+                    continue;
+                }
+                if trimmed == "#[cfg(test)]" {
+                    pending_cfg_test = true;
+                    continue;
+                }
+                if pending_cfg_test {
+                    let delta = brace_delta(line);
+                    if line.contains('{') {
+                        skip_depth = delta.max(0);
+                        pending_cfg_test = false;
+                    } else if trimmed.ends_with(';') {
+                        pending_cfg_test = false;
+                    }
+                    continue;
+                }
                 if has_turkish_in_string_literal(line) {
                     offenders.push(format!(
                         "{}:{}: {}",
                         file.strip_prefix(&src_dir).unwrap_or(&file).display(),
                         line_no + 1,
-                        line.trim()
+                        trimmed
                     ));
                 }
             }
@@ -224,6 +231,34 @@ mod tests {
             offenders.len(),
             offenders.join("\n")
         );
+    }
+
+    fn brace_delta(line: &str) -> i32 {
+        let mut delta = 0;
+        let mut in_str = false;
+        let mut escaped = false;
+        for ch in line.chars() {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if ch == '\\' && in_str {
+                escaped = true;
+                continue;
+            }
+            if ch == '"' {
+                in_str = !in_str;
+                continue;
+            }
+            if !in_str {
+                if ch == '{' {
+                    delta += 1;
+                } else if ch == '}' {
+                    delta -= 1;
+                }
+            }
+        }
+        delta
     }
 
     fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {

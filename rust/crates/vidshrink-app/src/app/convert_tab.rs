@@ -284,9 +284,14 @@ impl VidShrinkApp {
                 "prores_ks:standard" => "conv-vcodec-prores",
                 _ => "conv-vcodec-dnxhr",
             };
+            let display_label = if label.starts_with("rust.ui.") {
+                crate::i18n::tr(label)
+            } else {
+                label.to_string()
+            };
             video_codec_row = video_codec_row.child(action_button(
                 btn_id,
-                label,
+                display_label,
                 active,
                 cx.listener(move |this, _, _, cx| {
                     if !running {
@@ -309,9 +314,14 @@ impl VidShrinkApp {
                 Some("copy") => "conv-acodec-copy",
                 _ => "conv-acodec-none",
             };
+            let display_label = if label.starts_with("rust.ui.") {
+                crate::i18n::tr(label)
+            } else {
+                label.to_string()
+            };
             audio_codec_row = audio_codec_row.child(action_button(
                 btn_id,
-                label,
+                display_label,
                 active,
                 cx.listener(move |this, _, _, cx| {
                     if !running {

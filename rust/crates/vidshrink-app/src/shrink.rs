@@ -22,15 +22,13 @@ use vidshrink_core::sayi::bicim;
 use vidshrink_ffmpeg::attempts::{EncodeError, EncodeJob, OvershootChoice, RetryPrompt};
 use vidshrink_ffmpeg::capabilities::Capabilities;
 use vidshrink_ffmpeg::command::EncodeProgress;
+use vidshrink_ffmpeg::disk;
 use vidshrink_ffmpeg::measure::{MeasureStage, Meter, scene_seconds};
 use vidshrink_ffmpeg::probe_media;
 use vidshrink_ffmpeg::probes::resolve_filters;
 use vidshrink_ffmpeg::runner::Runner;
 use vidshrink_ffmpeg::tools::{Cancel, Tools};
 use vidshrink_ffmpeg::trimmer;
-
-const SPACE_MULTIPLIER: f64 = 3.0;
-const SPACE_BUFFER_MB: f64 = 200.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ShrinkCodec {
@@ -47,7 +45,7 @@ impl ShrinkCodec {
 
     pub fn label(self) -> String {
         match self {
-            Self::Auto => "Otomatik".to_string(),
+            Self::Auto => crate::i18n::tr("rust.ui.common.auto"),
             Self::H264 => "H.264".to_string(),
             Self::Hevc => "HEVC".to_string(),
             Self::Av1 => "AV1".to_string(),
@@ -348,9 +346,9 @@ pub fn measure_and_plan(
         .unwrap_or(0.0);
     let regime = CompressionRegime::of(source_mb, ui_opts.target_mb);
     let regime_label = match regime {
-        CompressionRegime::Light => "Hafif".to_string(),
-        CompressionRegime::Balanced => "Dengeli".to_string(),
-        CompressionRegime::Aggressive => "Agresif".to_string(),
+        CompressionRegime::Light => crate::i18n::tr("rust.ui.shrink.regime_light"),
+        CompressionRegime::Balanced => crate::i18n::tr("rust.ui.shrink.regime_balanced"),
+        CompressionRegime::Aggressive => crate::i18n::tr("rust.ui.shrink.regime_aggressive"),
         CompressionRegime::Extreme => crate::i18n::tr("rust.ui.shrink.t360"),
     };
     let plan_mode = match p.mode {
@@ -452,15 +450,15 @@ pub enum ShrinkStatus {
 }
 
 impl ShrinkStatus {
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            Self::Pending => "Bekliyor",
-            Self::Running => "İşleniyor",
-            Self::InBand => "Hedef bantta",
-            Self::UnderBand => "Hedefin altında",
-            Self::CeilingExceeded => "Hedef aşıldı",
-            Self::Canceled => "İptal edildi",
-            Self::Failed => "Hata",
+            Self::Pending => crate::i18n::tr("rust.ui.shrink.status_pending"),
+            Self::Running => crate::i18n::tr("rust.ui.shrink.status_running"),
+            Self::InBand => crate::i18n::tr("rust.ui.shrink.status_in_band"),
+            Self::UnderBand => crate::i18n::tr("rust.ui.shrink.status_under_band"),
+            Self::CeilingExceeded => crate::i18n::tr("rust.ui.shrink.status_ceiling_exceeded"),
+            Self::Canceled => crate::i18n::tr("rust.ui.shrink.status_canceled"),
+            Self::Failed => crate::i18n::tr("rust.ui.shrink.status_failed"),
         }
     }
 }
@@ -552,7 +550,7 @@ impl ShrinkBatchHandle {
             active_index: None,
             items,
             progress: Some(ShrinkProgressSnapshot {
-                stage: "Hazırlanıyor".to_string(),
+                stage: crate::i18n::tr("rust.ui.shrink.preparing"),
                 fraction: 0.0,
                 remaining: None,
                 output_mb: 0.0,
@@ -577,7 +575,8 @@ impl ShrinkBatchHandle {
                     if bg_cancel.is_canceled() {
                         let mut guard = bg_state.lock().unwrap_or_else(|e| e.into_inner());
                         guard.items[idx].status = ShrinkStatus::Canceled;
-                        guard.items[idx].message = Some("İptal edildi.".to_string());
+                        guard.items[idx].message =
+                            Some(crate::i18n::tr("rust.ui.shrink.canceled_dot"));
                         continue;
                     }
                     let input_path = {
@@ -585,7 +584,7 @@ impl ShrinkBatchHandle {
                         guard.active_index = Some(idx);
                         guard.items[idx].status = ShrinkStatus::Running;
                         guard.progress = Some(ShrinkProgressSnapshot {
-                            stage: "Hazırlanıyor".to_string(),
+                            stage: crate::i18n::tr("rust.ui.shrink.preparing"),
                             fraction: 0.0,
                             remaining: None,
                             output_mb: 0.0,
@@ -632,6 +631,18 @@ impl ShrinkBatchHandle {
     pub fn cancel(&self) {
         self.cancel.cancel();
         self.decision_cv.notify_all();
+    }
+
+    pub fn pause(&self) {
+        self.cancel.pause();
+    }
+
+    pub fn resume(&self) {
+        self.cancel.resume();
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.cancel.is_paused()
     }
 
     pub fn snapshot(&self) -> BatchSnapshot {
@@ -696,7 +707,7 @@ pub fn trim_output_manual(
     cancel: &Cancel,
 ) -> Result<(PathBuf, f64), String> {
     if cancel.is_canceled() {
-        return Err("Kırpma iptal edildi.".to_string());
+        return Err(crate::i18n::tr("rust.ui.shrink.trim_canceled"));
     }
     let tools = Tools::locate(None).map_err(|e| e.to_string())?;
     let ext = input.extension().and_then(|e| e.to_str()).unwrap_or("mp4");
@@ -704,8 +715,8 @@ pub fn trim_output_manual(
     let target_bytes = (target_mb * 1024.0 * 1024.0).max(1.0) as u64;
     match trimmer::trim(&tools, input, &output, target_bytes, side, cancel) {
         Ok(Some((_plan, bytes))) => Ok((output, megabytes(bytes))),
-        Ok(None) => Err("Kayıpsız kırpma hedef boyuta sığdıramadı.".to_string()),
-        Err(EncodeError::Canceled) => Err("Kırpma iptal edildi.".to_string()),
+        Ok(None) => Err(crate::i18n::tr("rust.ui.shrink.trim_cannot_fit")),
+        Err(EncodeError::Canceled) => Err(crate::i18n::tr("rust.ui.shrink.trim_canceled")),
         Err(err) => Err(err.to_string()),
     }
 }
@@ -748,7 +759,7 @@ pub fn run_shrink_with_cache(
     };
 
     if !input_path.is_file() {
-        return fail("Seçilen dosya bulunamadı.".to_string());
+        return fail(crate::i18n::tr("rust.ui.shrink.file_not_found"));
     }
 
     let tools = match Tools::locate(None) {
@@ -802,7 +813,10 @@ pub fn run_shrink_with_cache(
     if let Some(dir) = options.output_dir.as_deref()
         && let Err(err) = std::fs::create_dir_all(dir)
     {
-        return fail(format!("Çıktı klasörü oluşturulamadı: {err}"));
+        return fail(crate::i18n::tr_fmt(
+            "rust.ui.shrink.output_dir_failed",
+            &[&err.to_string()],
+        ));
     }
     let output = unique_output_path_in(
         &input,
@@ -814,17 +828,17 @@ pub fn run_shrink_with_cache(
         (Ok(a), Ok(b)) if a == b
     );
     if same || input == output {
-        return fail("Çıktı, kaynak dosyanın kendisi olamaz.".to_string());
+        return fail(crate::i18n::tr("rust.ui.shrink.output_same_as_input"));
     }
 
-    let needed = target_mb * SPACE_MULTIPLIER + SPACE_BUFFER_MB;
-    if let Some(free) = available_space_mb(&output)
-        && free < needed
+    if let Ok(free) = disk::free_bytes(&output)
+        && !disk::has_enough_space(free, target_mb)
     {
-        return fail(format!(
-            "Diskte en az {} MB boş yer gerekiyor (mevcut: {} MB).",
-            bicim(needed, "0"),
-            bicim(free, "0")
+        let needed_mb = megabytes(disk::required_bytes(target_mb));
+        let free_mb = megabytes(free);
+        return fail(crate::i18n::tr_fmt(
+            "rust.ui.shrink.disk_space_low",
+            &[&bicim(needed_mb, "0"), &bicim(free_mb, "0")],
         ));
     }
 
@@ -897,7 +911,7 @@ pub fn run_shrink_with_cache(
                 output_mb: 0.0,
                 output_path: None,
                 target_mb,
-                message: Some("İşlem iptal edildi; yarım dosya bırakılmadı.".to_string()),
+                message: Some(crate::i18n::tr("rust.ui.shrink.canceled_clean")),
             };
         }
         Err(err) => return fail(err.to_string()),
@@ -922,40 +936,6 @@ pub fn run_shrink_with_cache(
         target_mb,
         message: result.error,
     }
-}
-
-#[cfg(target_os = "windows")]
-fn available_space_mb(output: &Path) -> Option<f64> {
-    use std::os::windows::ffi::OsStrExt;
-    unsafe extern "system" {
-        fn GetDiskFreeSpaceExW(
-            lpDirectoryName: *const u16,
-            lpFreeBytesAvailableToCaller: *mut u64,
-            lpTotalNumberOfBytes: *mut u64,
-            lpTotalNumberOfFreeBytes: *mut u64,
-        ) -> i32;
-    }
-    let dir = output.parent()?;
-    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
-    let mut free_bytes: u64 = 0;
-    let ok = unsafe {
-        GetDiskFreeSpaceExW(
-            wide.as_ptr(),
-            &mut free_bytes,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        )
-    };
-    if ok != 0 {
-        Some(megabytes(free_bytes))
-    } else {
-        None
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-fn available_space_mb(_output: &Path) -> Option<f64> {
-    None
 }
 
 #[cfg(test)]
@@ -1291,6 +1271,9 @@ mod tests {
         cancel.cancel();
         let err = trim_output_manual(Path::new("nonexistent.mp4"), 1.0, TrimSide::End, &cancel)
             .expect_err("canceled trim must fail cleanly");
-        assert!(err.contains("iptal"));
+        let expected = ["tr", "en"].map(|language| {
+            crate::i18n::UiStrings::load_for(Some(language)).t("rust.ui.shrink.trim_canceled")
+        });
+        assert!(expected.contains(&err), "{err}");
     }
 }

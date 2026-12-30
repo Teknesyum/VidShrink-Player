@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::path::{Path, PathBuf, absolute};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -16,6 +15,7 @@ use vidshrink_core::engine::intermediate;
 use vidshrink_core::engine::presets::{CONVERSION_USER_FILE, ConversionPreset, NO_AUDIO};
 use vidshrink_core::engine::queue::{JournalJob, clamp_parallel};
 use vidshrink_core::engine::retry::megabytes;
+use vidshrink_core::json::Json;
 use vidshrink_ffmpeg::attempts::EncodeError;
 use vidshrink_ffmpeg::capabilities::Capabilities;
 use vidshrink_ffmpeg::command::EncodeProgress;
@@ -49,7 +49,7 @@ pub const CONVERT_VIDEO_CODECS: [(&str, &str); 7] = [
     ("libx265", "H.265"),
     ("libvpx-vp9", "VP9"),
     ("libsvtav1", "AV1"),
-    ("copy", "Kopyala"),
+    ("copy", "rust.ui.common.copy"),
     ("prores_ks:standard", "ProRes"),
     ("dnxhd:dnxhr_sq", "DNxHR"),
 ];
@@ -60,8 +60,8 @@ pub const CONVERT_AUDIO_CODECS: [(Option<&str>, &str); 7] = [
     (Some("libmp3lame"), "MP3"),
     (Some("pcm_s16le"), "PCM"),
     (Some("flac"), "FLAC"),
-    (Some("copy"), "Kopyala"),
-    (None, "Ses Yok"),
+    (Some("copy"), "rust.ui.common.copy"),
+    (None, "rust.ui.common.no_audio"),
 ];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -304,12 +304,9 @@ impl ConvertQueueJob {
     }
 }
 
-const QUEUE_OPTIONS_FILE: &str = "convert-queue-options.json";
-
 pub struct ConvertQueueManager {
     pump: JobPump<ConvertQueueJob>,
     journal: Arc<QueueJournal>,
-    options_file: PathBuf,
     history: Arc<Mutex<Vec<Arc<ConvertQueueJob>>>>,
     dirty: Arc<AtomicBool>,
     next_id: AtomicU64,
@@ -327,7 +324,6 @@ impl ConvertQueueManager {
             storage_dir.join(JOURNAL_FOLDER),
             std::process::id(),
         ));
-        let options_file = storage_dir.join(QUEUE_OPTIONS_FILE);
         let history: Arc<Mutex<Vec<Arc<ConvertQueueJob>>>> = Arc::new(Mutex::new(Vec::new()));
         let dirty = Arc::new(AtomicBool::new(false));
         let dirty_notify = Arc::clone(&dirty);
@@ -397,7 +393,6 @@ impl ConvertQueueManager {
         Self {
             pump,
             journal,
-            options_file,
             history,
             dirty,
             next_id: AtomicU64::new(1),
@@ -412,16 +407,15 @@ impl ConvertQueueManager {
             return 0;
         }
         self.pump.set_paused(true);
-        let saved: HashMap<String, ConvertUiOptions> = std::fs::read_to_string(&self.options_file)
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default();
         let count = orphans.len();
         for item in orphans {
             let path = PathBuf::from(&item.path);
-            let key = item.path.to_uppercase();
-            let (options, needs_options) = match saved.get(&key) {
-                Some(opts) => (opts.clone(), false),
+            let parsed = item
+                .options
+                .as_ref()
+                .and_then(|j| serde_json::from_str::<ConvertUiOptions>(&j.to_indented()).ok());
+            let (options, needs_options) = match parsed {
+                Some(opts) => (opts, false),
                 None => (ConvertUiOptions::default(), true),
             };
             self.enqueue_inner(path, options, needs_options);
@@ -544,25 +538,23 @@ impl ConvertQueueManager {
 
     pub fn sync_journal(&self) {
         let mut active = Vec::new();
-        let mut saved_opts: HashMap<String, ConvertUiOptions> = HashMap::new();
         for job in self.pump.running().into_iter().chain(self.pump.pending()) {
             let path_str = job.input_path.to_string_lossy().into_owned();
-            if !job.needs_options {
-                saved_opts.insert(path_str.to_uppercase(), job.options.clone());
-            }
+            let options = if job.needs_options {
+                None
+            } else {
+                serde_json::to_string(&job.options)
+                    .ok()
+                    .and_then(|s| Json::parse(&s).ok())
+            };
             active.push(JournalJob {
                 path: path_str,
                 target_mb: 0.0,
                 ceiling: true,
-                options: None,
+                options,
             });
         }
         let _ = self.journal.update("convert", active);
-        if saved_opts.is_empty() {
-            let _ = std::fs::remove_file(&self.options_file);
-        } else if let Ok(json) = serde_json::to_string(&saved_opts) {
-            let _ = preset_files::write_text(&self.options_file, &json);
-        }
     }
 }
 
@@ -1083,18 +1075,6 @@ mod tests {
         let dead_pid = 999_999u32;
         let dead_journal = QueueJournal::new(storage.join(JOURNAL_FOLDER), dead_pid);
         let path_str = sample.to_string_lossy().into_owned();
-        dead_journal
-            .update(
-                "convert",
-                vec![JournalJob {
-                    path: path_str.clone(),
-                    target_mb: 0.0,
-                    ceiling: true,
-                    options: None,
-                }],
-            )
-            .expect("write dead journal");
-        let mut saved = HashMap::new();
         let custom_opts = ConvertUiOptions {
             container: "webm".to_string(),
             video_codec_id: "libvpx-vp9".to_string(),
@@ -1102,12 +1082,19 @@ mod tests {
             crf: 30,
             ..ConvertUiOptions::default()
         };
-        saved.insert(path_str.to_uppercase(), custom_opts.clone());
-        preset_files::write_text(
-            &storage.join(QUEUE_OPTIONS_FILE),
-            &serde_json::to_string(&saved).expect("json"),
-        )
-        .expect("write options");
+        let opts_json =
+            Json::parse(&serde_json::to_string(&custom_opts).expect("json")).expect("parse json");
+        dead_journal
+            .update(
+                "convert",
+                vec![JournalJob {
+                    path: path_str,
+                    target_mb: 0.0,
+                    ceiling: true,
+                    options: Some(opts_json),
+                }],
+            )
+            .expect("write dead journal");
 
         let mgr = ConvertQueueManager::new(&storage);
         let restored = mgr.restore_orphans();

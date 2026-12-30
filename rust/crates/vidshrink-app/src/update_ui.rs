@@ -10,6 +10,12 @@ use vidshrink_update::{
     Folders, Install, Outcome, Progress, Request, Source, StageError, Staged, UpdateLock, stage,
 };
 
+pub const UPDATE_DISABLED_ENV: &str = "VIDSHRINK_UPDATE_DISABLED";
+
+pub fn is_auto_update_allowed(auto_update: bool, env_disabled: Option<&str>) -> bool {
+    auto_update && env_disabled.map(str::trim) != Some("1")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum UpdatePhase {
     #[default]
@@ -78,18 +84,26 @@ impl UpdateController {
         self.cancel.store(true, Ordering::Release);
     }
 
-    pub fn start_silent_auto_update(&self) {
+    pub fn start_silent_auto_update(&self, auto_update: bool) -> bool {
+        let env_disabled = std::env::var(UPDATE_DISABLED_ENV).ok();
+        if !is_auto_update_allowed(auto_update, env_disabled.as_deref()) {
+            return false;
+        }
         #[cfg(not(windows))]
         {
-            return;
+            false
         }
         #[cfg(windows)]
         {
             if self.is_busy() {
-                return;
+                return false;
             }
-            if locate_install_and_health().is_none() {
-                return;
+            let Some((install, health, settings_path)) = locate_install_health_and_settings()
+            else {
+                return false;
+            };
+            if !vidshrink_update::store::load_settings(&settings_path).auto_update {
+                return false;
             }
             self.cancel.store(false, Ordering::Release);
             let shared = Arc::clone(&self.shared);
@@ -99,9 +113,6 @@ impl UpdateController {
                 if cancel.is_canceled_flag() {
                     return;
                 }
-                let Some((install, health)) = locate_install_and_health() else {
-                    return;
-                };
                 let Ok(Some(lock)) = UpdateLock::take(&install.base, Duration::from_secs(1)) else {
                     return;
                 };
@@ -129,6 +140,7 @@ impl UpdateController {
                     s.error = None;
                 }
             });
+            true
         }
     }
 
@@ -435,16 +447,22 @@ fn current_rid() -> &'static str {
     }
 }
 
-fn locate_install_and_health() -> Option<(Install, PathBuf)> {
+fn locate_install_health_and_settings() -> Option<(Install, PathBuf, PathBuf)> {
     let exe = std::env::current_exe().ok()?;
     let app = exe.parent()?.to_path_buf();
     let base = app.parent()?.to_path_buf();
     let folders = Folders::locate(&app)?;
     let health = folders.health_file();
+    let settings = folders.settings_file();
     if !has_launcher(&base) {
         return None;
     }
-    Some((Install { base, app }, health))
+    Some((Install { base, app }, health, settings))
+}
+
+fn locate_install_and_health() -> Option<(Install, PathBuf)> {
+    let (install, health, _) = locate_install_health_and_settings()?;
+    Some((install, health))
 }
 
 fn has_launcher(base: &Path) -> bool {
@@ -464,6 +482,19 @@ fn has_launcher(base: &Path) -> bool {
 mod tests {
     use super::*;
     use vidshrink_core::update::Manifest;
+
+    #[test]
+    fn silent_auto_update_respects_setting_and_env_guard() {
+        assert!(!is_auto_update_allowed(false, None));
+        assert!(!is_auto_update_allowed(false, Some("0")));
+        assert!(!is_auto_update_allowed(true, Some("1")));
+        assert!(!is_auto_update_allowed(true, Some(" 1 ")));
+        assert!(is_auto_update_allowed(true, None));
+        assert!(is_auto_update_allowed(true, Some("0")));
+
+        let controller = UpdateController::default();
+        assert!(!controller.start_silent_auto_update(false));
+    }
 
     #[test]
     fn failed_apply_keeps_staged_package_for_retry() {

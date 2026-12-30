@@ -152,7 +152,8 @@ impl VidShrinkApp {
             let _ = this.update(cx, |app, cx| {
                 match res {
                     Ok(()) => {
-                        app.editor.last_autosave_note = Some("Otomatik kaydedildi.".to_string());
+                        app.editor.last_autosave_note =
+                            Some(crate::i18n::tr("rust.ui.editor.autosaved"));
                     }
                     Err(err) => {
                         app.editor.last_autosave_note = Some(crate::i18n::tr_fmt(

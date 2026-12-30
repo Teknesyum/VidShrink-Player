@@ -67,8 +67,12 @@ impl VidShrinkApp {
                         }
                         app.mpv_engine = Some(engine);
                         app.status_line = crate::i18n::tr("rust.ui.player.t053");
-                        if let Some(path) = app.pending_open.take() {
-                            app.open_media_path(path, app.bench.is_some(), cx);
+                        if let Some(target) = app.pending_open.take() {
+                            if app.bench.is_some() {
+                                app.open_media_path(PathBuf::from(target), true, cx);
+                            } else {
+                                app.open_target_string(target, cx);
+                            }
                         }
                     }
                     Err(err) => {
@@ -108,30 +112,23 @@ impl VidShrinkApp {
         if trimmed.is_empty() {
             return;
         }
-        let lower = trimmed.to_ascii_lowercase();
-        if lower.starts_with("http://")
-            || lower.starts_with("https://")
-            || lower.starts_with("rtsp://")
-            || lower.starts_with("rtmp://")
-            || lower.starts_with("srt://")
-            || lower.starts_with("udp://")
-        {
+        if vidshrink_core::media_address::is_address(&trimmed) {
             let Some(engine) = self.mpv_engine.clone() else {
                 self.show_osd(crate::i18n::tr("rust.ui.player.t055"));
                 cx.notify();
                 return;
             };
+            let display_name = vidshrink_core::media_address::name(&trimmed);
+            let safe_addr = vidshrink_core::media_address::without_query(&trimmed);
             self.record_current_history();
             self.persist_history();
             self.active_tab = AppTab::Player;
             self.current_media_path = None;
-            self.current_media_name = Some(trimmed.clone());
-            self.show_osd(crate::i18n::tr_fmt(
-                "rust.ui.player.t006",
-                &[&trimmed.to_string()],
-            ));
+            self.current_media_name = Some(display_name);
+            self.show_osd(crate::i18n::tr_fmt("rust.ui.player.t006", &[&safe_addr]));
             cx.notify();
             let target = trimmed.clone();
+            let safe_done = safe_addr;
             let task = cx
                 .background_executor()
                 .spawn(async move { engine.open_blocking(&target, Duration::from_secs(15)) });
@@ -140,10 +137,7 @@ impl VidShrinkApp {
                 let _ = this.update(cx, |app, cx| {
                     match res {
                         Ok(()) => {
-                            app.show_osd(crate::i18n::tr_fmt(
-                                "rust.ui.player.t007",
-                                &[&trimmed.to_string()],
-                            ));
+                            app.show_osd(crate::i18n::tr_fmt("rust.ui.player.t007", &[&safe_done]));
                             app.start_player(cx);
                         }
                         Err(err) => {
@@ -169,7 +163,7 @@ impl VidShrinkApp {
         cx: &mut Context<Self>,
     ) {
         let Some(engine) = self.mpv_engine.clone() else {
-            self.pending_open = Some(path);
+            self.pending_open = Some(path.to_string_lossy().into_owned());
             self.status_line = crate::i18n::tr("rust.ui.player.t056");
             cx.notify();
             return;
@@ -336,7 +330,7 @@ impl VidShrinkApp {
                         &[&(if next == HardwareDecoding::No {
                             crate::i18n::tr("main.advanced.encoder-path.software")
                         } else {
-                            "Otomatik Kopya".to_string()
+                            crate::i18n::tr("rust.ui.common.auto_copy")
                         })
                         .to_string()],
                     ));
@@ -865,7 +859,7 @@ impl VidShrinkApp {
         let hwdec_label = if self.hwdec == HardwareDecoding::No {
             crate::i18n::tr("main.advanced.encoder-path.software")
         } else {
-            "Otomatik Kopya".to_string()
+            crate::i18n::tr("rust.ui.common.auto_copy")
         };
         let (pos, dur) = self
             .mpv_engine
@@ -2285,7 +2279,7 @@ impl VidShrinkApp {
                         )
                         .child(action_button(
                             "btn-pdrawer-close",
-                            "Kapat",
+                            crate::i18n::tr("rust.ui.common.close"),
                             false,
                             cx.listener(|this, _, _, cx| {
                                 this.player_drawer.set_open(false);
