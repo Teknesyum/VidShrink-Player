@@ -9,6 +9,7 @@ pub mod edit_media;
 pub mod edit_projects;
 pub mod ffprobe;
 pub mod journal;
+pub mod live;
 pub mod measure;
 pub mod preset_files;
 pub mod probes;
