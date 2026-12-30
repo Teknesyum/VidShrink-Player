@@ -1,9 +1,9 @@
 use std::fs;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::{
-    Arc, Mutex,
+    Arc,
     atomic::{AtomicUsize, Ordering},
 };
 use std::thread;
@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use vidshrink_recorder::{
     RecorderContainer, RecorderRegion, RecorderRequest, RecorderTargetKind, TICKS_PER_SECOND,
     session::{
-        Exit, Progress, RecorderSession, RecordingBackend, RecordingProcess, State, Status,
-        find_orphan_captures, read_progress_line, recover,
+        Cancel, Exit, Progress, RecordOutcome, RecorderSession, RecordingBackend, RecordingProcess,
+        State, Status, find_orphan_captures, recover,
     },
 };
 
@@ -28,7 +28,7 @@ impl Scratch {
             .nth(3)
             .unwrap()
             .join(".calisma")
-            .join("codex-oturum");
+            .join("codex-kayit-ses");
         let dir = root.join(format!(
             "test-{}-{}",
             std::process::id(),
@@ -46,7 +46,7 @@ impl Drop for Scratch {
 }
 
 #[derive(Clone, Default)]
-struct Fake(Arc<AtomicUsize>);
+struct Fake(Arc<AtomicUsize>, bool);
 
 struct FakeProcess {
     backend: Fake,
@@ -75,7 +75,14 @@ impl RecordingProcess for FakeProcess {
                 frames: 10,
                 ..Progress::default()
             },
-            exit: Some(success()),
+            exit: Some(if self.backend.1 {
+                Exit {
+                    code: 1,
+                    stderr_tail: "simulated crash".into(),
+                }
+            } else {
+                success()
+            }),
         })
     }
 
@@ -97,10 +104,14 @@ impl RecordingBackend for Fake {
         })
     }
 
-    fn run(&mut self, args: &[String], _: Duration) -> io::Result<Exit> {
+    fn run(&mut self, args: &[String], _: &Cancel) -> io::Result<Exit> {
         assert!(args.windows(2).any(|pair| pair == ["-c", "copy"]));
         fs::write(args.last().unwrap(), b"delivered")?;
         Ok(success())
+    }
+
+    fn has_packet(&mut self, path: &Path, _: &Cancel) -> io::Result<bool> {
+        Ok(path.is_file())
     }
 }
 
@@ -169,139 +180,91 @@ fn session_transitions_and_orphan_recovery() -> io::Result<()> {
     assert_eq!(recover(&mut backend, &orphan, &recovered)?, recovered);
     assert!(recovered.is_file());
     assert!(!orphan.exists());
+    assert!(!orphan.parent().unwrap().exists());
+    Ok(())
+}
+
+#[test]
+fn crashed_capture_is_partial_and_canceled_delivery_can_retry() -> io::Result<()> {
+    let dir = Scratch::new();
+    let target = dir.0.join("partial.mp4");
+    let backend = Fake(Arc::new(AtomicUsize::new(0)), true);
+    let mut session = RecorderSession::start(backend, request(), &target)?;
+    let cancel = Cancel::default();
+    cancel.cancel();
+    assert_eq!(
+        session.finish_with_cancel(&cancel).unwrap_err().kind(),
+        io::ErrorKind::Interrupted
+    );
+    assert!(!target.exists());
+    let result = session.finish()?;
+    assert!(matches!(
+        result.outcome,
+        RecordOutcome::Partial(Exit { code: 1, .. })
+    ));
+    assert!(target.is_file());
     Ok(())
 }
 
 #[derive(Clone)]
 struct Real {
+    backend: vidshrink_recorder::ffmpeg::FfmpegBackend,
     live: Arc<AtomicUsize>,
     desktop: bool,
 }
 
-struct RealProcess {
-    child: Child,
-    status: Arc<Mutex<(Progress, bool)>>,
-    stderr: Arc<Mutex<String>>,
-    live: Arc<AtomicUsize>,
-    done: Option<i32>,
+impl Real {
+    fn new(desktop: bool) -> io::Result<Self> {
+        let tools = vidshrink_ffmpeg::tools::Tools::locate(None).map_err(io::Error::other)?;
+        Ok(Self {
+            backend: vidshrink_recorder::ffmpeg::FfmpegBackend::new(tools),
+            live: Arc::new(AtomicUsize::new(0)),
+            desktop,
+        })
+    }
 }
 
-impl RecordingProcess for RealProcess {
-    fn status(&mut self) -> io::Result<Status> {
-        if self.done.is_none()
-            && let Some(status) = self.child.try_wait()?
-        {
-            self.done = Some(status.code().unwrap_or(-1));
+struct Observed {
+    process: vidshrink_recorder::ffmpeg::FfmpegProcess,
+    live: Arc<AtomicUsize>,
+    stopped: bool,
+}
+
+impl Observed {
+    fn exited(&mut self) {
+        if !self.stopped {
             self.live.fetch_sub(1, Ordering::Relaxed);
+            self.stopped = true;
         }
-        Ok(Status {
-            progress: self.status.lock().unwrap().0,
-            exit: self.done.map(|code| Exit {
-                code,
-                stderr_tail: self.stderr.lock().unwrap().clone(),
-            }),
-        })
+    }
+}
+
+impl RecordingProcess for Observed {
+    fn status(&mut self) -> io::Result<Status> {
+        let status = self.process.status()?;
+        if status.exit.is_some() {
+            self.exited();
+        }
+        Ok(status)
     }
 
     fn stop(&mut self, timeout: Duration) -> io::Result<Status> {
-        if self.status()?.exit.is_none() {
-            if let Some(mut stdin) = self.child.stdin.take() {
-                let _ = stdin.write_all(b"q\n");
-            }
-            match self.wait(timeout) {
-                Ok(status) => return Ok(status),
-                Err(error) => {
-                    self.abort(Duration::from_secs(2))?;
-                    return Err(error);
-                }
-            }
+        let status = self.process.stop(timeout)?;
+        if status.exit.is_some() {
+            self.exited();
         }
-        self.status()
+        Ok(status)
     }
 
     fn abort(&mut self, timeout: Duration) -> io::Result<()> {
-        if self.status()?.exit.is_none() {
-            self.child.kill()?;
-            self.wait(timeout)?;
-        }
+        self.process.abort(timeout)?;
+        self.exited();
         Ok(())
     }
 }
 
-impl RealProcess {
-    fn wait(&mut self, timeout: Duration) -> io::Result<Status> {
-        let deadline = Instant::now() + timeout;
-        loop {
-            let status = self.status()?;
-            if status.exit.is_some() {
-                return Ok(status);
-            }
-            if Instant::now() >= deadline {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "ffmpeg did not exit",
-                ));
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-    }
-}
-
-impl Drop for RealProcess {
-    fn drop(&mut self) {
-        let _ = self.abort(Duration::from_secs(2));
-    }
-}
-
-impl Real {
-    fn spawn(&self, args: &[String]) -> io::Result<RealProcess> {
-        let mut cmd = Command::new("ffmpeg");
-        cmd.args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000);
-        }
-        let mut child = cmd.spawn()?;
-        self.live.fetch_add(1, Ordering::Relaxed);
-        let status = Arc::new(Mutex::new((Progress::default(), false)));
-        let stderr = Arc::new(Mutex::new(String::new()));
-        let stdout = child.stdout.take().unwrap();
-        let events = status.clone();
-        thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                let mut state = events.lock().unwrap();
-                let block = read_progress_line(&mut state.0, &line);
-                state.1 |= block && state.0.frames > 0;
-            }
-        });
-        let pipe = child.stderr.take().unwrap();
-        let tail = stderr.clone();
-        thread::spawn(move || {
-            for line in BufReader::new(pipe).lines().map_while(Result::ok) {
-                let mut tail = tail.lock().unwrap();
-                if tail.len() > 4096 {
-                    tail.clear();
-                }
-                tail.push_str(&line);
-                tail.push('\n');
-            }
-        });
-        Ok(RealProcess {
-            child,
-            status,
-            stderr,
-            live: self.live.clone(),
-            done: None,
-        })
-    }
-}
-
 impl RecordingBackend for Real {
-    type Process = RealProcess;
+    type Process = Observed;
 
     fn start(&mut self, command: &[String], timeout: Duration) -> io::Result<Self::Process> {
         let mut command = command.to_vec();
@@ -313,31 +276,21 @@ impl RecordingBackend for Real {
                 ["-re", "-f", "lavfi", "-i", "testsrc2=s=128x96:r=15"].map(String::from),
             );
         }
-        let mut process = self.spawn(&command)?;
-        let deadline = Instant::now() + timeout;
-        loop {
-            if process.status.lock().unwrap().1 {
-                return Ok(process);
-            }
-            if let Some(exit) = process.status()?.exit {
-                return Err(io::Error::other(format!(
-                    "capture failed: {}",
-                    exit.stderr_tail
-                )));
-            }
-            if Instant::now() >= deadline {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "no recording progress",
-                ));
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
+        let process = self.backend.start(&command, timeout)?;
+        self.live.fetch_add(1, Ordering::Relaxed);
+        Ok(Observed {
+            process,
+            live: self.live.clone(),
+            stopped: false,
+        })
     }
 
-    fn run(&mut self, args: &[String], timeout: Duration) -> io::Result<Exit> {
-        let mut proc = self.spawn(args)?;
-        Ok(proc.wait(timeout)?.exit.unwrap())
+    fn run(&mut self, args: &[String], cancel: &Cancel) -> io::Result<Exit> {
+        self.backend.run(args, cancel)
+    }
+
+    fn has_packet(&mut self, path: &Path, cancel: &Cancel) -> io::Result<bool> {
+        self.backend.has_packet(path, cancel)
     }
 }
 
@@ -346,15 +299,12 @@ impl RecordingBackend for Real {
 fn real_ffmpeg_pause_resume_delivery_and_cancel() -> io::Result<()> {
     let dir = Scratch::new();
     let desktop = std::env::var_os("VIDSHRINK_RECORDER_DESKTOP").is_some();
-    let backend = Real {
-        live: Arc::new(AtomicUsize::new(0)),
-        desktop,
-    };
+    let backend = Real::new(desktop)?;
     let output = dir.0.join("recording.mp4");
     let mut session = RecorderSession::start(backend.clone(), request(), &output)?;
     thread::sleep(Duration::from_millis(1200));
     session.title_chapters("Scene {0}");
-    assert_eq!(session.mark()?, Some(1));
+    assert_eq!(session.mark()?, Some(2));
     assert_eq!(session.mark()?, None);
     session.pause()?;
     assert_eq!(backend.live.load(Ordering::Relaxed), 0);
@@ -364,6 +314,7 @@ fn real_ffmpeg_pause_resume_delivery_and_cancel() -> io::Result<()> {
     assert_eq!(finished.files, std::slice::from_ref(&output));
     assert!(finished.progress.frames >= 24);
     assert_eq!(finished.marks_lost, 0);
+    assert!(matches!(finished.outcome, RecordOutcome::Complete));
     assert_eq!(backend.live.load(Ordering::Relaxed), 0);
 
     let mut probe = Command::new("ffprobe")
@@ -406,7 +357,7 @@ fn real_ffmpeg_pause_resume_delivery_and_cancel() -> io::Result<()> {
             "null".into(),
             "-".into(),
         ],
-        Duration::from_secs(5),
+        &Cancel::default(),
     )?;
     assert_eq!(decoded.code, 0, "{}", decoded.stderr_tail);
 
@@ -431,11 +382,24 @@ fn real_ffmpeg_pause_resume_delivery_and_cancel() -> io::Result<()> {
 fn real_ffmpeg_replay_save_leaves_the_buffer_recording() -> io::Result<()> {
     use vidshrink_recorder::replay::ReplayRecorder;
     let dir = Scratch::new();
-    let backend = Real {
-        live: Arc::new(AtomicUsize::new(0)),
-        desktop: std::env::var_os("VIDSHRINK_RECORDER_DESKTOP").is_some(),
-    };
+    let backend = Real::new(std::env::var_os("VIDSHRINK_RECORDER_DESKTOP").is_some())?;
     let mut replay = ReplayRecorder::start(backend.clone(), &request(), &dir.0, 3)?;
+    let early = dir.0.join("early.mp4");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match replay.save(&early) {
+            Ok(result) => {
+                assert_eq!(result.parts, 1);
+                break;
+            }
+            Err(error)
+                if Instant::now() < deadline && error.kind() == io::ErrorKind::WouldBlock =>
+            {
+                thread::sleep(Duration::from_millis(40))
+            }
+            Err(error) => return Err(error),
+        }
+    }
     thread::sleep(Duration::from_millis(6000));
     let output = dir.0.join("replay.mp4");
     let result = replay.save(&output)?;
@@ -454,12 +418,12 @@ fn real_ffmpeg_replay_save_leaves_the_buffer_recording() -> io::Result<()> {
             "null".into(),
             "-".into(),
         ],
-        Duration::from_secs(5),
+        &Cancel::default(),
     )?;
     assert_eq!(decoded.code, 0, "{}", decoded.stderr_tail);
     replay.stop()?;
     assert_eq!(backend.live.load(Ordering::Relaxed), 0);
-    assert_eq!(fs::read_dir(&dir.0)?.count(), 1);
+    assert_eq!(fs::read_dir(&dir.0)?.count(), 2);
     println!("parts={}", result.parts);
     Ok(())
 }

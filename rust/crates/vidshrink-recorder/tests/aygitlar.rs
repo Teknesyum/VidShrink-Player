@@ -104,3 +104,19 @@ fn device_discovery_caches_lists_and_modes_until_invalidated() {
             .is_empty()
     );
 }
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires ffmpeg, ffprobe and local capture devices"]
+fn live_probe_lists_direct_show_devices() -> std::io::Result<()> {
+    use vidshrink_ffmpeg::tools::{Cancel, Tools};
+    use vidshrink_recorder::{HostPlatform, devices::CaptureDevices, ffmpeg::FfmpegBackend};
+    let backend = FfmpegBackend::new(Tools::locate(None).map_err(std::io::Error::other)?);
+    let cancel = Cancel::default();
+    let mut devices = CaptureDevices::default();
+    let list = devices.list(HostPlatform::Windows, |probe| backend.probe(probe, &cancel));
+    assert!(list.loaded);
+    assert!(list.video.len() + list.audio.len() > 1);
+    println!("audio={} video={}", list.audio.len(), list.video.len());
+    Ok(())
+}

@@ -3,6 +3,7 @@ pub mod audio;
 pub mod auto_plan;
 pub mod chapters;
 pub mod devices;
+pub mod ffmpeg;
 pub mod geometry;
 pub mod hdr;
 pub mod replay;

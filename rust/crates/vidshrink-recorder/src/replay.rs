@@ -1,13 +1,15 @@
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::{
     RecorderContainer, RecorderRequest, RecorderTargetKind, args, arguments,
     session::{
-        RecordingBackend, RecordingProcess, START, STOP,
-        files::{Stage, ffmpeg_error, invalid, publish, run, text, vacant},
+        Cancel, RecordingBackend, RecordingProcess, START, STOP,
+        files::{
+            Stage, check_cancel, copy_bytes, ffmpeg_error, invalid, publish, run, text, vacant,
+        },
     },
 };
 
@@ -80,6 +82,8 @@ pub fn build_capture(
         &(parts_for(seconds)? + 1).to_string(),
         "-segment_format",
         "matroska",
+        "-segment_format_options",
+        "cluster_time_limit=80:flush_packets=1",
         "-reset_timestamps",
         "1",
         text(&pattern)?,
@@ -161,61 +165,71 @@ impl<B: RecordingBackend> ReplayRecorder<B> {
     }
 
     pub fn save(&mut self, output: &Path) -> io::Result<ReplayResult> {
+        self.save_with_cancel(output, &Cancel::default())
+    }
+
+    pub fn save_with_cancel(&mut self, output: &Path, cancel: &Cancel) -> io::Result<ReplayResult> {
+        check_cancel(cancel)?;
         if self.process.is_none() {
             return Err(invalid("replay buffer is stopped"));
         }
+        let available = parts(&self.stage.path)?;
+        let latest = if self.running()? {
+            available
+                .iter()
+                .max_by_key(|part| part.written)
+                .map(|part| part.path.as_path())
+        } else {
+            None
+        };
+        let selected = pick(&available, self.seconds)?;
+        if selected.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "replay has no packets yet",
+            ));
+        }
+        let snapshot: Vec<_> = selected
+            .iter()
+            .filter_map(|path| {
+                available
+                    .iter()
+                    .find(|part| part.path == *path)
+                    .map(|part| (part, latest == Some(part.path.as_path())))
+            })
+            .collect();
         let target = std::path::absolute(output)?;
         vacant(&target)?;
         let container = arguments::container_of(text(&target)?)
             .filter(|container| *container != RecorderContainer::Gif)
             .ok_or_else(|| invalid("replay output must be MP4, MKV or MOV"))?;
-        let active = self.running()?;
-        let mut available = parts(&self.stage.path)?;
-        if active
-            && let Some((newest, _)) = available
-                .iter()
-                .enumerate()
-                .max_by_key(|(_, part)| part.written)
-        {
-            available.remove(newest);
-        }
-        let selected = pick(&available, self.seconds)?;
-        if selected.is_empty() {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "replay has no finished segments",
-            ));
-        }
         let mut stage = Stage::new(&target)?;
-        let result = self.save_parts(&stage.path, &available, &selected, &target, container);
+        let result = self.save_parts(&stage.path, &snapshot, &target, container, cancel);
         let cleanup = stage.remove();
         result.and(cleanup)?;
         Ok(ReplayResult {
             path: target,
-            parts: selected.len(),
+            parts: snapshot.len(),
         })
     }
 
     fn save_parts(
         &mut self,
         staging: &Path,
-        available: &[ReplayPart],
-        selected: &[PathBuf],
+        snapshot: &[(&ReplayPart, bool)],
         target: &Path,
         container: RecorderContainer,
+        cancel: &Cancel,
     ) -> io::Result<()> {
         let mut list = String::new();
-        for (index, source) in selected.iter().enumerate() {
-            let part = available
-                .iter()
-                .find(|part| part.path == *source)
-                .ok_or_else(|| io::Error::other("replay segment disappeared"))?;
+        for (index, (part, active)) in snapshot.iter().enumerate() {
             let name = format!("part-{index}.mkv");
-            let copied = fs::copy(source, staging.join(&name))?;
-            let latest = fs::metadata(source)?;
+            let file = fs::File::open(&part.path)?;
+            let mut destination = fs::File::create(staging.join(&name))?;
+            let copied = copy_bytes(&mut (&file).take(part.bytes), &mut destination, cancel)?;
+            let latest = file.metadata()?;
             if copied != part.bytes
-                || latest.len() != part.bytes
-                || latest.modified()? != part.written
+                || (!active && (latest.len() != part.bytes || latest.modified()? != part.written))
             {
                 return Err(io::Error::new(
                     io::ErrorKind::WouldBlock,
@@ -246,8 +260,8 @@ impl<B: RecordingBackend> ReplayRecorder<B> {
             command.extend(args(["-movflags", "+faststart"]));
         }
         command.push(text(&output)?.into());
-        run(&mut self.backend, &command, &output)?;
-        publish(&output, target)
+        run(&mut self.backend, &command, &output, cancel)?;
+        publish(&output, target, cancel)
     }
 
     pub fn stop(&mut self) -> io::Result<()> {

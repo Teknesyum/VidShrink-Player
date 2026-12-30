@@ -12,6 +12,6 @@
 
 Oturum, tekrar ve aygıt sorgularını tek bir arka plan işçisi üzerinden çağır. Arayüz durumunu `State` ve hatalarla güncelle. Normal çıkışta işçiye iptal veya bitir komutunu verip sürecin kapanmasını bekle. Bitmeden kapanmış oturumun parçaları kurtarma için kalır.
 
-`DeviceProbe` ve `RecordingBackend` süreç katmanına bağlanır. Aygıt yoklamasında `Ffmpeg` için `Tools::ffmpeg`, `Pactl` için `pactl` seçilir. `tools::run` çağrısına argümanlar, yoklamanın zaman sınırı ve iptal belirteci verilir. Dönüşten FFmpeg için stderr, pactl için stdout ayrıştırılır. Windows FFmpeg, aygıt listesini yazdıktan sonra sahte girdi için hata kodu da döndürebilir.
+`ffmpeg::FfmpegBackend::new(Tools::locate(...)?)` kaydedici ve tekrar oturumlarının süreç bağdaştırıcısıdır. Aygıt yoklamasında `|probe| backend.probe(probe, &cancel)` kapanışını ver. FFmpeg listesi stderr, pactl listesi stdout üzerinden okunur.
 
-Ortak kaydedici bağdaştırıcısı için borulu stdin ve süre sınırlı süreç sahipliği bekleniyor. Bu gelene kadar gerçek kayıt denemeleri yalnız test çalıştırıcısından geçiyor. [Oturum denemesi](rust-kaydedici-oturum.md) · [Tekrar ve bölüm denemesi](rust-kaydedici-tekrar-bolum.md)
+Uzun teslimi arayüz işçisi `finish_with_cancel(&cancel)`, `save_with_cancel(output, &cancel)` veya `recover_with_cancel(...)` ile başlatır. İptal düğmesi başka iş parçacığındaki klonundan `cancel.cancel()` çağırabilir. Teslim iptalinden sonra aynı oturumda yeni bir belirteçle yeniden dene. `RecordOutcome::Partial(exit)` oynatılabilir kısmın teslim edildiğini ve yakalamanın hangi hatayla kesildiğini bildirir.
