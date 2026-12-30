@@ -8,6 +8,7 @@ use crate::bench::{BenchConfig, BenchRecorder};
 use crate::convert::{
     ConvertHandle, ConvertOutcome, ConvertProgressSnapshot, ConvertSourceInfo, ConvertUiOptions,
 };
+use crate::editor::EditorWorkspace;
 use crate::gestures::{
     HOLD_SPEED, LeftClickGesture, LeftClickOutcome, SleepBlocker, SleepOwner, parse_goto_time,
 };
@@ -38,7 +39,7 @@ use vidshrink_core::engine::plan::{
 use vidshrink_core::engine::retry::TrimSide;
 use vidshrink_core::engine::strategy::SpeedMode;
 use vidshrink_core::engine::streams::OutputContainer;
-use vidshrink_core::{EditTime, EditTimeline, PlaybackFocus, SurfaceId};
+use vidshrink_core::{PlaybackFocus, SurfaceId};
 use vidshrink_ffmpeg::attempts::OvershootChoice;
 use vidshrink_ffmpeg::tools::{Cancel, Tools};
 use vidshrink_mpv::{
@@ -60,10 +61,10 @@ fn sp(v: f32) -> gpui::Rems {
 }
 
 #[derive(Default)]
-struct PlayerSurfaceState {
-    current_image: Option<Arc<RenderImage>>,
+pub(crate) struct PlayerSurfaceState {
+    pub(crate) current_image: Option<Arc<RenderImage>>,
     retired_image: Option<Arc<RenderImage>>,
-    last_serial: u64,
+    pub(crate) last_serial: u64,
     frames_uploaded: u64,
     redraws_uploaded: u64,
 }
@@ -173,39 +174,9 @@ impl PlayerDrawerTab {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum InspectorTab {
-    Clip,
-    Color,
-    Audio,
-    Text,
-    Export,
-}
-
-impl InspectorTab {
-    const ALL: [Self; 5] = [
-        Self::Clip,
-        Self::Color,
-        Self::Audio,
-        Self::Text,
-        Self::Export,
-    ];
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Clip => "Klip",
-            Self::Color => "Renk/LUT",
-            Self::Audio => "Ses",
-            Self::Text => "Metin",
-            Self::Export => "Dışa Aktar",
-        }
-    }
-}
-
 pub struct VidShrinkApp {
     focus_handle: FocusHandle,
     active_tab: AppTab,
-    inspector_tab: InspectorTab,
     inspector: InspectorDrawer,
     chrome: ChromeAutoHide,
     last_frame: Instant,
@@ -219,9 +190,7 @@ pub struct VidShrinkApp {
     muted: bool,
     hwdec: HardwareDecoding,
     seeking: bool,
-    timeline: EditTimeline,
-    selected_clip: usize,
-    playhead: EditTime,
+    editor: EditorWorkspace,
     mpv_status: String,
     mpv_initializing: bool,
     mpv_engine: Option<MpvEngine>,
@@ -346,7 +315,6 @@ impl VidShrinkApp {
         let active_tab = AppTab::Player;
 
         let bench = bench_config.map(BenchRecorder::new);
-        let timeline = EditTimeline::from_source("", "Ana Klip", EditTime::from_seconds(0.0));
         let reduced_motion = settings
             .reduced_motion
             .unwrap_or_else(system_reduced_motion);
@@ -374,7 +342,6 @@ impl VidShrinkApp {
         let mut app = Self {
             focus_handle,
             active_tab,
-            inspector_tab: InspectorTab::Clip,
             inspector,
             chrome,
             last_frame: now,
@@ -388,9 +355,7 @@ impl VidShrinkApp {
             muted: settings.muted,
             hwdec,
             seeking: false,
-            timeline,
-            selected_clip: 0,
-            playhead: EditTime::from_seconds(0.0),
+            editor: EditorWorkspace::default(),
             mpv_status: "Başlatılıyor...".to_string(),
             mpv_initializing: true,
             mpv_engine: None,
@@ -528,6 +493,9 @@ impl VidShrinkApp {
         if tab != AppTab::Shrink {
             self.pause_compare_internal();
             self.shrink_size_editing = false;
+        }
+        if tab != AppTab::Editor {
+            self.pause_editor_internal();
         }
         if self.active_tab == AppTab::Player && tab != AppTab::Player {
             self.record_current_history();
@@ -1234,6 +1202,46 @@ impl Render for VidShrinkApp {
 
         let shrink_running = self.shrink_handle.as_ref().is_some_and(|h| h.snapshot().0);
         let convert_running = self.convert_handle.as_ref().is_some_and(|h| h.snapshot().0);
+        let editor_export_running = self
+            .editor
+            .export_handle
+            .as_ref()
+            .is_some_and(|h| h.snapshot().0);
+        let editor_autosave_pending = self.editor.autosave_dirty_since.is_some();
+        if self.active_tab == AppTab::Editor || editor_autosave_pending {
+            self.tick_editor_autosave(cx);
+        }
+        let editor_thumb_updated = self.editor.poll_ready_thumbnails();
+        let mut editor_eof = false;
+        if let Some(ref engine) = self.editor.preview_engine {
+            let vp = window.viewport_size();
+            let scale = window.scale_factor();
+            let phys_w = (f32::from(vp.width) * scale * 0.7).round().max(320.0) as u32;
+            let phys_h = (f32::from(vp.height) * scale * 0.45).round().max(180.0) as u32;
+            engine.set_viewport_size(phys_w, phys_h);
+            if let Some(frame) =
+                engine.take_frame_if_newer(&mut self.editor.preview_surface.last_serial)
+            {
+                self.editor.preview_surface.upload_frame(
+                    window,
+                    frame.width,
+                    frame.height,
+                    frame.bgra,
+                    frame.is_new_frame,
+                );
+            }
+            if self.editor_playing {
+                editor_eof = engine.eof_reached();
+            }
+        }
+        if self.editor_playing {
+            self.editor.sync_playhead_from_engine();
+            if editor_eof {
+                self.editor_playing = false;
+                self.focus.release(SurfaceId::Editor);
+                self.status_line = "Düzenleyici önizleme tamamlandı.".to_string();
+            }
+        }
         let mut compare_active = false;
         if let Some(ref mut cmp) = self.compare {
             let vp = window.viewport_size();
@@ -1266,6 +1274,10 @@ impl Render for VidShrinkApp {
                 .set_active(SleepOwner::Shrink, shrink_running);
             self.sleep_blocker
                 .set_active(SleepOwner::Convert, convert_running);
+            self.sleep_blocker.set_active(
+                SleepOwner::Editor,
+                self.editor_playing || editor_export_running,
+            );
         }
 
         let osd_active = self.osd.as_ref().is_some_and(|(_, exp)| now < *exp);
@@ -1294,6 +1306,11 @@ impl Render for VidShrinkApp {
             || self.mpv_initializing
             || shrink_running
             || convert_running
+            || editor_export_running
+            || editor_autosave_pending
+            || editor_thumb_updated
+            || self.editor_playing
+            || self.editor.loading
             || self.convert_probing
             || measure_running
             || compare_active
