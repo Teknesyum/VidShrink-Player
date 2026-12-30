@@ -7,6 +7,8 @@
 | Başlat ve ilerle | `RecorderSession::start(backend, request, output)`, sonra `poll()` ve `state()`. İlerleme kare, düşen kare, bayt ve 100 ns tick verir. `poll()` doğal çıkışı işler ve varsa sıradaki bölünmüş kaydı açar. |
 | Duraklat, sürdür, bitir, iptal et | Sırasıyla `pause()`, `resume()`, `finish()`, `cancel()`. `finish()` teslim edilen yolları, ilerlemeyi ve yazılamayan işaret sayısını verir. |
 | Bölüm işaretle | `title_chapters(format)` ile `{0}` içeren yerelleştirilmiş adı ver, `mark()` ile işaretle, `clear_marks()` ile sil. `Ok(None)` bir işaretin eklenmediğini bildirir. |
+| Sistem sesi ve bas-konuş | WASAPI için aygıt listesindeki loopback girdisini seç. Uygulama adı biliniyorsa boru belirtecine `-app-<ad>` eklenir. Durum için `system_audio_state()`, tuş olayları için `set_microphone(open)`. |
+| Ekran görüntüsü | Oturumda `snapshot(output, &cancel)`, oturum dışında `snapshot::capture(backend, request, output, &cancel)`. Kamera kaydında istek hazırlanırken `frame_path` verilir. |
 | Yarım kaydı kurtar | `session::find_orphan_captures(folder)`, kullanıcı hedefi seçince `session::recover(backend, source, target)`. |
 | Anında tekrar | `ReplayRecorder::start(backend, &request, folder, seconds)`, `running()`, `save(output)`, `stop()`. `save` tamponu açık tutar. Süre seçenekleri `replay::SECONDS_CHOICES`. |
 

@@ -63,6 +63,12 @@ pub trait RecordingProcess {
     fn status(&mut self) -> io::Result<Status>;
     fn stop(&mut self, timeout: Duration) -> io::Result<Status>;
     fn abort(&mut self, timeout: Duration) -> io::Result<()>;
+    fn write(&mut self, _command: &[u8]) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    fn system_audio_state(&self) -> Option<crate::system_audio::SystemAudioState> {
+        None
+    }
 }
 
 pub trait RecordingBackend {
@@ -101,6 +107,7 @@ pub struct RecorderSession<B: RecordingBackend> {
     progress: Progress,
     state: State,
     failure: Option<Exit>,
+    microphone_open: bool,
 }
 
 impl<B: RecordingBackend> RecorderSession<B> {
@@ -127,6 +134,7 @@ impl<B: RecordingBackend> RecorderSession<B> {
             progress: Progress::default(),
             state: State::Stopped,
             failure: None,
+            microphone_open: false,
         };
         if let Err(error) = session.start_segment() {
             if session.segments.is_empty() {
@@ -203,6 +211,42 @@ impl<B: RecordingBackend> RecorderSession<B> {
 
     pub fn clear_marks(&mut self) {
         self.marks.clear();
+    }
+
+    pub fn system_audio_state(&self) -> Option<crate::system_audio::SystemAudioState> {
+        self.process
+            .as_ref()
+            .and_then(RecordingProcess::system_audio_state)
+    }
+
+    pub fn set_microphone(&mut self, open: bool) -> io::Result<bool> {
+        self.microphone_open = open;
+        if !crate::audio::uses_push_to_talk(self.request.audio.as_ref()) {
+            return Ok(false);
+        }
+        let Some(process) = self.process.as_mut() else {
+            return Ok(false);
+        };
+        if process.status()?.exit.is_some() {
+            return Ok(false);
+        }
+        process.write(crate::audio::push_to_talk_command(open).as_bytes())?;
+        Ok(true)
+    }
+
+    pub fn snapshot(&mut self, output: &Path, cancel: &Cancel) -> io::Result<PathBuf> {
+        if self.request.target == crate::RecorderTargetKind::Device
+            && matches!(self.state, State::Running | State::Paused)
+        {
+            let frame = self
+                .request
+                .frame_path
+                .as_deref()
+                .filter(|path| !path.trim().is_empty())
+                .ok_or_else(|| invalid("the recording has no cached camera frame"))?;
+            return crate::snapshot::copy_device_frame(Path::new(frame), output, cancel);
+        }
+        crate::snapshot::capture(&mut self.backend, &self.request, output, cancel)
     }
 
     pub fn pause(&mut self) -> io::Result<()> {
@@ -362,6 +406,9 @@ impl<B: RecordingBackend> RecorderSession<B> {
         }
         self.segments.push(source);
         self.state = State::Running;
+        if self.microphone_open {
+            let _ = self.set_microphone(true);
+        }
         Ok(())
     }
 

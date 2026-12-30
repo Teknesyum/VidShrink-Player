@@ -8,6 +8,8 @@ pub mod geometry;
 pub mod hdr;
 pub mod replay;
 pub mod session;
+pub mod snapshot;
+pub mod system_audio;
 
 mod request;
 

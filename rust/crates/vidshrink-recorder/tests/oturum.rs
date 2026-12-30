@@ -214,13 +214,21 @@ struct Real {
 }
 
 impl Real {
-    fn new(desktop: bool) -> io::Result<Self> {
-        let tools = vidshrink_ffmpeg::tools::Tools::locate(None).map_err(io::Error::other)?;
-        Ok(Self {
+    fn available(desktop: bool) -> io::Result<Option<Self>> {
+        use vidshrink_ffmpeg::tools::{ToolError, Tools};
+        let tools = match Tools::locate(None) {
+            Ok(tools) => tools,
+            Err(ToolError::NotFound(_)) => {
+                eprintln!("SKIPPED: ffmpeg or ffprobe not on PATH");
+                return Ok(None);
+            }
+            Err(error) => return Err(io::Error::other(error)),
+        };
+        Ok(Some(Self {
             backend: vidshrink_recorder::ffmpeg::FfmpegBackend::new(tools),
             live: Arc::new(AtomicUsize::new(0)),
             desktop,
-        })
+        }))
     }
 }
 
@@ -261,6 +269,13 @@ impl RecordingProcess for Observed {
         self.exited();
         Ok(())
     }
+
+    fn write(&mut self, command: &[u8]) -> io::Result<()> {
+        self.process.write(command)
+    }
+    fn system_audio_state(&self) -> Option<vidshrink_recorder::system_audio::SystemAudioState> {
+        self.process.system_audio_state()
+    }
 }
 
 impl RecordingBackend for Real {
@@ -299,10 +314,20 @@ impl RecordingBackend for Real {
 fn real_ffmpeg_pause_resume_delivery_and_cancel() -> io::Result<()> {
     let dir = Scratch::new();
     let desktop = std::env::var_os("VIDSHRINK_RECORDER_DESKTOP").is_some();
-    let backend = Real::new(desktop)?;
+    let Some(backend) = Real::available(desktop)? else {
+        return Ok(());
+    };
     let output = dir.0.join("recording.mp4");
     let mut session = RecorderSession::start(backend.clone(), request(), &output)?;
     thread::sleep(Duration::from_millis(1200));
+    if desktop {
+        let screenshot = dir.0.join("snapshot.png");
+        assert_eq!(
+            session.snapshot(&screenshot, &Cancel::default())?,
+            screenshot
+        );
+        assert!(fs::read(screenshot)?.starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
     session.title_chapters("Scene {0}");
     assert_eq!(session.mark()?, Some(2));
     assert_eq!(session.mark()?, None);
@@ -382,7 +407,10 @@ fn real_ffmpeg_pause_resume_delivery_and_cancel() -> io::Result<()> {
 fn real_ffmpeg_replay_save_leaves_the_buffer_recording() -> io::Result<()> {
     use vidshrink_recorder::replay::ReplayRecorder;
     let dir = Scratch::new();
-    let backend = Real::new(std::env::var_os("VIDSHRINK_RECORDER_DESKTOP").is_some())?;
+    let Some(backend) = Real::available(std::env::var_os("VIDSHRINK_RECORDER_DESKTOP").is_some())?
+    else {
+        return Ok(());
+    };
     let mut replay = ReplayRecorder::start(backend.clone(), &request(), &dir.0, 3)?;
     let early = dir.0.join("early.mp4");
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -425,5 +453,197 @@ fn real_ffmpeg_replay_save_leaves_the_buffer_recording() -> io::Result<()> {
     assert_eq!(backend.live.load(Ordering::Relaxed), 0);
     assert_eq!(fs::read_dir(&dir.0)?.count(), 2);
     println!("parts={}", result.parts);
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires FFmpeg and a Windows audio endpoint"]
+fn live_system_audio_records_default_and_per_application_wasapi() -> io::Result<()> {
+    use vidshrink_recorder::{
+        audio::{AudioCapturePlan, LOOPBACK_PIPE},
+        system_audio::SystemAudioState,
+    };
+    let dir = Scratch::new();
+    let Some(backend) = Real::available(true)? else {
+        return Ok(());
+    };
+    let mkv = dir.0.join("system.mkv");
+    let mut system = request();
+    system.target = RecorderTargetKind::AudioOnly;
+    system.container = RecorderContainer::Mkv;
+    system.audio = Some(AudioCapturePlan {
+        inputs: [
+            "-f",
+            "s16le",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            "-i",
+            LOOPBACK_PIPE,
+        ]
+        .map(String::from)
+        .into(),
+        filter_complex: None,
+        maps: vec!["0:a".into()],
+        input_count: 1,
+    });
+    let mut session = RecorderSession::start(backend.clone(), system.clone(), &mkv)?;
+    if session.system_audio_state() == Some(SystemAudioState::Unavailable) {
+        session.cancel()?;
+        eprintln!("SKIPPED: Windows render endpoint not available");
+        return Ok(());
+    }
+    assert_eq!(
+        session.system_audio_state(),
+        Some(SystemAudioState::Capturing)
+    );
+    thread::sleep(Duration::from_millis(800));
+    let result = session.finish()?;
+    assert!(result.progress.captured_ticks > 0);
+    assert!(backend.clone().has_packet(&mkv, &Cancel::default())?);
+
+    let executable = std::env::current_exe()?;
+    let name = executable
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap();
+    let process_target = dir.0.join("process.mkv");
+    let input = system.audio.as_mut().unwrap().inputs.last_mut().unwrap();
+    *input = format!("{LOOPBACK_PIPE}-app-{name}");
+    let mut selected = RecorderSession::start(backend.clone(), system, &process_target)?;
+    if selected.system_audio_state() == Some(SystemAudioState::Unavailable) {
+        selected.cancel()?;
+        eprintln!("SKIPPED: Windows per-process audio interface not available");
+        return Ok(());
+    }
+    assert_eq!(
+        selected.system_audio_state(),
+        Some(SystemAudioState::Capturing)
+    );
+    thread::sleep(Duration::from_millis(500));
+    selected.finish()?;
+    assert!(
+        backend
+            .clone()
+            .has_packet(&process_target, &Cancel::default())?
+    );
+
+    println!("default and per-app WASAPI packets present");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires FFmpeg and ffprobe on PATH"]
+fn live_push_to_talk_gates_microphone_and_cancel_interrupts_running_command() -> io::Result<()> {
+    use vidshrink_recorder::audio::AudioCapturePlan;
+    let dir = Scratch::new();
+    let Some(backend) = Real::available(true)? else {
+        return Ok(());
+    };
+    let cancel = Cancel::default();
+    let signal = cancel.clone();
+    let canceler = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(200));
+        signal.cancel();
+    });
+    let canceled = backend.clone().run(
+        &[
+            "-nostdin".into(),
+            "-re".into(),
+            "-f".into(),
+            "lavfi".into(),
+            "-i".into(),
+            "anullsrc".into(),
+            "-f".into(),
+            "null".into(),
+            "-".into(),
+        ],
+        &cancel,
+    );
+    canceler.join().unwrap();
+    assert_eq!(canceled.unwrap_err().kind(), io::ErrorKind::Interrupted);
+
+    let mut mic = RecorderRequest {
+        target: RecorderTargetKind::AudioOnly,
+        container: RecorderContainer::Mkv,
+        ..request()
+    };
+    mic.audio = Some(AudioCapturePlan {
+        inputs: [
+            "-re",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000",
+        ]
+        .map(String::from)
+        .into(),
+        filter_complex: Some("[0:a]volume@ptt=0[aout]".into()),
+        maps: vec!["[aout]".into()],
+        input_count: 1,
+    });
+    let target = dir.0.join("mic.mkv");
+    let mut session = RecorderSession::start(backend.clone(), mic, &target)?;
+    assert!(session.set_microphone(true)?);
+    thread::sleep(Duration::from_millis(900));
+    assert!(session.set_microphone(false)?);
+    thread::sleep(Duration::from_millis(700));
+    session.finish()?;
+    let peak = |tail_only| -> io::Result<f64> {
+        let mut args = vec!["-hide_banner".into()];
+        if tail_only {
+            args.extend(["-sseof".into(), "-0.30".into()]);
+        }
+        args.extend([
+            "-i".into(),
+            target.to_string_lossy().into(),
+            "-af".into(),
+            "volumedetect".into(),
+            "-f".into(),
+            "null".into(),
+            "-".into(),
+        ]);
+        let exit = backend.clone().run(&args, &Cancel::default())?;
+        assert_eq!(exit.code, 0, "{}", exit.stderr_tail);
+        exit.stderr_tail
+            .lines()
+            .find_map(|line| {
+                line.split_once("max_volume: ")?
+                    .1
+                    .split_whitespace()
+                    .next()?
+                    .parse()
+                    .ok()
+            })
+            .ok_or_else(|| io::Error::other("missing FFmpeg volume report"))
+    };
+    let open = peak(false)?;
+    let closed = peak(true)?;
+    assert!(
+        open > -50.0 && closed < -55.0,
+        "open: {open} dB, closed: {closed} dB"
+    );
+    println!("running command canceled, push-to-talk peaks: {open} dB open, {closed} dB closed");
+    Ok(())
+}
+
+#[test]
+fn cached_camera_png_is_published_and_preserves_existing_target() -> io::Result<()> {
+    use vidshrink_recorder::snapshot::copy_device_frame;
+    let dir = Scratch::new();
+    let source = dir.0.join("frame.png");
+    let target = dir.0.join("photo.png");
+    let png = b"\x89PNG\r\n\x1a\nrecorded\0\0\0\0IEND\xaeB\x60\x82";
+    fs::write(&source, png)?;
+    assert_eq!(
+        copy_device_frame(&source, &target, &Cancel::default())?,
+        target
+    );
+    assert_eq!(fs::read(&target)?, png);
+    let later = copy_device_frame(&source, &target, &Cancel::default());
+    assert_eq!(later.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(&target)?, png);
     Ok(())
 }

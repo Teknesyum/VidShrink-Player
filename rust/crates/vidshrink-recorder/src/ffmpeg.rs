@@ -55,6 +55,7 @@ impl FfmpegBackend {
 pub struct FfmpegProcess {
     live: Live,
     progress: Arc<Mutex<(Progress, bool)>>,
+    feed: Option<crate::system_audio::Feed>,
 }
 
 impl FfmpegProcess {
@@ -89,6 +90,14 @@ impl RecordingProcess for FfmpegProcess {
     fn abort(&mut self, timeout: Duration) -> io::Result<()> {
         self.live.abort(timeout)
     }
+
+    fn write(&mut self, command: &[u8]) -> io::Result<()> {
+        self.live.write(command)
+    }
+
+    fn system_audio_state(&self) -> Option<crate::system_audio::SystemAudioState> {
+        self.feed.as_ref().map(crate::system_audio::Feed::state)
+    }
 }
 
 impl RecordingBackend for FfmpegBackend {
@@ -97,18 +106,29 @@ impl RecordingBackend for FfmpegBackend {
     fn start(&mut self, args: &[String], timeout: Duration) -> io::Result<Self::Process> {
         let progress = Arc::new(Mutex::new((Progress::default(), false)));
         let writes = progress.clone();
+        let mut arguments = args.to_vec();
+        let feed = crate::system_audio::Feed::bind(&mut arguments)?;
+        let mut anchor = feed.as_ref().map(crate::system_audio::Feed::anchor);
         let live = Live::start(
             &self.tools.ffmpeg,
-            args,
+            &arguments,
             EncodePriority::Normal,
             move |line| {
                 let mut update = writes.lock().unwrap_or_else(PoisonError::into_inner);
                 let block = read_progress_line(&mut update.0, line);
                 update.1 |= block && (update.0.frames > 0 || update.0.captured_ticks > 0);
             },
-            |_| {},
+            move |line| {
+                if let Some(anchor) = anchor.as_mut() {
+                    anchor(line);
+                }
+            },
         )?;
-        let mut process = FfmpegProcess { live, progress };
+        let mut process = FfmpegProcess {
+            live,
+            progress,
+            feed,
+        };
         let started = Instant::now();
         loop {
             if process
@@ -164,7 +184,7 @@ impl RecordingBackend for FfmpegBackend {
                 "-show_entries",
                 "packet=size",
                 "-of",
-                "csv=p=0",
+                "default=nw=1:nk=1",
                 path,
             ]),
             EncodePriority::Normal,
