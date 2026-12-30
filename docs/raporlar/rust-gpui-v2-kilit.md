@@ -483,3 +483,23 @@ Beş düzeltme ve `Live` üstündeki üretim bağdaştırıcısı kodda yerinde.
 `vidshrink_core::subtitles` altında: `movie_hash` (altyazı aramasında kullanılan dosya özeti), `extraction` (altyazı izini dosyaya çıkarma komutu), `foreign_audio` (filmin yalnız yabancı konuşulan yerlerini çeviren izi bulma). C# testlerindeki durumlar Rust'ta aynı sonucu veriyor.
 
 Kalan altyazı parçaları: `SubtitleCharset`, `SubtitleSession`, `OpenSubtitlesProvider`. `foreign_audio` için ffprobe paket sayımı ve komut satırı bayrağı henüz bağlı değil.
+
+## Dokuzuncu tur (2026-12-30)
+
+### `ag/ayar-ve-pencere` denetimi (`a9aacc24f`)
+
+Altı madde yerinde: güncelleme ayarı, gömülü metinler, anahtarlar, kuyruk ayarı, disk ve duraklatma, tek örnek ve yeni pencere. Denetimde düzeltilenler: ikinci kopya açılınca pencere öne gelmiyordu; dış komutla küçültme kullanıcının kuyruğunu eziyordu; yeni pencerenin veri klasörü kapanışta siliniyordu; dil değiştiren test başka testle yarışıyordu.
+
+### `codex/kayit-ses` denetimi (`3ac5e730f`)
+
+Sistem sesi (genel ve uygulama başına), bas-konuş ve ekran görüntüsü C# ile karşılaştırıldı. Düzeltilen tek sapma: seçilen uygulama susunca ses kaydı yeniden açılıyor ve "değişti" durumu veriyordu; artık süreç kapanana kadar açık kalıyor. Dört canlı test geçti (masaüstü, tekrar, bas-konuş, sistem sesi). Denenmedi: kayıt sürerken aygıt çıkarma, uzun süreli ses-görüntü eşzamanı, gerçek kamera karesi, macOS ve Linux.
+
+İki dal `3ac5e730f` içinde birleşik: fmt ve clippy temiz, 393 test yeşil.
+
+### Sıradaki işler
+
+- **Antigravity, `ag/kaydedici-sekmesi`** (büyük): Kaydedici sekmesi. Görev: `docs/isler/2026-12-30-kaydedici-sekmesi/`.
+- **Codex, `codex/kayit-yardimcilari`** (orta): ses çalan uygulamalar, ses seviyesi, genel kısayollar, tıklama ve tuş olayları, yakalamadan gizleme. Görev: `docs/isler/2026-12-30-kayit-yardimcilari/`.
+- **Claude, `claude/tur16`:** `SubtitleCharset`, `SubtitleSession`, `OpenSubtitlesProvider`, `foreign_audio` bağlantısı.
+
+Bölüşme 5 saatlik kalan limite göre: Antigravity %100, Claude %84, Codex %67.
