@@ -15,14 +15,17 @@ fn sorted(folder: &Path) -> Vec<PathBuf> {
 fn main() {
     let here = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("cargo verir"));
     let root = here.join("../../../src/VidShrink.App/Locales");
+    let own = here.join("metinler");
     println!("cargo:rerun-if-changed={}", root.display());
+    println!("cargo:rerun-if-changed={}", own.display());
     let mut out = String::from("static LANGUAGES: &[Source] = &[\n");
     for folder in sorted(&root).iter().filter(|p| p.is_dir()) {
         let code = folder.file_name().unwrap_or_default().to_string_lossy();
         let mut files = String::new();
         let mut texts: HashMap<String, String> = HashMap::new();
-        for file in sorted(folder) {
-            if file.extension().is_none_or(|e| e != "json") {
+        let extra = own.join(format!("{code}.json"));
+        for file in sorted(folder).into_iter().chain([extra]) {
+            if file.extension().is_none_or(|e| e != "json") || !file.is_file() {
                 continue;
             }
             let text = fs::read_to_string(&file).expect("dil dosyası UTF-8 olmalı");

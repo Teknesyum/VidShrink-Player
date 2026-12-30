@@ -1,6 +1,6 @@
 # Rust GPUI Arayüzü — Eksik Dil Anahtarları Listesi
 
-Bu liste, `vidshrink-app` içinde `vidshrink-locales` (`src/VidShrink.App/Locales/tr/*.json`) dosyalarında birebir karşılığı bulunmayan ve geçici olarak `rust.ui.*` anahtarlarıyla bağlanan arayüz metinlerini içerir. Claude bu anahtarları `src/VidShrink.App/Locales` altına eklediğinde uygulama hiçbir kod değişikliği gerektirmeden tüm 42 dilde otomatik olarak bu anahtarları kullanır.
+Bu liste, `vidshrink-app` içinde `vidshrink-locales` (`src/VidShrink.App/Locales/tr/*.json`) dosyalarında birebir karşılığı bulunmayan ve geçici olarak `rust.ui.*` anahtarlarıyla bağlanan arayüz metinlerini içerir. Türkçe ve İngilizce karşılıkları `rust/crates/vidshrink-locales/metinler/{tr,en}.json` dosyalarında durur; diğer 40 dil İngilizceye düşer.
 
 Toplam yeni anahtar sayısı: **378**
 

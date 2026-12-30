@@ -120,3 +120,26 @@ fn eksik_anahtar_ve_bilinmeyen_dil() {
         vidshrink_core::locale::bind(&title(&format_text(s.get(anahtar), &["12"]), "tr"))
     );
 }
+
+#[test]
+fn yeni_arayuz_metinleri_iki_dilde_de_tam() {
+    let oku = |dil: &str| -> std::collections::BTreeMap<String, String> {
+        let yol = format!("{}/metinler/{dil}.json", env!("CARGO_MANIFEST_DIR"));
+        serde_json::from_str(&fs::read_to_string(yol).unwrap()).unwrap()
+    };
+    let yerler = |metin: &str| -> Vec<bool> {
+        (0..6)
+            .map(|n| metin.contains(&format!("{{{n}}}")))
+            .collect()
+    };
+    let (tr, en) = (oku("tr"), oku("en"));
+    assert!(!tr.is_empty());
+    assert_eq!(tr.keys().collect::<Vec<_>>(), en.keys().collect::<Vec<_>>());
+    let (turkce, ingilizce, almanca) = (load("tr"), load("en"), load("de"));
+    for (anahtar, metin) in &tr {
+        assert_eq!(yerler(metin), yerler(&en[anahtar]), "{anahtar}");
+        assert_eq!(turkce.get(anahtar), metin);
+        assert_eq!(ingilizce.get(anahtar), en[anahtar]);
+        assert_eq!(almanca.get(anahtar), en[anahtar]);
+    }
+}
