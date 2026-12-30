@@ -432,3 +432,18 @@ Codex'in beklediği süreç katmanı `vidshrink_ffmpeg::live::Live`: borulu stdi
 - **Codex, `codex/kayit-ses` (`origin/rust/v2` üstünden):** yukarıdaki beş düzeltme; `Live` ile üretim `RecordingBackend` ve `DeviceProbe` bağdaştırıcısı; sonra sistem sesi, bas-konuş ve ekran görüntüsü.
 - **Antigravity:** `ag/duzenleyici` düzeltmeleri, 7.6, ardından Kaydedici sekmesi (`docs/olcumler/rust-kaydedici-arayuz.md`; bağdaştırıcı birleşince başlar).
 - **Claude:** yayın hattı.
+
+### `ag/arayuz-dili` denetimi (`35cae6a76`)
+
+Açılış devri, eski veri göçü çağrısı, gerçek sürüm, dil seçici, sekme ve pencere düğmesi metinleri yerinde. 7.6 bitmedi ve dal birleştirilmedi; `ag/duzenleyici` üstünde durduğu için oradaki üç düzeltmeyi de bekliyor.
+
+1. **Metinlerin çoğu hâlâ gömülü.** Anahtardan gelen 20 çağrı var. Türkçe harfli gömülü metin taşıyan satır sayısı: `player_tab` 134, `shrink_tab` 101, `convert_tab` 58, `editor_tab` 53, `settings_tab` 37, `shrink.rs` 29. Dil seçici bu metinleri değiştirmiyor. Beklenen: hepsi anahtardan; kaynak okuyan bir test yeni gömülü metni yakalar. Karşılığı olmayan anahtarların listesi Claude'a yazılır.
+2. **Kurulum düşünce güncelleme kilitleniyor.** `apply_ready` (`update_ui.rs`) hazırlanan paketi baştan alıyor. Kilit alınamazsa ya da takas düşerse paket kayboluyor ama `ready` açık kalıyor; sonraki her basış "Hazır güncelleme yok" veriyor, yeni denetim başlamıyor.
+3. **Kurulumdan sonra yeniden açılmıyor.** Takas bitince eski sürüm koşmaya devam ediyor, rozet "Kuruluyor"da kalıyor. Beklenen: C#'taki gibi son durum yazılır, başlatıcı açılır, uygulama kapanır. Takas ayrıca arayüz iş parçacığında koşuyor (yalnız kilit beklemesi 5 saniyeye kadar); arka plana alınır.
+4. **Kendiliğinden güncelleme yok.** C#'ta Windows'ta açık gelir: açılıştan sonra sessizce iner, çıkışta kurulur (`MainWindow.KapanistaGuncelleme.cs`). Yeni kodda denetim yalnız düğmeyle başlıyor. Çıkışta takas düşerse başlatıcı `launch::INSTALL_ON_EXIT_ARGUMENT` ile çağrılır.
+5. **0.0.3'ten gelenin dili ve teması kayboluyor.** Dil ve tema yalnız `settings-v2.json`da. 0.0.3 bunları `Folders::settings_file()` dosyasında `language`, `theme`, `themeChosen` olarak tutuyor. Beklenen: v2 dosyası yokken bu üç değer oradan okunur.
+6. **Yanlış durum metni.** Kilit doluyken "çevrimdışı", kurulu olmayan kopyada "güncel" yazıyor; ikisi de denetlenmemiş bir şeyi söylüyor. Denetim sürerken de "indiriliyor %0" görünüyor.
+
+### Yayın hattı (7.7)
+
+`rust-yayin.yml` elle, sürüm numarasıyla başlatılır: Rust CI'ı yeşil olmayan kodu reddeder, paketi `rust-paket.yml` ile derleyip dener, çevrimdışı arşivi `tools/rust-paket/Cevrimdisi.sh` ile kurar, arşivi internetsiz makinede kurmayı dener ve **taslak** sürüm açar. Yayımlamaz: Rust'ın macOS ve Linux paketi yok, "en son" sürüm yapılırsa o kullanıcıların güncelleyicisi ve kurucusu paket bulamaz.
