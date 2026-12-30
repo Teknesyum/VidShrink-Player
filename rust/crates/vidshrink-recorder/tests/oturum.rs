@@ -353,6 +353,9 @@ fn real_ffmpeg_pause_resume_delivery_and_cancel() -> io::Result<()> {
     let output = dir.0.join("recording.mp4");
     let mut session = RecorderSession::start(backend.clone(), request(), &output)?;
     thread::sleep(Duration::from_millis(1200));
+    session.title_chapters("Scene {0}");
+    assert_eq!(session.mark()?, Some(1));
+    assert_eq!(session.mark()?, None);
     session.pause()?;
     assert_eq!(backend.live.load(Ordering::Relaxed), 0);
     session.resume()?;
@@ -360,6 +363,7 @@ fn real_ffmpeg_pause_resume_delivery_and_cancel() -> io::Result<()> {
     let finished = session.finish()?;
     assert_eq!(finished.files, std::slice::from_ref(&output));
     assert!(finished.progress.frames >= 24);
+    assert_eq!(finished.marks_lost, 0);
     assert_eq!(backend.live.load(Ordering::Relaxed), 0);
 
     let mut probe = Command::new("ffprobe")
@@ -419,5 +423,43 @@ fn real_ffmpeg_pause_resume_delivery_and_cancel() -> io::Result<()> {
         "desktop={desktop} frames={} duration={duration}",
         finished.progress.frames
     );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires ffmpeg on PATH"]
+fn real_ffmpeg_replay_save_leaves_the_buffer_recording() -> io::Result<()> {
+    use vidshrink_recorder::replay::ReplayRecorder;
+    let dir = Scratch::new();
+    let backend = Real {
+        live: Arc::new(AtomicUsize::new(0)),
+        desktop: std::env::var_os("VIDSHRINK_RECORDER_DESKTOP").is_some(),
+    };
+    let mut replay = ReplayRecorder::start(backend.clone(), &request(), &dir.0, 3)?;
+    thread::sleep(Duration::from_millis(6000));
+    let output = dir.0.join("replay.mp4");
+    let result = replay.save(&output)?;
+    assert!(result.parts >= 2);
+    assert_eq!(result.path, output);
+    assert!(replay.running()?);
+    let decoded = backend.clone().run(
+        &[
+            "-hide_banner".into(),
+            "-v".into(),
+            "error".into(),
+            "-xerror".into(),
+            "-i".into(),
+            output.to_string_lossy().into_owned(),
+            "-f".into(),
+            "null".into(),
+            "-".into(),
+        ],
+        Duration::from_secs(5),
+    )?;
+    assert_eq!(decoded.code, 0, "{}", decoded.stderr_tail);
+    replay.stop()?;
+    assert_eq!(backend.live.load(Ordering::Relaxed), 0);
+    assert_eq!(fs::read_dir(&dir.0)?.count(), 1);
+    println!("parts={}", result.parts);
     Ok(())
 }

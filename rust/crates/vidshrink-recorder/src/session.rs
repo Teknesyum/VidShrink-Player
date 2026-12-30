@@ -6,15 +6,15 @@ use std::time::Duration;
 
 use crate::{RecorderContainer, RecorderRequest, TICKS_PER_SECOND, args, arguments};
 
-mod files;
+pub(crate) mod files;
 mod progress;
 
 use files::{Auxiliary, Stage, deliver, ffmpeg_error, invalid, run, size, text, vacant};
 pub use files::{find_orphan_captures, recover};
 pub use progress::read_progress_line;
 
-const START: Duration = Duration::from_secs(15);
-const STOP: Duration = Duration::from_secs(10);
+pub(crate) const START: Duration = Duration::from_secs(15);
+pub(crate) const STOP: Duration = Duration::from_secs(10);
 const DELIVER: Duration = Duration::from_secs(60);
 const PREFIX: &str = ".vidshrink-record-";
 static SERIAL: AtomicU64 = AtomicU64::new(0);
@@ -75,6 +75,7 @@ pub trait RecordingBackend {
 pub struct RecordResult {
     pub files: Vec<PathBuf>,
     pub progress: Progress,
+    pub marks_lost: usize,
 }
 
 pub struct RecorderSession<B: RecordingBackend> {
@@ -85,6 +86,9 @@ pub struct RecorderSession<B: RecordingBackend> {
     stage: Stage,
     auxiliary: Auxiliary,
     segments: Vec<PathBuf>,
+    durations: Vec<i64>,
+    marks: Vec<crate::chapters::Mark>,
+    title_format: String,
     completed: Progress,
     progress: Progress,
     state: State,
@@ -108,6 +112,9 @@ impl<B: RecordingBackend> RecorderSession<B> {
             auxiliary,
             target,
             segments: Vec::new(),
+            durations: Vec::new(),
+            marks: Vec::new(),
+            title_format: "Chapter {0}".into(),
             completed: Progress::default(),
             progress: Progress::default(),
             state: State::Stopped,
@@ -156,6 +163,34 @@ impl<B: RecordingBackend> RecorderSession<B> {
         Ok(self.progress)
     }
 
+    pub fn title_chapters(&mut self, format: impl Into<String>) {
+        self.title_format = format.into();
+    }
+
+    pub fn mark(&mut self) -> io::Result<Option<usize>> {
+        self.poll()?;
+        if self.state != State::Running || !crate::chapters::carries(self.request.container) {
+            return Ok(None);
+        }
+        let mark = crate::chapters::position(
+            self.request.split.is_some_and(|split| split.is_set()),
+            self.segments.len().saturating_sub(1),
+            self.completed.captured_ticks,
+            self.progress
+                .captured_ticks
+                .saturating_sub(self.completed.captured_ticks),
+        );
+        if !crate::chapters::accepts(&self.marks, mark) {
+            return Ok(None);
+        }
+        self.marks.push(mark);
+        Ok(Some(self.marks.len()))
+    }
+
+    pub fn clear_marks(&mut self) {
+        self.marks.clear();
+    }
+
     pub fn pause(&mut self) -> io::Result<()> {
         self.require(State::Running)?;
         self.stop_segment()?;
@@ -185,6 +220,7 @@ impl<B: RecordingBackend> RecorderSession<B> {
         let count = self.segments.len();
         let split = self.request.split.is_some_and(|split| split.is_set()) && count > 1;
         let mut files = Vec::new();
+        let mut written = 0;
         if split {
             for index in 0..count {
                 let ext = arguments::extension(self.request.container);
@@ -195,17 +231,31 @@ impl<B: RecordingBackend> RecorderSession<B> {
                 let mut name = stem.to_os_string();
                 name.push(format!(".bolum{}.{ext}", index + 1));
                 let target = self.target.with_file_name(name);
-                if let Err(error) = self.deliver(self.segments[index].clone(), &target) {
-                    for path in files {
-                        fs::remove_file(path)?;
+                let result = self.deliver(
+                    self.segments[index].clone(),
+                    &target,
+                    index,
+                    self.durations[index],
+                );
+                match result {
+                    Ok(count) => written += count,
+                    Err(error) => {
+                        for path in files {
+                            fs::remove_file(path)?;
+                        }
+                        return Err(error);
                     }
-                    return Err(error);
                 }
                 files.push(target);
             }
         } else {
             let source = self.assemble()?;
-            self.deliver(source, &self.target.clone())?;
+            written += self.deliver(
+                source,
+                &self.target.clone(),
+                0,
+                self.completed.captured_ticks,
+            )?;
             files.push(self.target.clone());
         }
         self.state = State::Finished;
@@ -214,6 +264,7 @@ impl<B: RecordingBackend> RecorderSession<B> {
         Ok(RecordResult {
             files,
             progress: self.completed,
+            marks_lost: self.marks.len().saturating_sub(written),
         })
     }
 
@@ -306,6 +357,12 @@ impl<B: RecordingBackend> RecorderSession<B> {
         progress.bytes = size(path)?;
         if progress.bytes == 0 {
             self.segments.pop();
+            self.marks.retain(|mark| {
+                !self.request.split.is_some_and(|split| split.is_set())
+                    || mark.part < self.segments.len()
+            });
+        } else {
+            self.durations.push(progress.captured_ticks);
         }
         self.completed = self.completed.add(progress);
         self.progress = self.completed;
@@ -350,14 +407,23 @@ impl<B: RecordingBackend> RecorderSession<B> {
         Ok(capture)
     }
 
-    fn deliver(&mut self, source: PathBuf, target: &Path) -> io::Result<()> {
-        deliver(
+    fn deliver(
+        &mut self,
+        source: PathBuf,
+        target: &Path,
+        part: usize,
+        duration: i64,
+    ) -> io::Result<usize> {
+        let chapters = crate::chapters::for_part(&self.marks, part, duration, &self.title_format);
+        let count = deliver(
             &mut self.backend,
             &source,
             target,
             self.request.fps,
             &self.stage.path,
-        )
+            &chapters,
+        )?;
+        Ok(count)
     }
 }
 

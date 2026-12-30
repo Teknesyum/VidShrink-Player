@@ -1,12 +1,12 @@
 use super::*;
 
-pub(super) struct Stage {
+pub(crate) struct Stage {
     pub path: PathBuf,
     lock: Option<File>,
 }
 
 impl Stage {
-    pub(super) fn new(target: &Path) -> io::Result<Self> {
+    pub(crate) fn new(target: &Path) -> io::Result<Self> {
         let parent = target
             .parent()
             .ok_or_else(|| invalid("missing output directory"))?;
@@ -46,7 +46,7 @@ impl Stage {
         ))
     }
 
-    pub(super) fn remove(&mut self) -> io::Result<()> {
+    pub(crate) fn remove(&mut self) -> io::Result<()> {
         self.lock.take();
         match fs::remove_dir_all(&self.path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -55,22 +55,22 @@ impl Stage {
     }
 }
 
-pub(super) fn invalid(message: impl Into<String>) -> io::Error {
+pub(crate) fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
 }
 
-pub(super) fn ffmpeg_error(exit: &Exit) -> io::Error {
+pub(crate) fn ffmpeg_error(exit: &Exit) -> io::Error {
     io::Error::other(format!(
         "ffmpeg exited with {}: {}",
         exit.code, exit.stderr_tail
     ))
 }
 
-pub(super) fn text(path: &Path) -> io::Result<&str> {
+pub(crate) fn text(path: &Path) -> io::Result<&str> {
     path.to_str().ok_or_else(|| invalid("path must be UTF-8"))
 }
 
-pub(super) fn size(path: &Path) -> io::Result<u64> {
+pub(crate) fn size(path: &Path) -> io::Result<u64> {
     match fs::metadata(path) {
         Ok(metadata) if metadata.is_file() => Ok(metadata.len()),
         Ok(_) => Err(invalid("expected an ordinary recording file")),
@@ -79,7 +79,7 @@ pub(super) fn size(path: &Path) -> io::Result<u64> {
     }
 }
 
-pub(super) fn vacant(path: &Path) -> io::Result<()> {
+pub(crate) fn vacant(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         Ok(_) => Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
@@ -90,7 +90,7 @@ pub(super) fn vacant(path: &Path) -> io::Result<()> {
     }
 }
 
-pub(super) fn run(
+pub(crate) fn run(
     backend: &mut impl RecordingBackend,
     command: &[String],
     output: &Path,
@@ -105,20 +105,33 @@ pub(super) fn run(
     Ok(())
 }
 
-pub(super) fn deliver(
+pub(crate) fn deliver(
     backend: &mut impl RecordingBackend,
     source: &Path,
     target: &Path,
     fps: i32,
     stage: &Path,
-) -> io::Result<()> {
+    chapters: &[vidshrink_core::engine::chapters::OutputChapter],
+) -> io::Result<usize> {
     vacant(target)?;
     let container = arguments::container_of(text(target)?)
         .ok_or_else(|| invalid("unsupported delivery container"))?;
     let id = SERIAL.fetch_add(1, Ordering::Relaxed);
     let output = stage.join(format!("delivery-{id}.{}", arguments::extension(container)));
+    if !chapters.is_empty() && crate::chapters::carries(container) {
+        let metadata = stage.join(format!("chapters-{id}.txt"));
+        fs::write(&metadata, crate::chapters::metadata(chapters))?;
+        let command = crate::chapters::build_remux(text(source)?, text(&metadata)?, text(&output)?);
+        if run(backend, &command, &output).is_ok() {
+            publish(&output, target)?;
+            return Ok(chapters.len() - 1);
+        }
+    }
     match container {
-        RecorderContainer::Mkv => return publish(source, target),
+        RecorderContainer::Mkv => {
+            publish(source, target)?;
+            return Ok(0);
+        }
         RecorderContainer::Gif => {
             let filter = format!(
                 "fps={},split[a][b];[a]palettegen[p];[b][p]paletteuse",
@@ -149,10 +162,11 @@ pub(super) fn deliver(
             )?;
         }
     }
-    publish(&output, target)
+    publish(&output, target)?;
+    Ok(0)
 }
 
-fn publish(source: &Path, target: &Path) -> io::Result<()> {
+pub(crate) fn publish(source: &Path, target: &Path) -> io::Result<()> {
     match fs::hard_link(source, target) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
@@ -254,7 +268,7 @@ pub fn recover(
         return Err(invalid("recovery target must be MP4, MOV or MKV"));
     }
     let mut stage = Stage::new(&target)?;
-    let result = deliver(backend, source, &target, 30, &stage.path);
+    let result = deliver(backend, source, &target, 30, &stage.path, &[]);
     stage.remove()?;
     result?;
     drop(lock);
@@ -263,12 +277,12 @@ pub fn recover(
 }
 
 #[derive(Default)]
-pub(super) struct Auxiliary {
+pub(crate) struct Auxiliary {
     paths: Vec<PathBuf>,
 }
 
 impl Auxiliary {
-    pub(super) fn reserve(request: &mut RecorderRequest) -> io::Result<Self> {
+    pub(crate) fn reserve(request: &mut RecorderRequest) -> io::Result<Self> {
         let mut files = Self::default();
         for value in [&mut request.preview_path, &mut request.frame_path] {
             if let Some(raw) = value.as_mut().filter(|raw| !raw.trim().is_empty()) {
@@ -285,11 +299,11 @@ impl Auxiliary {
         Ok(files)
     }
 
-    pub(super) fn retain(&mut self) {
+    pub(crate) fn retain(&mut self) {
         self.paths.clear();
     }
 
-    pub(super) fn remove(&mut self) -> io::Result<()> {
+    pub(crate) fn remove(&mut self) -> io::Result<()> {
         let mut failure = None;
         self.paths.retain(|path| match fs::remove_file(path) {
             Ok(()) => false,
