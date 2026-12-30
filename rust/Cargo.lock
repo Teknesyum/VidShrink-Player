@@ -5033,9 +5033,12 @@ dependencies = [
  "smallvec",
  "vidshrink-core",
  "vidshrink-ffmpeg",
+ "vidshrink-locales",
  "vidshrink-mpv",
  "vidshrink-resource",
+ "vidshrink-setup",
  "vidshrink-ui",
+ "vidshrink-update",
 ]
 
 [[package]]

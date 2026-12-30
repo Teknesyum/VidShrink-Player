@@ -17,8 +17,13 @@ serde.workspace = true
 serde_json.workspace = true
 vidshrink-core.workspace = true
 vidshrink-ffmpeg.workspace = true
+vidshrink-locales = { path = "../vidshrink-locales" }
 vidshrink-mpv.workspace = true
 vidshrink-ui.workspace = true
+vidshrink-update.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+vidshrink-setup = { path = "../vidshrink-setup" }
 
 [build-dependencies]
 vidshrink-resource.workspace = true
