@@ -401,3 +401,14 @@ Antigravity ve Codex işe başlamadan dallarını `origin/rust/v2` ile birleşti
 Bitti ölçüsü: kodda gömülü arayüz metni kalmaz, Türkçe ve İngilizce ile birlikte sağdan sola bir dil denenir, kurulu bir kopyada başlatıcısız açılan uygulama başlatıcıya devreder.
 
 `vidshrink-app` içindeki `Cargo.toml` ve `build.rs` dosyalarına Claude bir commit attı (`9fb0f769d`): exe simgesi ve sürüm bilgisi `vidshrink-resource`tan gelir. Dosyaların sahibi yine Antigravity'dir.
+
+
+### `ag/duzenleyici` denetimi (`fde1529cb`)
+
+Kod okundu, 2. madde ölçüldü. Üç düzeltme birleşmeden önce gerekir:
+
+1. **Yarım kalan kuyruk kendiliğinden kodlamaya başlıyor.** `app.rs:346-350` önceki oturumdan kalan işleri `ConvertUiOptions::default()` ile ekliyor. Uygulama açılır açılmaz, kullanıcının seçmediği ayarlarla kodlama başlar. C# tarafında kuyruk duraklatılmış döner (`ShrinkJobWindow.Restore`, `SetPaused(true, ...)`). Beklenen: kuyruk duraklatılmış gelir, iş kendi ayarlarıyla döner; ayar saklanamıyorsa iş "ayarı seçilmeli" diye bekler. Ayar için `JournalJob`a alan gerekiyorsa Claude ekler.
+2. **Düzenlemeden sonra önizleme başa atlıyor.** `editor.rs`, `rebuild_preview`: `open_async`in hemen ardından gelen `seek` kayboluyor. Ölçüm: 20 saniyelik klipte 12. saniyeye gitme, düz dosyada ve `edl://` adresinde üçer denemenin altısında da 0,000'da kaldı; dosya açıldıktan sonra gönderilen aynı komut altısında da 12,000 verdi. `seek` `Ok` döndüğü için hata görünmüyor. Beklenen: hedef saklanır, `MPV_EVENT_FILE_LOADED` gelince uygulanır (ya da `loadfile` `start` seçeneğiyle açılır); testi gerçek bir EDL ile konumu ölçer.
+3. **Kapanırken son düzenleme kayboluyor.** Otomatik kayıt `AUTOSAVE_DELAY` bekliyor, kapanışta bekleyen kayıt yazılmıyor. Beklenen: pencere kapanırken ve kaynak değişirken bekleyen proje yazılır.
+
+Küçükler: `EditorExportHandle` düşünce iş iptal olmuyor; ffmpeg yokken testler sessizce geçiyor, `SKIPPED` yazmalı.
