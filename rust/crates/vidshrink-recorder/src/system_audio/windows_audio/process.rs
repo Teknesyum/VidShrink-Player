@@ -8,10 +8,10 @@ use windows::Win32::{
     Media::Audio::{
         AUDIOCLIENT_ACTIVATION_PARAMS, AUDIOCLIENT_ACTIVATION_PARAMS_0,
         AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK, AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS,
-        ActivateAudioInterfaceAsync, AudioSessionStateActive, DEVICE_STATE_ACTIVE,
-        IActivateAudioInterfaceAsyncOperation, IActivateAudioInterfaceCompletionHandler,
-        IActivateAudioInterfaceCompletionHandler_Impl, IAudioClient, IAudioSessionControl2,
-        IAudioSessionManager2, IMMDeviceEnumerator,
+        ActivateAudioInterfaceAsync, AudioSessionStateActive, AudioSessionStateExpired,
+        DEVICE_STATE_ACTIVE, IActivateAudioInterfaceAsyncOperation,
+        IActivateAudioInterfaceCompletionHandler, IActivateAudioInterfaceCompletionHandler_Impl,
+        IAudioClient, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator,
         PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE, eRender,
     },
     System::{
@@ -101,6 +101,14 @@ pub(super) fn is_running(name: &str, pid: u32) -> bool {
 }
 
 fn matching_processes(name: &str) -> Result<Vec<u32>> {
+    Ok(processes()?
+        .into_iter()
+        .filter(|(_, executable)| crate::audio::ordinal_ignore_case(executable, name))
+        .map(|(pid, _)| pid)
+        .collect())
+}
+
+fn processes() -> Result<Vec<(u32, String)>> {
     let mut candidates = Vec::new();
     // SAFETY: Snapshot ve doğru boyutlu PROCESSENTRY32W yapısı bu döngü boyunca geçerlidir.
     unsafe {
@@ -119,12 +127,11 @@ fn matching_processes(name: &str) -> Result<Vec<u32>> {
                 .unwrap_or(entry.szExeFile.len());
             let executable = String::from_utf16_lossy(&entry.szExeFile[..end]);
             if entry.th32ProcessID != 0
-                && Path::new(&executable)
+                && let Some(stem) = Path::new(&executable)
                     .file_stem()
                     .and_then(|stem| stem.to_str())
-                    .is_some_and(|stem| crate::audio::ordinal_ignore_case(stem, name))
             {
-                candidates.push(entry.th32ProcessID);
+                candidates.push((entry.th32ProcessID, stem.to_owned()));
             }
             if Process32NextW(snapshot, &mut entry).is_err() {
                 return Ok(candidates);
@@ -134,12 +141,39 @@ fn matching_processes(name: &str) -> Result<Vec<u32>> {
 }
 
 fn active_pid(enumerator: &IMMDeviceEnumerator, candidates: &[u32]) -> Option<u32> {
+    sessions(enumerator).into_iter().find_map(|(pid, state)| {
+        (state == AudioSessionStateActive && candidates.contains(&pid)).then_some(pid)
+    })
+}
+
+pub(super) fn list_sessions(
+    enumerator: &IMMDeviceEnumerator,
+) -> Vec<crate::app_audio::AppAudioSession> {
+    use crate::app_audio::AppAudioSession;
+    let names: std::collections::HashMap<_, _> =
+        processes().unwrap_or_default().into_iter().collect();
+    sessions(enumerator)
+        .into_iter()
+        .filter_map(|(pid, state)| {
+            Some(AppAudioSession {
+                process_id: i32::try_from(pid).ok()?,
+                process_name: names.get(&pid)?.clone(),
+                active: state == AudioSessionStateActive,
+            })
+        })
+        .collect()
+}
+
+fn sessions(
+    enumerator: &IMMDeviceEnumerator,
+) -> Vec<(u32, windows::Win32::Media::Audio::AudioSessionState)> {
+    let mut found = Vec::new();
     // SAFETY: COM numaralandırıcısı kendi iş parçacığında kullanılır. Dönen arayüzler kapsama bağlıdır.
     unsafe {
-        let endpoints = enumerator
-            .EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)
-            .ok()?;
-        for index in 0..endpoints.GetCount().ok()? {
+        let Ok(endpoints) = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else {
+            return found;
+        };
+        for index in 0..endpoints.GetCount().unwrap_or_default() {
             let Ok(endpoint) = endpoints.Item(index) else {
                 continue;
             };
@@ -160,16 +194,18 @@ fn active_pid(enumerator: &IMMDeviceEnumerator, candidates: &[u32]) -> Option<u3
                 else {
                     continue;
                 };
-                if session.GetState().ok() == Some(AudioSessionStateActive)
+                if let Ok(state) = session.GetState()
+                    && state != AudioSessionStateExpired
+                    && session.IsSystemSoundsSession().0 != 0
                     && let Ok(pid) = session.GetProcessId()
-                    && candidates.contains(&pid)
+                    && pid != 0
                 {
-                    return Some(pid);
+                    found.push((pid, state));
                 }
             }
         }
     }
-    None
+    found
 }
 
 #[cfg(test)]

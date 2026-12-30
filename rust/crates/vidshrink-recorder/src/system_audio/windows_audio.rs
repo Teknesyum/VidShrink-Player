@@ -245,3 +245,9 @@ fn pump(
     }
     Ok(())
 }
+
+pub(crate) fn list_sessions() -> Vec<crate::app_audio::AppAudioSession> {
+    endpoint::Apartment::open()
+        .map(|apartment| apartment.sessions())
+        .unwrap_or_default()
+}
