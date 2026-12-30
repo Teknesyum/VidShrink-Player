@@ -1914,9 +1914,9 @@ impl Render for SketchToolbarWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.initialized {
             self.initialized = true;
-            set_window_topmost(window, false);
             self.capture_excluded = exclude_gpui_window_from_capture(window);
         }
+        set_window_topmost(window, false);
         let snap = self
             .shared
             .lock()

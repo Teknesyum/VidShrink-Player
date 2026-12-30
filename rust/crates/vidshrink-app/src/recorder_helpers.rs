@@ -562,6 +562,8 @@ pub fn set_window_topmost(window: &gpui::Window, click_through: bool) {
                 let mut ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_TOOLWINDOW;
                 if click_through {
                     ex |= WS_EX_TRANSPARENT | WS_EX_LAYERED;
+                } else {
+                    ex &= !WS_EX_TRANSPARENT;
                 }
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
                 SetWindowPos(

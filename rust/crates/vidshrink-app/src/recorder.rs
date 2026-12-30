@@ -9,7 +9,9 @@ use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+use vidshrink_core::engine::codec::EncoderAvailability;
 use vidshrink_core::naming::{self, NameDate};
+use vidshrink_ffmpeg::capabilities::Capabilities;
 use vidshrink_ffmpeg::tools::{Cancel, Tools};
 use vidshrink_recorder::app_audio;
 use vidshrink_recorder::arguments::{self, DimensionTarget, ValidationError, ValidationKind};
@@ -20,7 +22,7 @@ use vidshrink_recorder::audio::{
 use vidshrink_recorder::desktop::DesktopIconGuard;
 use vidshrink_recorder::devices::{CaptureDeviceList, CaptureDevices, unloaded};
 use vidshrink_recorder::ffmpeg::FfmpegBackend;
-use vidshrink_recorder::hdr;
+use vidshrink_recorder::hdr::{self, HdrCodecOutcome};
 use vidshrink_recorder::hotkeys;
 use vidshrink_recorder::replay::{self, ReplayRecorder};
 use vidshrink_recorder::schedule::{self, Repeat as ScheduleRepeat, Weekday};
@@ -32,7 +34,7 @@ use vidshrink_recorder::snapshot;
 use vidshrink_recorder::system_audio::SystemAudioState;
 use vidshrink_recorder::{
     CameraMode, DEFAULT_AUDIO_CODEC, DEFAULT_FPS, DEFAULT_KEYFRAME_SECONDS, DEFAULT_PIXEL_FORMAT,
-    DEFAULT_PRESET, DEFAULT_QUALITY, DEFAULT_VIDEO_CODEC, DdaOutput, HostPlatform,
+    DEFAULT_PRESET, DEFAULT_QUALITY, DEFAULT_VIDEO_CODEC, DdaOutput, HostPlatform, RecorderCapture,
     RecorderContainer, RecorderFrameRateMode, RecorderRateControl, RecorderRegion, RecorderRequest,
     RecorderScale, RecorderTargetKind, ScreenBounds,
 };
@@ -941,6 +943,63 @@ enum WorkerCommand {
     Shutdown,
 }
 
+pub type SettleCapture = fn(RecorderRequest) -> (RecorderRequest, Option<&'static str>);
+
+const DDAGRAB_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn settle_capture(request: RecorderRequest) -> (RecorderRequest, Option<&'static str>) {
+    let tools = Tools::locate(None).ok();
+    settle_capture_with(
+        request,
+        |args| {
+            tools.as_ref().is_some_and(|tools| {
+                vidshrink_ffmpeg::tools::run(
+                    &tools.ffmpeg,
+                    args,
+                    Some(DDAGRAB_PROBE_TIMEOUT),
+                    &Cancel::default(),
+                )
+                .is_ok_and(|done| done.code == 0)
+            })
+        },
+        |request| {
+            let caps = tools
+                .as_ref()
+                .and_then(|tools| Capabilities::load(tools, &Cancel::default()).ok());
+            hdr::with_hdr_codec(request, |codec| {
+                caps.as_ref()
+                    .is_some_and(|caps| caps.works_as_encoder(codec))
+            })
+        },
+    )
+}
+
+fn settle_capture_with(
+    request: RecorderRequest,
+    ddagrab_works: impl FnOnce(&[String]) -> bool,
+    pick_codec: impl FnOnce(RecorderRequest) -> (RecorderRequest, HdrCodecOutcome),
+) -> (RecorderRequest, Option<&'static str>) {
+    if request.capture != RecorderCapture::Ddagrab {
+        return (request, None);
+    }
+    let works = arguments::build_ddagrab_probe(&request).is_ok_and(|args| ddagrab_works(&args));
+    if !works {
+        let (request, _) = hdr::choose_capture(request, false);
+        let note = if hdr::hdr_on_gdigrab(&request) {
+            "recorder.capture.fallback-hdr"
+        } else {
+            "recorder.capture.fallback-unavailable"
+        };
+        return (request, Some(note));
+    }
+    if !hdr::hdr_capture(&request) {
+        return (request, None);
+    }
+    let (request, outcome) = pick_codec(request);
+    let note = (outcome == HdrCodecOutcome::NoHevc).then_some("recorder.capture.hdr-no-hevc");
+    (request, note)
+}
+
 pub struct RecorderWorker {
     tx: mpsc::Sender<WorkerCommand>,
     snapshot: Arc<Mutex<RecorderSnapshot>>,
@@ -958,6 +1017,7 @@ impl RecorderWorker {
             },
             |backend, probe, cancel| backend.probe(probe, cancel),
             hide_real_icons,
+            settle_capture,
             SHUTDOWN_DELIVER_TIMEOUT,
         )
     }
@@ -972,13 +1032,20 @@ impl RecorderWorker {
             + Sync
             + 'static,
     {
-        Self::spawn_with_hooks(make_backend, probe_fn, |_| None, SHUTDOWN_DELIVER_TIMEOUT)
+        Self::spawn_with_hooks(
+            make_backend,
+            probe_fn,
+            |_| None,
+            |request| (request, None),
+            SHUTDOWN_DELIVER_TIMEOUT,
+        )
     }
 
     pub fn spawn_with_hooks<B, F, P, G>(
         make_backend: F,
         probe_fn: P,
         hide_icons: G,
+        settle: SettleCapture,
         shutdown_timeout: Duration,
     ) -> Self
     where
@@ -1008,6 +1075,7 @@ impl RecorderWorker {
                     Arc::new(make_backend),
                     Arc::new(probe_fn),
                     hide_icons,
+                    settle,
                     shutdown_timeout,
                 );
             })
@@ -1200,6 +1268,7 @@ fn worker_loop<B, F, P, G>(
     make_backend: Arc<F>,
     probe_fn: Arc<P>,
     hide_icons: G,
+    settle: SettleCapture,
     shutdown_timeout: Duration,
 ) where
     B: RecordingBackend + Send + 'static,
@@ -1327,8 +1396,9 @@ fn worker_loop<B, F, P, G>(
                     if hide_desktop_icons && let Some(ref state_path) = icon_state_path {
                         icon_guard = hide_icons(state_path);
                     }
+                    let (request, capture_note) = settle(*request);
                     match make_backend()
-                        .and_then(|backend| RecorderSession::start(backend, *request, &output))
+                        .and_then(|backend| RecorderSession::start(backend, request, &output))
                     {
                         Ok(mut started) => {
                             started.title_chapters(chapter_title_fmt);
@@ -1342,7 +1412,7 @@ fn worker_loop<B, F, P, G>(
                             s.progress = prog;
                             s.system_audio_state = sys_state;
                             s.last_error = None;
-                            s.status_note = None;
+                            s.status_note = capture_note.map(crate::i18n::tr);
                             s.marks_count = 0;
                             s.mic_open = false;
                         }
@@ -1499,6 +1569,7 @@ fn worker_loop<B, F, P, G>(
                         let _ = prev.stop();
                     }
                     let _ = fs::create_dir_all(&folder);
+                    let (request, _) = settle(*request);
                     match make_backend()
                         .and_then(|b| ReplayRecorder::start(b, &request, &folder, seconds))
                     {
@@ -1934,6 +2005,34 @@ mod tests {
     }
 
     #[test]
+    fn unusable_desktop_duplication_falls_back_before_recording() {
+        let request = RecorderRequest {
+            platform: HostPlatform::Windows,
+            target: RecorderTargetKind::Region,
+            region: Some(RecorderRegion {
+                x: 0,
+                y: 0,
+                width: 640,
+                height: 480,
+            }),
+            dda_outputs: vec![DdaOutput {
+                width: 1920,
+                height: 1080,
+                ..DdaOutput::default()
+            }],
+            ..RecorderRequest::default()
+        };
+        let (chosen, _) = hdr::choose_capture(request, true);
+        assert_eq!(chosen.capture, RecorderCapture::Ddagrab);
+        let keep = |r| (r, HdrCodecOutcome::Unchanged);
+        let (kept, note) = settle_capture_with(chosen.clone(), |_| true, keep);
+        assert_eq!((kept.capture, note), (RecorderCapture::Ddagrab, None));
+        let (fallen, note) = settle_capture_with(chosen, |_| false, keep);
+        assert_eq!(fallen.capture, RecorderCapture::Gdigrab);
+        assert_eq!(note, Some("recorder.capture.fallback-unavailable"));
+    }
+
+    #[test]
     fn worker_fake_backend_start_pause_resume_finish() {
         let dir = temp_rec_dir("flow");
         let output = dir.join("out.mp4");
@@ -2273,6 +2372,7 @@ mod tests {
                 move || Ok(backend.clone()),
                 |_, _, _| None,
                 move |_| Some(Box::new(FakeGuard(Arc::clone(&restores_cb))) as Box<dyn IconGuard>),
+                |request| (request, None),
                 Duration::from_secs(2),
             );
             worker.start(
@@ -2363,6 +2463,7 @@ mod tests {
             || Ok(SlowDeliverBackend),
             |_, _, _| None,
             |_| None,
+            |request| (request, None),
             Duration::from_millis(150),
         );
         worker.start(
