@@ -26,6 +26,7 @@ pub mod strategy;
 pub mod streams;
 pub mod ticks;
 pub mod trim;
+pub mod watch;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PlanError {
