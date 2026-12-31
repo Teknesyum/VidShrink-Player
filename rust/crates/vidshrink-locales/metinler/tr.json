@@ -560,5 +560,7 @@
   "rust.ui.qsearch.running": "Tur {0}: {1} MB ölçülüyor...",
   "rust.ui.qsearch.done": "Hedef bulundu: {0} MB (VMAF {1})",
   "rust.ui.qsearch.skipped": "Bu klip için ölçerek kalite arama gerekli değil veya VMAF yok.",
-  "rust.ui.share.selected": "Seçili hedef: {0} · Tavan: {1} · {2}"
+  "rust.ui.share.selected": "Seçili hedef: {0} · Tavan: {1} · {2}",
+  "rust.ui.update.manual_download": "Otomatik güncelleme bu konumda kullanılamıyor — indirme sayfasından güncelleyin",
+  "rust.ui.update.open_download_page": "İndirme sayfasını aç"
 }

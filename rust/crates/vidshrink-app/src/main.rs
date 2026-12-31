@@ -8,6 +8,7 @@ mod editor;
 mod gestures;
 mod i18n;
 mod instance;
+mod mpris_bridge;
 mod playlist;
 mod recorder;
 mod recorder_helpers;

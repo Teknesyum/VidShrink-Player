@@ -5025,6 +5025,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 name = "vidshrink-app"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "gpui",
  "gpui_platform",
  "image",
@@ -5032,10 +5033,12 @@ dependencies = [
  "serde",
  "serde_json",
  "smallvec",
+ "tokio",
  "vidshrink-core",
  "vidshrink-ffmpeg",
  "vidshrink-instance",
  "vidshrink-locales",
+ "vidshrink-mpris",
  "vidshrink-mpv",
  "vidshrink-recorder",
  "vidshrink-resource",
