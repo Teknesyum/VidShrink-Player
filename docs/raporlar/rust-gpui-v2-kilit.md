@@ -540,3 +540,23 @@ Arayüzde bağlı değil: `vidshrink-app` içindeki `playlist.rs` kendi kısa li
 C#'tan bilerek ayrılan yer: C#'ın istisna fırlattığı iki girdide Rust çökmüyor (Latin dışı rakamlı dosya adı, çerçevenin dışına taşan kırpmayı taşıma).
 
 Bağlı olmayan: arayüz, komut satırındaki `--title` ailesi, çıktıya kaynağın tarihini taşıma (`KaynakTarihi`).
+
+## Onuncu tur
+
+Birleşen: Codex'in kalite ölçümü (200 satır C# ile aynı, kodu değişmedi) ve Antigravity'nin kaydedici bölge, çizim, büyüteç işi. Denetim üç kusur düzeltti: ekran yakalama kayıttan önce deneniyor, çizim yeniden açılabiliyor, araç çubuğu çizim katmanının üstünde kalıyor. Kaydedici pencereleri ekranda henüz denenmedi. Önizleme, yapay zekâ planı ve kap işlemlerinin çekirdeği de (`claude/tur19`) `rust/v2`'de.
+
+### CI
+
+Üç görüş birleştirildi, karar:
+
+- C# süiti yalnız C# kaynağı `main`'e girince ya da elle koşar. Gece koşumu yok; C# donduruldu.
+- Rust kapısı `rust.yml`. Windows işi üç koşucuya bölündü (denetim, test, release).
+- Önbellek kaldırıldı: `rust/v2`'de indirmesi 142-241 sn, derlemeden kazandırdığı bundan az.
+- `rust/v2`'ye alınan commit iş dalında yeşilse yeniden sınanmaz. Birleştirme commit'i yeni olduğu için sınanır.
+- İtmeden önce yerel `fmt`, `clippy` ve dokunulan paketlerin testi zorunlu. CI beklenmeden sıradaki işe geçilir; `rust/v2`'ye almak için o commit'in yeşili şarttır.
+- Ortak `CARGO_TARGET_DIR` alınmadı: aynı anda derleyen üç ajan birbirinin kilidini bekler.
+
+### Dağıtılan
+
+- Antigravity `ag/cekirdek-baglama`: önizleme, kalite, yapay zekâ planı, kap işlemleri arayüzde.
+- Codex `codex/destek-gunluk`: günlük, destek, çıktı tarihi, komut satırı başlıkları.
