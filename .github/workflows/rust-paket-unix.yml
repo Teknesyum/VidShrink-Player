@@ -67,6 +67,7 @@ jobs:
   dene:
     name: dene (${{ matrix.rid }})
     needs: paket
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:

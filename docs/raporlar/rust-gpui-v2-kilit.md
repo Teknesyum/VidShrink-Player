@@ -581,3 +581,21 @@ Linux ve macOS paketi `rust-yayin` akışına girdi; `rust-paket-unix` dört hed
 
 - Antigravity `ag/destek-arayuz`: destek ve güncelleme arayüzü, kaydedici ile küçültme pencerelerinin ekranda denenmesi.
 - Codex `codex/renk-paylasim`: doygunluk, ölçerek arama örnekleyicisi, renk yoklaması, paylaşım hedefleri.
+
+## On ikinci tur
+
+Birleşen: Antigravity'nin `ag/destek-arayuz` (destek ve güncelleme arayüzü, ekran okuyucu adları, uçtan uca denemeler) ve Codex'in `codex/renk-paylasim` (doygunluk, ölçerek arama örnekleyicisi, renk yoklaması, paylaşım hedefleri) dalları. Codex'in kodunda kusur bulunmadı.
+
+Denetimin düzelttikleri:
+
+- Kabuktan gelen küçültme isteği kullanıcının listesini siliyor, işi başlatmıyor ve yalnız son dosyayı tutuyordu. Artık C#'taki gibi hemen başlar, bütün dosyalar sıraya girer. Hedefler `accepted_shrink_targets` listesinden gelir; menüdeki 20 MB reddediliyordu.
+- Hata bildirme adresi `cmd /C start` ile açılıyordu; adresteki `&` komut ayırıcı sayılabilirdi. Yerine `ShellExecuteW`.
+- Kurulan sürüm bildirimi 5 saniye sonra kapanır, fare üstündeyken bekler. Günlük önizlemesi sondan gösterir. Tanı paketinin adı yerel saatle yazılır.
+- `rust-paket-unix` denemeleri artık dört paketin hepsini beklemez: Apple işlemcili makine bulunamayınca Linux denemeleri de atlanıyordu.
+
+Ekranda denenmeyenler: kaydedici pencereleri, Anlatıcı, sağ tık küçültmesi, Arapça ve Almanca düzen.
+
+### Dağıtılan (on ikinci tur)
+
+- Antigravity `ag/kalan-arayuz`: kaydedici pencerelerinin ekranda denenmesi, kalite arama, renk eşleme ve paylaşım hedeflerinin bağlanması, pencere ölçeği.
+- Codex: haftalık payı için bu tur iş verilmedi.
