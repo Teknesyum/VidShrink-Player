@@ -59,7 +59,7 @@ fn izle_istegi_okunur() {
     assert_eq!((request.interval_ticks, request.once), (15_000_000, true));
     assert_eq!(
         (request.shrink.target_mb, request.shrink.output),
-        (10.0, None)
+        (Some(10.0), None)
     );
     let plain = parse(&words("gelen -o giden --target 10")).unwrap();
     assert_eq!((plain.interval_ticks, plain.once), (20_000_000, false));

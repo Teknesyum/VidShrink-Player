@@ -9,6 +9,7 @@ use vidshrink_ffmpeg::attempts::EncodeResult;
 pub mod convert;
 pub mod edit;
 pub mod source_titles;
+pub mod tuning;
 pub mod watch;
 
 pub const USAGE: &str = "\
@@ -27,7 +28,28 @@ kucult:
   --hizli, --fast         ölçümü ve kodlamayı hızlı ayarla yap
   --olcumsuz, --no-measure  kaynağı örneklemeden karar ver
   --kirp, --crop          siyah kenarları bulup kırp
-  --kirpma-kipi, --crop-mode  otomatik ya da temkinli
+  --kirpma-kipi, --crop-mode  otomatik, temkinli, yok ya da elle
+  --kalite, --quality     --hedef yerine 1-100 arası kalite; boyutu bulur
+  --crf                   kaliteyi sabitle, 0-63
+  --on-ayar, --preset     kodlayıcı ön ayarı: slow, medium, p5...
+  --modul, --modulus      ölçü katı: 2, 4, 8, 16
+  --kes, --cut            yalnız bu aralık: 10-40, 0:10-0:40, 90-
+  --bolum, --chapters     yalnız bu bölümler: 2 ya da 2-5
+  --suzgec, --filters     görüntü süzgeçleri: crop=G:Y:X:Y, denoise...
+  --ses-kodek, --audio-codec  aac, ac3, eac3, flac
+  --ses-temizle, --denoise    ses gürültüsünü azalt
+  --ses-normal, --loudnorm    ses yüksekliğini eşitle
+  --ses-kazanc, --gain    ses kazancı, -20 ile 20 dB
+  --ses-hizi, --arate     örnekleme hızı: 44.1, 48, auto
+  --ses-drc, --drc        ses aralığını daralt, 0-4
+  --meta-yok, --no-metadata   üst veriyi yazma
+  --altyazi-dil, --subtitle-lang  yalnız bu diller: tur,eng
+  --ilk-altyazi, --first-subtitle  yalnız ilk altyazı
+  --kare-hizi, --fps      en çok bu kare hızı, 1-240
+  --sabit-kare, --cfr     sabit kare hızı yaz
+  --tavan-kare, --pfr     değişken kare hızı, --kare-hizi tavan olur
+  --oncelik, --priority   normal, normalin-alti, dusuk
+  --is-parcacigi, --threads   kodlayıcı iş parçacığı, 1-64
   --tarama, --scan       başlıkları listele, kodlama yapma (--json desteklenir)
   --baslik, --title      başlık numarası
   --ana-icerik, --main-feature  en uzun başlığı seç
@@ -99,13 +121,14 @@ pub enum CropMode {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Request {
     pub input: PathBuf,
-    pub target_mb: f64,
+    pub target_mb: Option<f64>,
     pub codec: Codec,
     pub output: Option<PathBuf>,
     pub speed: SpeedMode,
     pub measure: bool,
     pub crop: Option<CropMode>,
     pub titles: source_titles::Options,
+    pub tuning: tuning::Tuning,
 }
 
 pub fn parse_size(text: &str) -> Option<f64> {
@@ -144,13 +167,15 @@ fn parse_options(args: &[String]) -> Result<Request, String> {
     let (mut input, mut target, mut output) = (None, None, None);
     let mut codec = Codec::Auto;
     let mut titles = source_titles::Options::default();
-    let (mut speed, mut measure, mut crop) = (SpeedMode::default(), true, None);
+    let mut tuning = tuning::Tuning::default();
+    let (mut speed, mut measure) = (SpeedMode::default(), true);
+    let (mut find_crop, mut crop_mode) = (false, None);
     while let Some(arg) = args.next() {
         let mut value = || {
             args.next()
                 .ok_or_else(|| format!("{arg} bir değer bekliyor"))
         };
-        if titles.parse(arg, &mut value)? {
+        if titles.parse(arg, &mut value)? || tuning.parse(arg, &mut value)? {
             continue;
         }
         match arg.as_str() {
@@ -164,12 +189,14 @@ fn parse_options(args: &[String]) -> Result<Request, String> {
             }
             "--hizli" | "--fast" => speed = SpeedMode::Fast,
             "--olcumsuz" | "--no-measure" => measure = false,
-            "--kirp" | "--crop" => crop = crop.or(Some(CropMode::Auto)),
+            "--kirp" | "--crop" => find_crop = true,
             "--kirpma-kipi" | "--crop-mode" => {
                 let v = value()?;
-                crop = Some(match v.to_ascii_lowercase().as_str() {
-                    "otomatik" | "auto" => CropMode::Auto,
-                    "temkinli" | "conservative" => CropMode::Conservative,
+                crop_mode = Some(match v.to_ascii_lowercase().as_str() {
+                    "otomatik" | "auto" => CropChoice::Find(CropMode::Auto),
+                    "temkinli" | "conservative" => CropChoice::Find(CropMode::Conservative),
+                    "yok" | "none" => CropChoice::Off,
+                    "elle" | "custom" => CropChoice::Manual,
                     _ => return Err(format!("bilinmeyen kırpma kipi: {v}")),
                 });
             }
@@ -189,22 +216,67 @@ fn parse_options(args: &[String]) -> Result<Request, String> {
         }
     }
     titles.validate()?;
+    tuning.validate()?;
+    if target.is_some() && tuning.quality.is_some() {
+        return Err("--hedef ile --kalite birlikte verilemez".into());
+    }
+    if target.is_none() && tuning.quality.is_none() && !titles.scan {
+        return Err("--hedef ya da --kalite verilmedi".into());
+    }
+    let crop = crop_choice(crop_mode, find_crop, tuning.filters.crop.is_some())?;
     Ok(Request {
         input: input.ok_or(NO_INPUT)?,
-        target_mb: target.ok_or("--hedef verilmedi")?,
+        target_mb: target,
         codec,
         output,
         speed,
         measure,
         crop,
         titles,
+        tuning,
     })
+}
+
+#[derive(Clone, Copy)]
+enum CropChoice {
+    Find(CropMode),
+    Off,
+    Manual,
+}
+
+fn crop_choice(
+    mode: Option<CropChoice>,
+    find: bool,
+    rectangle: bool,
+) -> Result<Option<CropMode>, String> {
+    match mode {
+        Some(CropChoice::Off) if find || rectangle => Err(
+            "--kirpma-kipi yok kırpmayı kapatır; --kirp ya da --suzgec crop= ile birlikte verilemez."
+                .into(),
+        ),
+        Some(CropChoice::Off) => Ok(None),
+        Some(CropChoice::Manual) if find => Err(
+            "--kirpma-kipi elle yalnız elle verilen dikdörtgeni kullanır; --kirp ile birlikte verilemez."
+                .into(),
+        ),
+        Some(CropChoice::Manual) if !rectangle => {
+            Err("--kirpma-kipi elle bir dikdörtgen ister: --suzgec crop=G:Y:X:Y ekleyin.".into())
+        }
+        Some(CropChoice::Manual) => Ok(None),
+        _ if rectangle && (find || mode.is_some()) => Err(
+            "siyah kenar yoklaması --suzgec crop= ile birlikte verilemez; elle kırpma için --kirpma-kipi elle yazın."
+                .into(),
+        ),
+        Some(CropChoice::Find(mode)) => Ok(Some(mode)),
+        None => Ok(find.then_some(CropMode::Auto)),
+    }
 }
 
 impl Request {
     pub fn plan_options(&self) -> PlanOptions {
-        PlanOptions {
-            target_mb: self.target_mb,
+        let base = PlanOptions::default();
+        self.tuning.apply(PlanOptions {
+            target_mb: self.target_mb.unwrap_or(base.target_mb),
             speed_mode: self.speed,
             codec: match self.codec {
                 Codec::H264 => CodecPreference::Compatible,
@@ -220,8 +292,8 @@ impl Request {
                 .output
                 .as_ref()
                 .map(|o| container_of(&o.to_string_lossy())),
-            ..PlanOptions::default()
-        }
+            ..base
+        })
     }
 }
 

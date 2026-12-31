@@ -765,3 +765,113 @@ pub fn transpose_filters(mode: TransposeMode) -> &'static [&'static str] {
         TransposeMode::None => &[],
     }
 }
+
+pub fn parse_options(spec: &str) -> Result<VideoFilterOptions, String> {
+    let mut options = VideoFilterOptions::default();
+    for raw in spec.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        apply_option(&mut options, raw).ok_or_else(|| raw.to_owned())?;
+    }
+    Ok(options)
+}
+
+fn apply_option(options: &mut VideoFilterOptions, raw: &str) -> Option<()> {
+    let lower = raw.to_lowercase();
+    let (key, value) = lower.split_once('=').unwrap_or((&lower, ""));
+    match key {
+        "deinterlace" => {
+            options.deinterlace = match value {
+                "auto" => DeinterlaceMode::Auto,
+                "on" => DeinterlaceMode::On,
+                "off" => DeinterlaceMode::Off,
+                _ => return None,
+            }
+        }
+        "detelecine" => options.detelecine = true,
+        "denoise" => {
+            let (filter, strength) = value.split_once(':').unwrap_or((value, "medium"));
+            options.denoise = match filter {
+                "nlmeans" => DenoiseFilter::NlMeans,
+                "hqdn3d" => DenoiseFilter::Hqdn3d,
+                _ => return None,
+            };
+            options.denoise_strength = match strength {
+                "light" => FilterStrength::Light,
+                "medium" => FilterStrength::Medium,
+                "strong" => FilterStrength::Strong,
+                _ => return None,
+            };
+        }
+        "sharpen" => {
+            options.sharpen = match value {
+                "light" => SharpenMode::Light,
+                "medium" => SharpenMode::Medium,
+                "strong" => SharpenMode::Strong,
+                _ => return None,
+            }
+        }
+        "chroma-smooth" => {
+            options.chroma_smooth = match value {
+                "light" => ChromaSmoothMode::Light,
+                "medium" => ChromaSmoothMode::Medium,
+                "strong" => ChromaSmoothMode::Strong,
+                _ => return None,
+            }
+        }
+        "deblock" => options.deblock = true,
+        "deband" => options.deband = true,
+        "gray" => options.grayscale = true,
+        "rotate" => {
+            options.transpose = match value {
+                "clock" => TransposeMode::Clockwise,
+                "cclock" => TransposeMode::CounterClockwise,
+                "180" => TransposeMode::UpsideDown,
+                "hflip" => TransposeMode::FlipHorizontal,
+                "vflip" => TransposeMode::FlipVertical,
+                _ => return None,
+            }
+        }
+        "pad" => {
+            let [top, bottom, left, right] = four(value)?;
+            options.pad = Some(PadBorders {
+                top,
+                bottom,
+                left,
+                right,
+            });
+        }
+        "colorspace" => {
+            options.color_matrix = match value {
+                "bt709" => ColorMatrixTarget::Bt709,
+                "bt601" => ColorMatrixTarget::Bt601,
+                "bt2020" => ColorMatrixTarget::Bt2020,
+                _ => return None,
+            }
+        }
+        "crop" => {
+            let [width, height, x, y] = four(value)?;
+            options.crop = Some(CropRect {
+                width,
+                height,
+                x,
+                y,
+            });
+        }
+        "scaler" => {
+            options.scaler = match value {
+                "lanczos" => ScaleAlgorithm::Lanczos,
+                "bicubic" => ScaleAlgorithm::Bicubic,
+                "bilinear" => ScaleAlgorithm::Bilinear,
+                "spline" => ScaleAlgorithm::Spline,
+                "neighbor" => ScaleAlgorithm::Neighbor,
+                _ => return None,
+            }
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
+fn four(value: &str) -> Option<[i32; 4]> {
+    let numbers: Option<Vec<i32>> = value.split(':').map(|n| n.trim().parse().ok()).collect();
+    numbers?.try_into().ok()
+}

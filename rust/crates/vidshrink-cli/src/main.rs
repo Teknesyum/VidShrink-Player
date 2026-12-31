@@ -10,16 +10,17 @@ use vidshrink_cli::{
     CropMode, Request, USAGE, carried_output, exit, exit_code, parse, unique_output,
 };
 use vidshrink_core::edit::export::EditExportSettings;
-use vidshrink_core::engine::calculator;
+use vidshrink_core::engine::calculator::{self, QualityTargetBound};
 use vidshrink_core::engine::conversion;
 use vidshrink_core::engine::crop;
+use vidshrink_core::engine::filters;
 use vidshrink_core::engine::plan::EncodeMode;
 use vidshrink_core::engine::retry::megabytes;
 use vidshrink_core::engine::streams::{OutputContainer, extension_of};
 use vidshrink_core::engine::watch::{
     STATE_FILE_NAME, WatchEnd, WatchFolder, WatchOptions, WatchOutcome,
 };
-use vidshrink_core::sayi::bicim;
+use vidshrink_core::sayi::{bicim, yuvarla};
 use vidshrink_ffmpeg::attempts::{EncodeError, EncodeJob};
 use vidshrink_ffmpeg::capabilities::Capabilities;
 use vidshrink_ffmpeg::command::EncodeProgress;
@@ -402,6 +403,15 @@ fn watch_folder(request: &WatchRequest, cancel: &Cancel) -> Result<u8, String> {
     })
 }
 
+fn rejected(message: String) -> Shrunk {
+    eprintln!("{message}");
+    Shrunk {
+        code: exit::USAGE,
+        output: None,
+        error: Some(message),
+    }
+}
+
 fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<Shrunk, String> {
     let tools = Tools::locate(None).map_err(|e| e.to_string())?;
     let input = absolute(&request.input).map_err(|e| e.to_string())?;
@@ -429,6 +439,20 @@ fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<S
     };
     let capabilities = Capabilities::load(&tools, cancel).map_err(|e| e.to_string())?;
     let mut options = request.plan_options();
+    let problems = filters::validate(&info, &options.filters);
+    if !problems.is_empty() {
+        return Ok(rejected(format!(
+            "süzgeç geçersiz: {}",
+            problems.join("; ")
+        )));
+    }
+    options.trim = match request.tuning.trim(&info) {
+        Ok(trim) => trim,
+        Err(message) => return Ok(rejected(message)),
+    };
+    if options.audio_denoise && !capabilities.has_filter("afftdn") {
+        return Err("bu ffmpeg sesi temizleyemiyor: afftdn süzgeci yok".into());
+    }
     let meter = Meter {
         tools: &tools,
         capabilities: &capabilities,
@@ -446,7 +470,7 @@ fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<S
             None => println!("kırpılacak siyah kenar bulunamadı"),
         }
     }
-    let (profile, scene_seconds) = if request.measure {
+    let (mut profile, scene_seconds) = if request.measure {
         eprintln!("sahneler taranıyor");
         let scenes = meter.scenes(&info).map_err(|e| e.to_string())?;
         let profile = meter
@@ -464,8 +488,54 @@ fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<S
     } else {
         (None, None)
     };
+    if let Some(quality) = request.tuning.quality {
+        let settled = match profile.clone() {
+            Some(profile) => profile,
+            None => {
+                calculator::build(&info, &options, None, Some(&capabilities))
+                    .map_err(|e| e.to_string())?
+                    .profile
+            }
+        };
+        let found = calculator::target_mb_for_quality(
+            &info,
+            &options,
+            quality,
+            Some(&settled),
+            Some(&capabilities),
+        )
+        .map_err(|e| e.to_string())?;
+        let rounded = yuvarla(found.target_mb, 1);
+        options.target_mb = if rounded > 0.0 {
+            rounded
+        } else {
+            found.target_mb
+        };
+        println!(
+            "kalite {} istendi, hedef {} MB{}",
+            bicim(quality, "0.#"),
+            bicim(options.target_mb, "0.##"),
+            match found.bound {
+                QualityTargetBound::Matched => "",
+                QualityTargetBound::AboveSourceCeiling => " (kaynak daha iyisine izin vermiyor)",
+                QualityTargetBound::BelowFloor => " (bundan küçüğü yazılamıyor)",
+            }
+        );
+        profile = Some(settled);
+    }
     let decided = calculator::build(&info, &options, profile.as_ref(), Some(&capabilities))
         .map_err(|e| e.to_string())?;
+    if let Some(rate) = options.audio_sample_rate
+        && decided
+            .plan
+            .streams
+            .as_ref()
+            .is_some_and(|s| s.rejected_sample_rate().is_some())
+    {
+        return Ok(rejected(format!(
+            "seçilen ses kodeği {rate} Hz örnekleme hızını yazamıyor"
+        )));
+    }
     let container = decided
         .plan
         .streams
@@ -480,8 +550,8 @@ fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<S
             error: Some(SAME_OUTPUT.to_owned()),
         });
     }
-    if free_bytes(&output).is_ok_and(|free| !has_enough_space(free, request.target_mb)) {
-        let needed = megabytes(required_bytes(request.target_mb));
+    if free_bytes(&output).is_ok_and(|free| !has_enough_space(free, options.target_mb)) {
+        let needed = megabytes(required_bytes(options.target_mb));
         return Err(format!(
             "diskte en az {} MB boş yer gerekiyor",
             bicim(needed, "0")
@@ -513,7 +583,7 @@ fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<S
         scene_seconds: scene_seconds.as_deref(),
         info: &info,
         output: &output,
-        target_mb: request.target_mb,
+        target_mb: options.target_mb,
         fill_policy: options.fill_policy,
     };
     let outcome = runner.encode_with_options(
@@ -554,7 +624,7 @@ fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<S
             "{} ({} MB, hedef {} MB)",
             result.output_path.display(),
             bicim(result.output_mb, "0.##"),
-            bicim(request.target_mb, "0.##")
+            bicim(options.target_mb, "0.##")
         );
     }
     Ok(Shrunk {

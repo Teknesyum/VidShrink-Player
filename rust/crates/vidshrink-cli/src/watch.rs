@@ -42,10 +42,18 @@ pub fn parse(args: &[String]) -> Result<WatchRequest, String> {
             "--bir-kez" | "--once" => once = true,
             "--kirp" | "--crop" | "--kirpma-kipi" | "--crop-mode" | "--tarama" | "--scan"
             | "--baslik" | "--title" | "--ana-icerik" | "--main-feature" | "--asgari-sure"
-            | "--min-duration" | "--azami-sure" | "--max-duration" => {
+            | "--min-duration" | "--azami-sure" | "--max-duration" | "--crf" | "--on-ayar"
+            | "--preset" | "--modul" | "--modulus" | "--kes" | "--cut" | "--bolum"
+            | "--chapters" | "--suzgec" | "--filters" | "--ses-kodek" | "--audio-codec"
+            | "--ses-temizle" | "--denoise" | "--ses-normal" | "--loudnorm" | "--ses-kazanc"
+            | "--gain" | "--ses-hizi" | "--arate" | "--ses-drc" | "--drc" | "--meta-yok"
+            | "--no-metadata" | "--altyazi-dil" | "--subtitle-lang" | "--ilk-altyazi"
+            | "--first-subtitle" | "--sabit-kare" | "--cfr" | "--tavan-kare" | "--pfr"
+            | "--kare-hizi" | "--fps" => {
                 return Err(format!("izle bu seçeneği almaz: {arg}"));
             }
-            "--hedef" | "--target" | "--kodek" | "--codec" => {
+            "--hedef" | "--target" | "--kodek" | "--codec" | "--kalite" | "--quality"
+            | "--oncelik" | "--priority" | "--is-parcacigi" | "--threads" => {
                 rest.push(arg.clone());
                 rest.push(value()?.clone());
             }

@@ -59,7 +59,7 @@ fn eksik_ya_da_yanlis_istek_reddedilir() {
         "kucult a.mp4 --hedef 10 --cikti b.avi",
         "kucult a.mp4 --hedef 10 --kodek mpeg2",
         "kucult a.mp4 b.mp4 --hedef 10",
-        "kucult a.mp4 --hedef 10 --crf 20",
+        "kucult a.mp4 --hedef 10 --olmayan 20",
     ] {
         assert!(parse(&words(line)).is_err(), "{line}");
     }
