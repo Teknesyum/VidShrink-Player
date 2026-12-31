@@ -146,6 +146,77 @@ impl UpdateController {
         }
     }
 
+    pub fn manual_check(&self, current_version: String, settings_file: PathBuf) {
+        if self.is_busy() {
+            return;
+        }
+        self.cancel.store(false, Ordering::Release);
+        {
+            let mut s = self
+                .shared
+                .snapshot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            *s = UpdateSnapshot {
+                phase: UpdatePhase::Checking,
+                badge: Some(BadgeState::Checking),
+                busy: true,
+                fraction: 0.0,
+                found_version: None,
+                ready: false,
+                install_on_exit: false,
+                should_quit: false,
+                error: None,
+            };
+        }
+        let shared = Arc::clone(&self.shared);
+        let cancel = Arc::clone(&self.cancel);
+        thread::spawn(move || {
+            let rid = current_rid();
+            let health_file =
+                settings_file.with_file_name(vidshrink_core::update::health::FILE_NAME);
+            let now = crate::core_bridges::current_moment();
+            let outcome = vidshrink_update::manual_check::check(
+                || fetch_manifest_for_manual_check(rid, &cancel),
+                &current_version,
+                Some(&health_file),
+                now,
+            );
+            let mut s = shared.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+            s.busy = false;
+            match outcome {
+                Ok(notice) => match notice.status {
+                    vidshrink_update::manual_check::Status::Current => {
+                        s.phase = UpdatePhase::UpToDate;
+                        s.badge = Some(BadgeState::UpToDate);
+                        s.found_version = notice.version;
+                        s.fraction = 1.0;
+                    }
+                    vidshrink_update::manual_check::Status::NewVersion => {
+                        s.phase = UpdatePhase::Idle;
+                        s.badge = Some(BadgeState::NewVersion);
+                        s.found_version = notice.version;
+                        s.fraction = 0.0;
+                    }
+                    vidshrink_update::manual_check::Status::Failed => {
+                        s.phase = UpdatePhase::Offline;
+                        s.badge = Some(BadgeState::Offline);
+                        s.error = notice.reason;
+                    }
+                },
+                Err(vidshrink_update::manual_check::FetchError::Canceled) => {
+                    s.phase = UpdatePhase::Idle;
+                    s.badge = None;
+                }
+                Err(vidshrink_update::manual_check::FetchError::Failed(reason)) => {
+                    s.phase = UpdatePhase::Failed;
+                    s.badge = Some(BadgeState::Offline);
+                    s.error = Some(reason);
+                }
+            }
+        });
+    }
+
     pub fn check_and_stage(&self) {
         if self.is_busy() {
             return;
@@ -470,6 +541,61 @@ fn has_launcher(base: &Path) -> bool {
     }
 }
 
+fn fetch_manifest_for_manual_check(
+    rid: &str,
+    cancel: &AtomicBool,
+) -> Result<Option<String>, vidshrink_update::manual_check::FetchError> {
+    use std::io::Read;
+    use vidshrink_update::manual_check::{FetchError, manifest_url};
+
+    if cancel.load(Ordering::Acquire) {
+        return Err(FetchError::Canceled);
+    }
+    let source = Source::from_environment();
+    match source {
+        Source::Folder(dir) => {
+            let asset = vidshrink_core::update::names::manifest(rid);
+            match std::fs::read_to_string(dir.join(asset)) {
+                Ok(text) => Ok(Some(text.trim_start_matches('\u{feff}').to_owned())),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(FetchError::Failed(e.to_string())),
+            }
+        }
+        Source::Web { agent, base } => {
+            let url = match base {
+                Some(b) => format!("{b}/{}", vidshrink_core::update::names::manifest(rid)),
+                None => manifest_url(rid),
+            };
+            let resp = agent
+                .get(&url)
+                .call()
+                .map_err(|e| FetchError::Failed(e.to_string()))?;
+            if cancel.load(Ordering::Acquire) {
+                return Err(FetchError::Canceled);
+            }
+            match resp.status().as_u16() {
+                200 => {
+                    let mut text = String::new();
+                    resp.into_body()
+                        .into_reader()
+                        .read_to_string(&mut text)
+                        .map_err(|e| FetchError::Failed(e.to_string()))?;
+                    Ok(Some(text.trim_start_matches('\u{feff}').to_owned()))
+                }
+                404 => Ok(None),
+                code => Err(FetchError::Failed(format!("HTTP {code}"))),
+            }
+        }
+    }
+}
+
+pub fn load_applied_update_notice(
+    app_dir: &Path,
+) -> Option<vidshrink_update::applied_notice::AppliedUpdateNotice> {
+    let mut notice = vidshrink_update::applied_notice::AppliedUpdateNotice::new(app_dir);
+    notice.load().then_some(notice)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -585,5 +711,60 @@ mod tests {
         assert!(handed);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn applied_update_notice_loads_once_and_consumes_on_shown() {
+        let dir =
+            std::env::temp_dir().join(format!("vidshrink-applied-notice-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        vidshrink_update::applied_notice::AppliedUpdateNotice::write(&dir, "0.0.5")
+            .expect("write marker");
+
+        let notice = load_applied_update_notice(&dir).expect("loaded");
+        assert_eq!(notice.version(), Some("0.0.5"));
+        notice.shown();
+
+        assert!(load_applied_update_notice(&dir).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manual_check_reports_current_new_version_and_cancel() {
+        let now = crate::core_bridges::current_moment();
+        let manifest_json = r#"{"version":"0.0.9","files":[]}"#;
+        let res = vidshrink_update::manual_check::check(
+            || Ok(Some(manifest_json.to_string())),
+            "0.0.4",
+            None,
+            now,
+        )
+        .expect("check");
+        assert_eq!(
+            res.status,
+            vidshrink_update::manual_check::Status::NewVersion
+        );
+        assert_eq!(res.version.as_deref(), Some("0.0.9"));
+
+        let same = vidshrink_update::manual_check::check(
+            || Ok(Some(manifest_json.to_string())),
+            "0.0.9",
+            None,
+            now,
+        )
+        .expect("same");
+        assert_eq!(same.status, vidshrink_update::manual_check::Status::Current);
+
+        let canceled = vidshrink_update::manual_check::check(
+            || Err(vidshrink_update::manual_check::FetchError::Canceled),
+            "0.0.4",
+            None,
+            now,
+        );
+        assert!(matches!(
+            canceled,
+            Err(vidshrink_update::manual_check::FetchError::Canceled)
+        ));
     }
 }

@@ -26,7 +26,7 @@ use vidshrink_ffmpeg::disk;
 use vidshrink_ffmpeg::measure::{MeasureStage, Meter, scene_seconds};
 use vidshrink_ffmpeg::probe_media;
 use vidshrink_ffmpeg::probes::resolve_filters;
-use vidshrink_ffmpeg::runner::Runner;
+use vidshrink_ffmpeg::runner::{RunOptions, Runner};
 use vidshrink_ffmpeg::tools::{Cancel, Tools};
 use vidshrink_ffmpeg::trimmer;
 
@@ -89,6 +89,7 @@ pub struct ShrinkUiOptions {
     pub auto_crop: Option<ShrinkCropMode>,
     pub priority: EncodePriority,
     pub output_dir: Option<PathBuf>,
+    pub keep_source_dates: bool,
 }
 
 impl Default for ShrinkUiOptions {
@@ -121,6 +122,7 @@ impl Default for ShrinkUiOptions {
             auto_crop: None,
             priority: EncodePriority::Normal,
             output_dir: None,
+            keep_source_dates: false,
         }
     }
 }
@@ -543,6 +545,7 @@ impl ShrinkBatchHandle {
         options: ShrinkUiOptions,
         cached: Option<Arc<MeasuredPlanEntry>>,
         ai_override: Option<vidshrink_core::engine::plan::EncodePlan>,
+        log_folder: Option<PathBuf>,
     ) -> Self {
         let cancel = Cancel::default();
         let items: Vec<ShrinkQueueItem> = paths.into_iter().map(ShrinkQueueItem::new).collect();
@@ -597,6 +600,7 @@ impl ShrinkBatchHandle {
                         &options,
                         cached.as_deref(),
                         if idx == 0 { ai_override.as_ref() } else { None },
+                        log_folder.as_deref(),
                         &bg_cancel,
                         &bg_state,
                         Some(&bg_cv),
@@ -730,14 +734,16 @@ pub fn run_shrink(
     cancel: &Cancel,
     state: &Arc<Mutex<ShrinkJobState>>,
 ) -> ShrinkOutcome {
-    run_shrink_with_cache(input_path, options, None, None, cancel, state, None)
+    run_shrink_with_cache(input_path, options, None, None, None, cancel, state, None)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run_shrink_with_cache(
     input_path: &Path,
     options: &ShrinkUiOptions,
     cached: Option<&MeasuredPlanEntry>,
     ai_override: Option<&vidshrink_core::engine::plan::EncodePlan>,
+    log_folder: Option<&Path>,
     cancel: &Cancel,
     state: &Arc<Mutex<ShrinkJobState>>,
     decision_cv: Option<&Arc<Condvar>>,
@@ -906,7 +912,16 @@ pub fn run_shrink_with_cache(
         }
     };
     let ask_opt = decision_cv.map(|_| &mut ask_user as _);
-    let outcome = runner.encode(&job, decided.plan, Some(&mut report), ask_opt);
+    let outcome = runner.encode_with_options(
+        &job,
+        decided.plan,
+        Some(&mut report),
+        ask_opt,
+        RunOptions {
+            keep_source_dates: options.keep_source_dates,
+            log_folder,
+        },
+    );
     let result = match outcome {
         Ok(delivery) => delivery.result,
         Err(EncodeError::Canceled) => {

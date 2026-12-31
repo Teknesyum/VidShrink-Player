@@ -801,6 +801,77 @@ pub fn remux_kind_label(kind: StreamKind) -> String {
     crate::i18n::tr(key)
 }
 
+pub fn current_moment() -> vidshrink_core::update::Moment {
+    const UNIX_EPOCH_TICKS: i64 = 621_355_968_000_000_000;
+    const TICKS_PER_SECOND: i64 = 10_000_000;
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    vidshrink_core::update::Moment::new(UNIX_EPOCH_TICKS + secs * TICKS_PER_SECOND, 0)
+}
+
+pub fn read_diagnostic_log(settings_file: &Path) -> String {
+    let folder = vidshrink_ffmpeg::diagnostic_log::folder(settings_file);
+    vidshrink_ffmpeg::diagnostic_log::read(&folder)
+}
+
+pub fn current_system_summary(version: &str, settings_file: &Path) -> String {
+    vidshrink_update::support::current_system_info(version, settings_file)
+}
+
+pub fn build_support_urls(version: &str, settings_file: &Path) -> (String, String) {
+    let notes = vidshrink_core::support::release_notes(version);
+    let home =
+        std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_default();
+    let log_path = vidshrink_ffmpeg::diagnostic_log::folder(settings_file)
+        .join(vidshrink_core::diagnostics::LOG_FILE);
+    let hidden =
+        vidshrink_core::support::hide_home(&log_path.to_string_lossy(), &home, cfg!(windows));
+    let os = format!("{} ({})", std::env::consts::OS, std::env::consts::ARCH);
+    let issue = vidshrink_core::support::issue_url(version, &os, &hidden);
+    (notes, issue)
+}
+
+pub fn save_support_package(
+    dest_dir: &Path,
+    settings_file: &Path,
+    version: &str,
+) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
+    let name = vidshrink_core::support::package_name(current_moment());
+    let output = dest_dir.join(name);
+    let log_folder = vidshrink_ffmpeg::diagnostic_log::folder(settings_file);
+    let summary = current_system_summary(version, settings_file);
+    vidshrink_update::support::write_package(&output, &log_folder, &summary)
+        .map_err(|e| e.to_string())?;
+    Ok(output)
+}
+
+pub fn open_url_in_browser(url: &str) -> bool {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return false;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .spawn()
+            .is_ok()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open").arg(url).spawn().is_ok()
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(url)
+            .spawn()
+            .is_ok()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1074,5 +1145,39 @@ mod tests {
 
         let ext_path = default_extract_path(Path::new("clip.mp4"), &rows[1]);
         assert!(ext_path.to_string_lossy().ends_with(".m4a"));
+    }
+
+    #[test]
+    fn support_urls_and_package_roundtrip_use_core_and_update() {
+        let dir = std::env::temp_dir().join(format!(
+            "vidshrink-support-test-{}-{}",
+            std::process::id(),
+            crate::storage::now_unix_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let settings_file = dir.join("settings-v2.json");
+        let log_dir = vidshrink_ffmpeg::diagnostic_log::folder(&settings_file);
+        std::fs::create_dir_all(&log_dir).expect("log dir");
+        std::fs::write(log_dir.join("vidshrink.log"), "line1\nline2\n").expect("write log");
+
+        let read_text = read_diagnostic_log(&settings_file);
+        assert!(read_text.contains("line1"));
+
+        let (notes_url, bug_url) = build_support_urls("0.0.4", &settings_file);
+        assert!(notes_url.ends_with("/releases/tag/v0.0.4"));
+        assert!(bug_url.contains("template=bug_report.yml"));
+        assert!(bug_url.contains("version=0.0.4"));
+
+        let zip_path = save_support_package(&dir, &settings_file, "0.0.4").expect("save zip");
+        assert!(zip_path.is_file());
+        assert!(
+            zip_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("vidshrink-tani-") && n.ends_with(".zip"))
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

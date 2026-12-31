@@ -1040,7 +1040,7 @@ impl VidShrinkApp {
                                 .child(action_button_aria(
                                     "btn-player-step-back",
                                     "◀|",
-                                    "Bir kare geri",
+                                    crate::i18n::tr("rust.ui.player.step_back"),
                                     false,
                                     cx.listener(|this, _, _, _cx| {
                                         if let Some(e) = &this.mpv_engine {
@@ -1051,7 +1051,7 @@ impl VidShrinkApp {
                                 .child(action_button_aria(
                                     "btn-player-step-fwd",
                                     "|▶",
-                                    "Bir kare ileri",
+                                    crate::i18n::tr("rust.ui.player.step_fwd"),
                                     false,
                                     cx.listener(|this, _, _, _cx| {
                                         if let Some(e) = &this.mpv_engine {
@@ -1230,7 +1230,7 @@ impl VidShrinkApp {
                                 .child(action_button_aria(
                                     "btn-vol-down",
                                     "−",
-                                    "Sesi azalt",
+                                    crate::i18n::tr("rust.ui.player.vol_down"),
                                     false,
                                     cx.listener(|this, _, _, cx| this.adjust_volume(-5.0, cx)),
                                 ))

@@ -130,6 +130,7 @@ pub struct AppSettings {
     pub language: Option<String>,
     pub auto_update: bool,
     pub fast_gpu: Option<bool>,
+    pub keep_source_dates: bool,
 }
 
 impl Default for AppSettings {
@@ -157,6 +158,7 @@ impl Default for AppSettings {
             )
             .auto_update,
             fast_gpu: None,
+            keep_source_dates: false,
         }
     }
 }
@@ -592,6 +594,7 @@ mod tests {
             language: Some("tr".to_string()),
             auto_update: false,
             fast_gpu: Some(true),
+            keep_source_dates: true,
         };
         s.save_to(&dir).expect("save");
         let loaded = AppSettings::load_from(&dir);
