@@ -31,7 +31,7 @@ use vidshrink_ffmpeg::edit_batch::{
 use vidshrink_ffmpeg::edit_export::EditExport;
 use vidshrink_ffmpeg::measure::{MeasureStage, Meter, scene_seconds};
 use vidshrink_ffmpeg::probe_media;
-use vidshrink_ffmpeg::runner::Runner;
+use vidshrink_ffmpeg::runner::{RunOptions, Runner};
 use vidshrink_ffmpeg::tools::{Cancel, Tools};
 use vidshrink_ffmpeg::watch::{DiskHost, IGNORE_CASE, full_path, open_disk_state, same_folder};
 use vidshrink_update::paths::Folders;
@@ -43,6 +43,7 @@ enum Job {
     Convert(Box<ConvertRequest>),
     Edit(EditRequest),
     Watch(WatchRequest),
+    Log,
 }
 
 struct Shrunk {
@@ -57,6 +58,7 @@ fn read(args: &[String]) -> Result<Job, String> {
             convert::parse(&args[1..]).map(|r| Job::Convert(Box::new(r)))
         }
         Some("teslim" | "export") => edit::parse(&args[1..]).map(Job::Edit),
+        Some("--gunluk" | "--log" | "gunluk") => Ok(Job::Log),
         Some("izle" | "watch") => watch::parse(&args[1..]).map(Job::Watch),
         _ => parse(args).map(Job::Shrink),
     }
@@ -88,6 +90,7 @@ fn main() -> ExitCode {
         Job::Convert(request) => convert_file(request, &cancel),
         Job::Edit(request) => deliver(request, &cancel),
         Job::Watch(request) => watch_folder(request, &cancel),
+        Job::Log => Ok(show_log()),
     };
     let code = outcome.unwrap_or_else(|message| {
         if cancel.is_canceled() {
@@ -99,6 +102,26 @@ fn main() -> ExitCode {
         }
     });
     ExitCode::from(code)
+}
+
+fn log_folder() -> Option<PathBuf> {
+    let executable = std::env::current_exe().ok()?;
+    let folders = Folders::locate(executable.parent()?)?;
+    Some(vidshrink_ffmpeg::diagnostic_log::folder(
+        &folders.settings_file(),
+    ))
+}
+
+fn show_log() -> u8 {
+    let text = log_folder().map_or_else(String::new, |folder| {
+        vidshrink_ffmpeg::diagnostic_log::read(&folder)
+    });
+    if text.is_empty() {
+        println!("Günlük boş: henüz kaydedilmiş bir koşum yok.");
+    } else {
+        print!("{text}");
+    }
+    exit::IN_BAND
 }
 
 fn show(progress: &EncodeProgress) {
@@ -382,7 +405,27 @@ fn watch_folder(request: &WatchRequest, cancel: &Cancel) -> Result<u8, String> {
 fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<Shrunk, String> {
     let tools = Tools::locate(None).map_err(|e| e.to_string())?;
     let input = absolute(&request.input).map_err(|e| e.to_string())?;
-    let info = probe_media(&tools, &input, false, cancel).map_err(|e| e.to_string())?;
+    let info =
+        probe_media(&tools, &input, request.titles.scan, cancel).map_err(|e| e.to_string())?;
+    if request.titles.scan {
+        println!("{}", request.titles.inventory(&info).trim_end_matches('\n'));
+        return Ok(Shrunk {
+            code: exit::IN_BAND,
+            output: None,
+            error: None,
+        });
+    }
+    let info = match request.titles.apply(info) {
+        Ok(info) => info,
+        Err(error) => {
+            eprintln!("{error}");
+            return Ok(Shrunk {
+                code: exit::USAGE,
+                output: None,
+                error: Some(error.to_string()),
+            });
+        }
+    };
     let capabilities = Capabilities::load(&tools, cancel).map_err(|e| e.to_string())?;
     let mut options = request.plan_options();
     let meter = Meter {
@@ -472,7 +515,16 @@ fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<S
         target_mb: request.target_mb,
         fill_policy: options.fill_policy,
     };
-    let outcome = runner.encode(&job, plan, Some(&mut report), None);
+    let outcome = runner.encode_with_options(
+        &job,
+        plan,
+        Some(&mut report),
+        None,
+        RunOptions {
+            log_folder: log_folder().as_deref(),
+            ..RunOptions::default()
+        },
+    );
     if terminal {
         eprint!("\r\x1b[K");
     }

@@ -5061,6 +5061,7 @@ name = "vidshrink-core"
 version = "0.1.0"
 dependencies = [
  "parking_lot",
+ "regex",
  "serde",
  "serde_json",
  "thiserror",
@@ -5073,6 +5074,7 @@ name = "vidshrink-ffmpeg"
 version = "0.1.0"
 dependencies = [
  "fs4",
+ "jiff",
  "serde_json",
  "sha2",
  "thiserror",
@@ -5181,6 +5183,7 @@ name = "vidshrink-update"
 version = "0.1.0"
 dependencies = [
  "sha2",
+ "tempfile",
  "thiserror",
  "ureq",
  "vidshrink-core",

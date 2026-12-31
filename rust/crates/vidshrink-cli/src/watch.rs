@@ -40,7 +40,9 @@ pub fn parse(args: &[String]) -> Result<WatchRequest, String> {
                     .ok_or_else(|| format!("aralık pozitif bir saniye sayısı olmalı: {v}"))?;
             }
             "--bir-kez" | "--once" => once = true,
-            "--kirp" | "--crop" | "--kirpma-kipi" | "--crop-mode" => {
+            "--kirp" | "--crop" | "--kirpma-kipi" | "--crop-mode" | "--tarama" | "--scan"
+            | "--baslik" | "--title" | "--ana-icerik" | "--main-feature" | "--asgari-sure"
+            | "--min-duration" | "--azami-sure" | "--max-duration" => {
                 return Err(format!("izle bu seçeneği almaz: {arg}"));
             }
             "--hedef" | "--target" | "--kodek" | "--codec" => {

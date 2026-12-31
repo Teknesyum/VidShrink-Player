@@ -15,7 +15,7 @@ use crate::attempts::{
     EncodeStage, TempFile, run_attempts, unique_id,
 };
 use crate::capabilities::{Capabilities, NULL_SINK};
-use crate::command::{Command, EncodeProgress, OnProgress, run_command};
+use crate::command::{Command, EncodeProgress, OnProgress, run_command, run_command_observed};
 use crate::leftovers::claim;
 use crate::probe_media;
 use crate::probes::{read_hdr10_plus, resolve_filters};
@@ -94,6 +94,7 @@ struct Ffmpeg<'a, 'p> {
     job: &'a EncodeJob<'a>,
     prefix: String,
     progress: Option<OnProgress<'p>>,
+    log_folder: Option<&'a Path>,
 }
 
 impl EncodeBackend for Ffmpeg<'_, '_> {
@@ -125,7 +126,7 @@ impl EncodeBackend for Ffmpeg<'_, '_> {
                 null_sink: NULL_SINK,
             },
         )?;
-        run_command(
+        run_command_observed(
             &Command {
                 ffmpeg: &self.runner.tools.ffmpeg,
                 args: &args,
@@ -137,6 +138,18 @@ impl EncodeBackend for Ffmpeg<'_, '_> {
             },
             self.runner.cancel,
             self.progress.as_deref_mut().map(|p| p as OnProgress),
+            |code, seconds, stderr| {
+                if let Some(folder) = self.log_folder {
+                    crate::diagnostic_log::encode_pass(
+                        folder,
+                        &args,
+                        self.runner.capabilities.version(),
+                        code,
+                        seconds,
+                        stderr,
+                    );
+                }
+            },
         )
     }
 
@@ -213,16 +226,40 @@ fn same_file(a: &Path, b: &Path) -> bool {
     matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+pub struct RunOptions<'a> {
+    pub keep_source_dates: bool,
+    pub log_folder: Option<&'a Path>,
+}
+
 impl Runner<'_> {
     pub fn encode(
         &self,
         job: &EncodeJob,
         plan: EncodePlan,
-        mut progress: Option<OnProgress>,
+        progress: Option<OnProgress>,
         ask: Option<AskBeforeRetry>,
     ) -> Result<Delivery, EncodeError> {
+        self.encode_with_options(job, plan, progress, ask, RunOptions::default())
+    }
+
+    pub fn encode_with_options(
+        &self,
+        job: &EncodeJob,
+        plan: EncodePlan,
+        mut progress: Option<OnProgress>,
+        ask: Option<AskBeforeRetry>,
+        options: RunOptions<'_>,
+    ) -> Result<Delivery, EncodeError> {
         if plan.mode == EncodeMode::PassThrough {
-            return self.pass_through(job, plan, progress).map(Into::into);
+            let result = self.pass_through(job, plan, progress, options.log_folder)?;
+            if options.keep_source_dates && result.success {
+                let _ = crate::source_dates::copy_source_dates(
+                    Path::new(&job.info.file_path),
+                    &result.output_path,
+                );
+            }
+            return Ok(result.into());
         }
         let partial = TempFile::beside(job.output);
         let scratch = Scratch::new();
@@ -251,10 +288,17 @@ impl Runner<'_> {
             job: &inner,
             prefix: scratch.prefix(),
             progress,
+            log_folder: options.log_folder,
         };
         let result = run_attempts(&inner, plan, &mut backend, ask)?;
         let mut delivery = self.deliver(job, result, partial)?;
         if delivery.result.success {
+            if options.keep_source_dates {
+                let _ = crate::source_dates::copy_source_dates(
+                    Path::new(&job.info.file_path),
+                    &delivery.result.output_path,
+                );
+            }
             if cover_lost {
                 delivery
                     .result
@@ -379,18 +423,16 @@ impl Runner<'_> {
         job: &EncodeJob,
         plan: EncodePlan,
         progress: Option<OnProgress>,
+        log_folder: Option<&Path>,
     ) -> Result<EncodeResult, EncodeError> {
         let source = Path::new(&job.info.file_path);
         let delivered = pass_through_path(source, job.output);
         if let Some(window) = plan.trim {
-            run_command(
+            let args = arguments::build_trim_copy(job.info, window, &delivered.to_string_lossy());
+            run_command_observed(
                 &Command {
                     ffmpeg: &self.tools.ffmpeg,
-                    args: &arguments::build_trim_copy(
-                        job.info,
-                        window,
-                        &delivered.to_string_lossy(),
-                    ),
+                    args: &args,
                     duration_seconds: window.duration_seconds(),
                     stage: PASS_THROUGH_STAGE,
                     span: (0.0, 1.0),
@@ -399,6 +441,18 @@ impl Runner<'_> {
                 },
                 self.cancel,
                 progress,
+                |code, seconds, stderr| {
+                    if let Some(folder) = log_folder {
+                        crate::diagnostic_log::encode_pass(
+                            folder,
+                            &args,
+                            self.capabilities.version(),
+                            code,
+                            seconds,
+                            stderr,
+                        );
+                    }
+                },
             )?;
         } else if !same_file(source, &delivered) {
             fs::copy(source, &delivered)?;

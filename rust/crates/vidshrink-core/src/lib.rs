@@ -1,4 +1,5 @@
 pub mod countdown;
+pub mod diagnostics;
 pub mod edit;
 pub mod engine;
 pub mod hls_variants;
@@ -23,3 +24,6 @@ pub mod update;
 
 pub use media::MediaInfo;
 pub use playback_focus::{FocusClaim, PlaybackFocus, SurfaceId};
+
+pub mod shrink_request;
+pub mod support;

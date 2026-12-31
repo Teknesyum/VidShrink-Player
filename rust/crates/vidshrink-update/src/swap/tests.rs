@@ -3,14 +3,6 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use super::*;
 
-struct Klasor(PathBuf);
-
-impl Drop for Klasor {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 type Icerik = BTreeMap<String, String>;
 
 const DEGISEN: [(&str, Option<&str>); 4] = [
@@ -20,9 +12,10 @@ const DEGISEN: [(&str, Option<&str>); 4] = [
     ("baslat.exe", Some("eski baslat")),
 ];
 
-fn kur(ad: &str) -> (Klasor, Vec<Replacement>) {
-    let kok = std::env::temp_dir().join(format!("vidshrink-takas-{ad}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&kok);
+fn kur(ad: &str) -> (tempfile::TempDir, Vec<Replacement>) {
+    let prefix = format!("vidshrink-takas-{ad}-");
+    let klasor = tempfile::Builder::new().prefix(&prefix).tempdir().unwrap();
+    let kok = klasor.path();
     let yaz = |yol: &Path, metin: &str| {
         fs::create_dir_all(yol.parent().unwrap()).unwrap();
         fs::write(yol, metin).unwrap();
@@ -42,7 +35,7 @@ fn kur(ad: &str) -> (Klasor, Vec<Replacement>) {
             item
         })
         .collect();
-    (Klasor(kok), items)
+    (klasor, items)
 }
 
 fn oku(kok: &Path) -> Icerik {
@@ -84,8 +77,8 @@ fn sahne_tam(items: &[Replacement]) -> bool {
     items.iter().all(|i| i.staged.exists())
 }
 
-fn takas(k: &Klasor, items: &[Replacement], tick: Tick<'_>) -> Result<(), SwapError> {
-    swap_with(&k.0.join("app"), &k.0.join("sahne"), items, tick)
+fn takas(k: &tempfile::TempDir, items: &[Replacement], tick: Tick<'_>) -> Result<(), SwapError> {
+    swap_with(&k.path().join("app"), &k.path().join("sahne"), items, tick)
 }
 
 fn kesilen(at: usize, sayac: &mut usize) -> impl FnMut() -> io::Result<()> + '_ {
@@ -111,11 +104,14 @@ fn adim_sayisi(ad: &str) -> usize {
 fn takas_yeni_surumu_koyar_ve_gunlugu_siler() {
     let (k, items) = kur("tam");
     takas(&k, &items, &mut || Ok(())).unwrap();
-    assert_eq!(oku(&k.0), surum(true));
-    assert!(!has_pending(&k.0.join("app")));
-    assert_eq!(recover(&k.0.join("app")), Recovery::Nothing);
-    assert_eq!(sweep(&k.0.join("app"), true) + sweep(&k.0, false), 3);
-    assert!(!k.0.join("baslat.exe.old").exists());
+    assert_eq!(oku(k.path()), surum(true));
+    assert!(!has_pending(&k.path().join("app")));
+    assert_eq!(recover(&k.path().join("app")), Recovery::Nothing);
+    assert_eq!(
+        sweep(&k.path().join("app"), true) + sweep(k.path(), false),
+        3
+    );
+    assert!(!k.path().join("baslat.exe.old").exists());
 }
 
 #[test]
@@ -129,13 +125,13 @@ fn surec_her_adimda_olse_de_klasor_eski_surume_doner() {
             takas(&k, &items, &mut kesilen(at, &mut sayac))
         }));
         assert!(sonuc.is_err(), "{at}");
-        let app = k.0.join("app");
+        let app = k.path().join("app");
         assert!(has_pending(&app), "{at}");
         assert_eq!(recover(&app), Recovery::RolledBack, "{at}");
-        assert_eq!(oku(&k.0), surum(false), "{at}");
+        assert_eq!(oku(k.path()), surum(false), "{at}");
         assert!(sahne_tam(&items), "{at}");
         takas(&k, &items, &mut || Ok(())).unwrap();
-        assert_eq!(oku(&k.0), surum(true), "{at}");
+        assert_eq!(oku(k.path()), surum(true), "{at}");
     }
 }
 
@@ -145,7 +141,7 @@ fn geri_alma_da_yarida_kesilse_sonraki_acilis_tamamlar() {
     for at in 0..adim_sayisi("say2") {
         for geri_at in 0.. {
             let (k, items) = kur("cift");
-            let app = k.0.join("app");
+            let app = k.path().join("app");
             let mut sayac = 0;
             let _ = catch_unwind(AssertUnwindSafe(|| {
                 takas(&k, &items, &mut kesilen(at, &mut sayac))
@@ -159,7 +155,7 @@ fn geri_alma_da_yarida_kesilse_sonraki_acilis_tamamlar() {
                 denenen += 1;
                 assert_eq!(recover(&app), Recovery::RolledBack, "{at}/{geri_at}");
             }
-            assert_eq!(oku(&k.0), surum(false), "{at}/{geri_at}");
+            assert_eq!(oku(k.path()), surum(false), "{at}/{geri_at}");
             assert!(sahne_tam(&items), "{at}/{geri_at}");
             if !kesildi {
                 break;
@@ -182,8 +178,8 @@ fn hata_veren_adim_kendi_kendine_geri_alinir() {
             Ok(())
         });
         assert!(matches!(sonuc, Err(SwapError::RolledBack(_))), "{at}");
-        assert_eq!(oku(&k.0), surum(false), "{at}");
-        assert!(!has_pending(&k.0.join("app")), "{at}");
+        assert_eq!(oku(k.path()), surum(false), "{at}");
+        assert!(!has_pending(&k.path().join("app")), "{at}");
     }
 }
 
@@ -196,7 +192,7 @@ fn yarim_kalan_takasin_ustune_yeni_takas_once_geri_alir() {
             takas(&k, &items, &mut kesilen(at, &mut sayac))
         }));
         takas(&k, &items, &mut || Ok(())).unwrap();
-        assert_eq!(oku(&k.0), surum(true), "{at}");
+        assert_eq!(oku(k.path()), surum(true), "{at}");
     }
 }
 
@@ -208,7 +204,7 @@ fn takasin_koymadigi_dosyaya_geri_alma_dokunmaz() {
         takas(&k, &items, &mut kesilen(2, &mut sayac))
     }));
     fs::write(&items[1].target, "baskasinin").unwrap();
-    assert_eq!(recover(&k.0.join("app")), Recovery::RolledBack);
+    assert_eq!(recover(&k.path().join("app")), Recovery::RolledBack);
     assert_eq!(fs::read_to_string(&items[1].target).unwrap(), "baskasinin");
 }
 
@@ -219,10 +215,13 @@ fn sahne_silinmis_olsa_da_geri_alinir() {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         takas(&k, &items, &mut kesilen(5, &mut sayac))
     }));
-    fs::remove_dir_all(k.0.join("sahne")).unwrap();
-    assert_eq!(recover(&k.0.join("app")), Recovery::RolledBack);
+    fs::remove_dir_all(k.path().join("sahne")).unwrap();
+    assert_eq!(recover(&k.path().join("app")), Recovery::RolledBack);
     for (yol, eski) in DEGISEN.iter().filter(|(_, eski)| eski.is_some()) {
-        assert_eq!(fs::read_to_string(k.0.join(yol)).unwrap(), eski.unwrap());
+        assert_eq!(
+            fs::read_to_string(k.path().join(yol)).unwrap(),
+            eski.unwrap()
+        );
     }
 }
 
@@ -230,11 +229,11 @@ fn sahne_silinmis_olsa_da_geri_alinir() {
 fn bozuk_gunluk_dosyalara_dokunmaz() {
     for metin in ["", "{\"stage\":\"x\",\"st", "{\"steps\":[{\"target\":1}]}"] {
         let (k, _) = kur("bozuk");
-        let app = k.0.join("app");
+        let app = k.path().join("app");
         fs::write(app.join(JOURNAL_NAME), metin).unwrap();
         assert_eq!(recover(&app), Recovery::Nothing);
         assert!(!has_pending(&app));
-        assert_eq!(oku(&k.0), surum(false));
+        assert_eq!(oku(k.path()), surum(false));
     }
 }
 
@@ -251,7 +250,7 @@ fn kilitli_dosya_takasi_dusurur_eski_surum_kalir() {
     let sonuc = takas(&k, &items, &mut || Ok(()));
     assert!(matches!(sonuc, Err(SwapError::RolledBack(_))));
     drop(tutan);
-    assert_eq!(oku(&k.0), surum(false));
+    assert_eq!(oku(k.path()), surum(false));
 }
 
 #[cfg(windows)]
@@ -272,5 +271,39 @@ fn kosan_program_takas_edilir() {
     surec.wait().unwrap();
     sonuc.unwrap();
     assert!(yasiyor);
-    assert_eq!(oku(&k.0), surum(true));
+    assert_eq!(oku(k.path()), surum(true));
+}
+
+#[cfg(windows)]
+#[test]
+fn gecici_kilit_cozulunce_yarim_takas_geri_alinir() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let (k, items) = kur("kurtarma-kilit");
+    let app = k.path().join("app");
+    let mut sayac = 0;
+    let kesildi = catch_unwind(AssertUnwindSafe(|| {
+        takas(&k, &items, &mut kesilen(2, &mut sayac))
+    }));
+    assert!(kesildi.is_err());
+
+    let target = &items[0].target;
+    let tutan = File::options()
+        .read(true)
+        .share_mode(1)
+        .open(target)
+        .unwrap();
+    assert_eq!(
+        fs::rename(target, &items[0].staged)
+            .unwrap_err()
+            .raw_os_error(),
+        Some(32)
+    );
+    assert_eq!(recover(&app), Recovery::Stuck);
+    assert!(has_pending(&app));
+    drop(tutan);
+    assert_eq!(recover(&app), Recovery::RolledBack);
+    assert_eq!(oku(k.path()), surum(false));
+    assert!(sahne_tam(&items));
+    assert!(!has_pending(&app));
 }
