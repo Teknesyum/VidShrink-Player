@@ -560,5 +560,7 @@
   "rust.ui.qsearch.running": "Round {0}: measuring {1} MB...",
   "rust.ui.qsearch.done": "Target found: {0} MB (VMAF {1})",
   "rust.ui.qsearch.skipped": "Measured quality search is not needed for this clip or VMAF is unavailable.",
-  "rust.ui.share.selected": "Selected target: {0} · Limit: {1} · {2}"
+  "rust.ui.share.selected": "Selected target: {0} · Limit: {1} · {2}",
+  "rust.ui.update.manual_download": "Automatic update is unavailable in this location — update from the download page",
+  "rust.ui.update.open_download_page": "Open download page"
 }

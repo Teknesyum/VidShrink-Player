@@ -1,5 +1,34 @@
 use super::*;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum QueueRemoveEffect {
+    OutOfBounds,
+    ClearedAll,
+    HeadChanged(PathBuf),
+    TailRemoved,
+}
+
+pub(super) fn remove_shrink_queue_entry(queue: &mut Vec<PathBuf>, idx: usize) -> QueueRemoveEffect {
+    if idx >= queue.len() {
+        return QueueRemoveEffect::OutOfBounds;
+    }
+    queue.remove(idx);
+    if queue.is_empty() {
+        QueueRemoveEffect::ClearedAll
+    } else if idx == 0 {
+        QueueRemoveEffect::HeadChanged(queue[0].clone())
+    } else {
+        QueueRemoveEffect::TailRemoved
+    }
+}
+
+pub(super) fn should_apply_probe_result(
+    current_head: Option<&PathBuf>,
+    probed_input: &Path,
+) -> bool {
+    current_head.map(PathBuf::as_path) == Some(probed_input)
+}
+
 impl VidShrinkApp {
     pub(super) fn open_shrink_dialog(&mut self, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
@@ -58,12 +87,16 @@ impl VidShrinkApp {
         let fp = self.shrink_ai_fingerprint(Some(&input));
         self.ai_plan_session.invalidate_if_stale(&fp);
         let opts = self.shrink_options.clone();
+        let expected_input = input.clone();
         let task = cx
             .background_executor()
             .spawn(async move { ProbeCache::load(&input).map(Arc::new) });
         cx.spawn(async move |this, cx| {
             let res = task.await;
             let _ = this.update(cx, |app, cx| {
+                if !should_apply_probe_result(app.shrink_queue.first(), &expected_input) {
+                    return;
+                }
                 match res {
                     Ok(cache) => {
                         app.shrink_probe_cache = Some(Arc::clone(&cache));
@@ -80,6 +113,35 @@ impl VidShrinkApp {
             });
         })
         .detach();
+    }
+
+    pub(super) fn remove_shrink_queue_item(&mut self, idx: usize, cx: &mut Context<Self>) {
+        match remove_shrink_queue_entry(&mut self.shrink_queue, idx) {
+            QueueRemoveEffect::OutOfBounds => return,
+            QueueRemoveEffect::ClearedAll => {
+                if let Some(prev) = self.shrink_measure_handle.take() {
+                    prev.cancel();
+                }
+                if let Some(prev) = self.short_preview_handle.take() {
+                    prev.cancel();
+                }
+                self.reset_quality_search();
+                self.short_preview_status = ShortPreviewStatus::Idle;
+                self.shrink_probe_cache = None;
+                self.shrink_measure_stage = None;
+                self.shrink_measured = None;
+                self.shrink_preview = None;
+                self.shrink_preview_error = None;
+                let fp = self.shrink_ai_fingerprint(None);
+                self.ai_plan_session.invalidate_if_stale(&fp);
+            }
+            QueueRemoveEffect::HeadChanged(next_first) => {
+                self.shrink_probe_cache = None;
+                self.probe_shrink_preview(next_first, cx);
+            }
+            QueueRemoveEffect::TailRemoved => {}
+        }
+        cx.notify();
     }
 
     fn probe_hardware(&mut self, cache: Arc<ProbeCache>, cx: &mut Context<Self>) {
@@ -1457,16 +1519,7 @@ impl VidShrinkApp {
                                 .px(px(tema::SPACE_2))
                                 .text_color(pal.text_muted.to_hsla())
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if idx < this.shrink_queue.len() {
-                                        this.shrink_queue.remove(idx);
-                                        if this.shrink_queue.is_empty() {
-                                            this.reset_quality_search();
-                                            this.shrink_probe_cache = None;
-                                            this.shrink_preview = None;
-                                            this.shrink_preview_error = None;
-                                        }
-                                        cx.notify();
-                                    }
+                                    this.remove_shrink_queue_item(idx, cx);
                                 }))
                                 .child("×"),
                         ),
@@ -2553,5 +2606,44 @@ impl VidShrinkApp {
             }))
             .child(card)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removing_first_shrink_queue_item_reprobes_new_head_and_rejects_stale_probe() {
+        let first = PathBuf::from("clip-a.mp4");
+        let second = PathBuf::from("clip-b.mp4");
+        let third = PathBuf::from("clip-c.mp4");
+        let mut queue = vec![first.clone(), second.clone(), third.clone()];
+
+        assert_eq!(
+            remove_shrink_queue_entry(&mut queue, 2),
+            QueueRemoveEffect::TailRemoved
+        );
+        assert_eq!(queue, vec![first.clone(), second.clone()]);
+        assert!(should_apply_probe_result(queue.first(), &first));
+
+        assert_eq!(
+            remove_shrink_queue_entry(&mut queue, 0),
+            QueueRemoveEffect::HeadChanged(second.clone())
+        );
+        assert_eq!(queue, vec![second.clone()]);
+        assert!(!should_apply_probe_result(queue.first(), &first));
+        assert!(should_apply_probe_result(queue.first(), &second));
+
+        assert_eq!(
+            remove_shrink_queue_entry(&mut queue, 0),
+            QueueRemoveEffect::ClearedAll
+        );
+        assert!(queue.is_empty());
+        assert!(!should_apply_probe_result(queue.first(), &second));
+        assert_eq!(
+            remove_shrink_queue_entry(&mut queue, 0),
+            QueueRemoveEffect::OutOfBounds
+        );
     }
 }

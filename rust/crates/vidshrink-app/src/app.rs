@@ -23,6 +23,7 @@ use crate::gestures::{
 };
 use crate::i18n::{UiStrings, app_version};
 use crate::instance::{InstanceBridge, InstanceCommand};
+use crate::mpris_bridge::{MPRIS_ENV, MprisBridge, MprisCommand, should_start_mpris};
 use crate::playlist::{collect_media_paths, find_folder_neighbor};
 use crate::recorder::{RecorderPhase, RecorderSettings, RecorderWorker};
 use crate::recorder_helpers::{
@@ -301,6 +302,7 @@ pub struct VidShrinkApp {
     window_dir: PathBuf,
     window_handle: gpui::AnyWindowHandle,
     instance_bridge: Option<InstanceBridge>,
+    mpris_bridge: Option<MprisBridge>,
     history: PlaybackHistory,
     queue_store: PlayerQueueStore,
     sleep_blocker: SleepBlocker,
@@ -497,12 +499,25 @@ impl VidShrinkApp {
                 .and_then(|p| p.parent().map(Path::to_path_buf))
                 .and_then(|dir| crate::update_ui::load_applied_update_notice(&dir))
         };
+        let is_extra_window = instance_bridge
+            .as_ref()
+            .is_some_and(InstanceBridge::is_extra_window);
         if bench.is_none() {
-            let owns_updates = !instance_bridge
-                .as_ref()
-                .is_some_and(InstanceBridge::is_extra_window);
-            update_ui.start_silent_auto_update(settings.auto_update && owns_updates);
+            update_ui.discard_macos_leftovers_on_startup(is_extra_window);
+            update_ui.start_silent_auto_update(
+                settings.auto_update,
+                is_extra_window,
+                app_version.clone(),
+                settings_file.clone(),
+            );
         }
+        let mpris_env = std::env::var(MPRIS_ENV).ok();
+        let mpris_bridge =
+            if should_start_mpris(is_bench, settings.media_controls, mpris_env.as_deref()) {
+                MprisBridge::start(is_extra_window)
+            } else {
+                None
+            };
         let recorder_settings = if is_bench {
             RecorderSettings::default()
         } else {
@@ -636,6 +651,7 @@ impl VidShrinkApp {
             window_dir,
             window_handle: window.window_handle(),
             instance_bridge,
+            mpris_bridge,
             history,
             queue_store,
             sleep_blocker: SleepBlocker::default(),
@@ -700,7 +716,7 @@ impl VidShrinkApp {
         }
         app.init_engine_async(cx);
         Self::watch_recorder(cx);
-        if app.instance_bridge.is_some() {
+        if app.instance_bridge.is_some() || app.mpris_bridge.is_some() {
             cx.spawn(async move |this, cx| {
                 loop {
                     cx.background_executor()
@@ -709,7 +725,7 @@ impl VidShrinkApp {
                     let keep_going = this
                         .update(cx, |app, cx| {
                             app.poll_instance_commands(cx);
-                            app.instance_bridge.is_some()
+                            app.instance_bridge.is_some() || app.mpris_bridge.is_some()
                         })
                         .unwrap_or(false);
                     if !keep_going {
@@ -760,6 +776,29 @@ impl VidShrinkApp {
                         Path::new(p).is_file()
                     });
                     let _ = reply.send(resp);
+                }
+            }
+        }
+        let mut mpris_pending = Vec::new();
+        if let Some(ref mpris) = self.mpris_bridge {
+            while let Some(cmd) = mpris.try_recv() {
+                mpris_pending.push(cmd);
+            }
+        }
+        for cmd in mpris_pending {
+            match cmd {
+                MprisCommand::Control { command, reply } => {
+                    let mut host = AppControlHost { app: self, cx };
+                    let resp = vidshrink_instance::control::run(&mut host, &command, |p| {
+                        Path::new(p).is_file()
+                    });
+                    reply.send(resp);
+                }
+                MprisCommand::Raise => {
+                    let handle = self.window_handle;
+                    cx.defer(move |cx| {
+                        let _ = handle.update(cx, |_, window, _| window.activate_window());
+                    });
                 }
             }
         }
@@ -1534,6 +1573,9 @@ impl Drop for VidShrinkApp {
         }
         self.recorder_worker.set_level_monitoring(false, None, None);
         self.recorder_worker.shutdown();
+        if let Some(mut mpris) = self.mpris_bridge.take() {
+            mpris.shutdown();
+        }
         self.editor.flush_autosave(&self.storage_dir);
         self.update_ui.install_on_exit();
     }
@@ -1960,6 +2002,7 @@ impl Render for VidShrinkApp {
             UpdatePhase::Idle
             | UpdatePhase::LockBusy
             | UpdatePhase::NotInstalled
+            | UpdatePhase::ManualDownload
             | UpdatePhase::Failed => None,
         };
         let title_bar = render_title_bar(

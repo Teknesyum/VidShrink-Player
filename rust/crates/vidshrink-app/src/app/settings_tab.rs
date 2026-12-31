@@ -22,6 +22,20 @@ impl VidShrinkApp {
     pub(super) fn toggle_media_controls(&mut self, cx: &mut Context<Self>) {
         self.settings.media_controls = !self.settings.media_controls;
         self.persist_settings();
+        if self.settings.media_controls {
+            if self.mpris_bridge.is_none() {
+                let mpris_env = std::env::var(MPRIS_ENV).ok();
+                if should_start_mpris(self.bench.is_some(), true, mpris_env.as_deref()) {
+                    let secondary = self
+                        .instance_bridge
+                        .as_ref()
+                        .is_some_and(InstanceBridge::is_extra_window);
+                    self.mpris_bridge = MprisBridge::start(secondary);
+                }
+            }
+        } else if let Some(mut mpris) = self.mpris_bridge.take() {
+            mpris.shutdown();
+        }
         self.show_osd(if self.settings.media_controls {
             crate::i18n::tr("rust.ui.settings.t308")
         } else {
@@ -143,14 +157,27 @@ impl VidShrinkApp {
 
     pub(super) fn trigger_update_action(&mut self, cx: &mut Context<Self>) {
         let snap = self.update_ui.snapshot();
-        if snap.ready {
+        if snap.phase == UpdatePhase::ManualDownload {
+            let _ = crate::core_bridges::open_url_in_browser(
+                vidshrink_core::update::names::RELEASES_PAGE_URL,
+            );
+            self.show_osd(crate::i18n::tr("rust.ui.update.open_download_page"));
+        } else if snap.ready {
             self.update_ui.apply_ready_async();
             self.show_osd(self.strings.t("main.update.starting"));
         } else if snap.busy {
             self.update_ui.cancel();
             self.show_osd(self.strings.t("main.update.cancelled"));
         } else if snap.badge == Some(vidshrink_core::update::BadgeState::NewVersion) {
-            self.update_ui.check_and_stage();
+            let is_extra_window = self
+                .instance_bridge
+                .as_ref()
+                .is_some_and(InstanceBridge::is_extra_window);
+            self.update_ui.check_and_stage(
+                self.app_version.clone(),
+                self.settings_file.clone(),
+                is_extra_window,
+            );
             self.show_osd(self.strings.t("main.update.downloading"));
         } else {
             self.update_ui
@@ -580,6 +607,7 @@ impl VidShrinkApp {
                 UpdatePhase::UpToDate => self.strings.t("main.update.current"),
                 UpdatePhase::Offline => self.strings.t("main.update.offline"),
                 UpdatePhase::LockBusy => self.strings.t("main.update.checking"),
+                UpdatePhase::ManualDownload => crate::i18n::tr("rust.ui.update.manual_download"),
                 UpdatePhase::NotInstalled | UpdatePhase::Idle | UpdatePhase::Failed => {
                     self.app_version.clone()
                 }
@@ -639,14 +667,16 @@ impl VidShrinkApp {
                     ))
                     .child(action_button(
                         "btn-settings-update",
-                        if update_snap.ready {
+                        if update_snap.phase == UpdatePhase::ManualDownload {
+                            crate::i18n::tr("rust.ui.update.open_download_page")
+                        } else if update_snap.ready {
                             crate::i18n::tr("main.action.install")
                         } else if update_snap.busy {
                             crate::i18n::tr("main.action.cancel")
                         } else {
                             crate::i18n::tr("rust.ui.settings.check_update")
                         },
-                        update_snap.ready,
+                        update_snap.ready || update_snap.phase == UpdatePhase::ManualDownload,
                         cx.listener(|this, _, _, cx| this.trigger_update_action(cx)),
                     )),
             );
