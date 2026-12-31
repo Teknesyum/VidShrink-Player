@@ -269,12 +269,12 @@ fn native_dda_outputs() {
     let monitors = displays::enumerate_dda_monitors();
     #[cfg(not(windows))]
     assert!(monitors.is_empty());
-    if monitors.is_empty() {
-        eprintln!("SKIPPED: no attached unrotated DXGI output on the default adapter");
-        return;
-    }
     #[cfg(windows)]
     {
+        if monitors.is_empty() {
+            eprintln!("SKIPPED: no attached unrotated DXGI output on the default adapter");
+            return;
+        }
         use windows::Win32::{
             Foundation::POINT,
             Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromPoint},

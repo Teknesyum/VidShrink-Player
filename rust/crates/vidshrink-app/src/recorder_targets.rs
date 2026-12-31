@@ -611,22 +611,20 @@ mod tests {
         assert!(edge_pos.0 < edge_src.x && edge_pos.1 < edge_src.y);
     }
 
+    #[cfg(windows)]
     #[test]
     fn screens_and_windows_non_empty_on_interactive_desktop() {
         if std::env::var_os("CI").is_some() {
             eprintln!("SKIPPED: CI ortaminda ekran/pencere listesi atlandi");
             return;
         }
-        #[cfg(windows)]
-        {
-            let screens = enumerate_screens();
-            assert!(!screens.is_empty(), "en az bir ekran bekleniyor");
-            assert!(screens[0].width > 0 && screens[0].height > 0);
-            let windows = enumerate_window_titles();
-            assert!(
-                !windows.is_empty(),
-                "etkilesimli masaustunde en az bir pencere bekleniyor"
-            );
-        }
+        let screens = enumerate_screens();
+        assert!(!screens.is_empty(), "en az bir ekran bekleniyor");
+        assert!(screens[0].width > 0 && screens[0].height > 0);
+        let windows = enumerate_window_titles();
+        assert!(
+            !windows.is_empty(),
+            "etkilesimli masaustunde en az bir pencere bekleniyor"
+        );
     }
 }

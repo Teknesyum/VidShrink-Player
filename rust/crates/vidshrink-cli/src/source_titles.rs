@@ -3,7 +3,20 @@ use std::fmt::Write;
 use serde_json::{Value, json};
 use vidshrink_core::media::MediaInfo;
 use vidshrink_core::sayi::{genel, yuvarla};
-use vidshrink_core::titles::{self, TitleRequest};
+use vidshrink_core::titles::{self, TitleError, TitleRequest};
+
+pub fn title_message(error: TitleError, title: TitleRequest) -> String {
+    match error {
+        TitleError::NoTitles => "Kaynakta okunabilir başlık yok.".into(),
+        TitleError::NoneInRange => {
+            "--asgari-sure ve --azami-sure sonrası hiçbir başlık kalmadı; sınırı gevşetin.".into()
+        }
+        TitleError::Unknown => format!(
+            "Başlık numarası geçersiz ya da kaynakta yok: {}",
+            title.number.unwrap_or_default()
+        ),
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Options {
@@ -28,15 +41,21 @@ impl Options {
                     .parse::<i32>()
                     .ok()
                     .filter(|n| *n >= 1)
-                    .ok_or_else(|| format!("error.bad-title: {text}"))?;
+                    .ok_or_else(|| {
+                        format!("Başlık numarası geçersiz ya da kaynakta yok: {text}")
+                    })?;
                 if self.title.main_feature {
-                    return Err(format!("error.title-and-main-feature: {text}"));
+                    return Err(format!(
+                        "--baslik ile --ana-icerik birlikte verilemez: {text}"
+                    ));
                 }
                 self.title.number = Some(number);
             }
             "--ana-icerik" | "--main-feature" => {
                 if self.title.number.is_some() {
-                    return Err(format!("error.title-and-main-feature: {flag}"));
+                    return Err(format!(
+                        "--baslik ile --ana-icerik birlikte verilemez: {flag}"
+                    ));
                 }
                 self.title.main_feature = true;
             }
@@ -44,9 +63,9 @@ impl Options {
                 let text = value()?;
                 let lower = matches!(flag, "--asgari-sure" | "--min-duration");
                 let key = if lower {
-                    "error.bad-min-duration"
+                    "Asgari süre saniye cinsinden bir sayı olmalı"
                 } else {
-                    "error.bad-max-duration"
+                    "Azami süre sıfırdan büyük ve --asgari-sure değerinden küçük olmayan bir saniye sayısı olmalı"
                 };
                 let seconds = text
                     .trim()
@@ -70,7 +89,10 @@ impl Options {
         if let Some((min, max)) = self.title.min_seconds.zip(self.title.max_seconds)
             && max < min
         {
-            return Err(format!("error.bad-max-duration: {}", genel(max)));
+            return Err(format!(
+                "Azami süre sıfırdan büyük ve --asgari-sure değerinden küçük olmayan bir saniye sayısı olmalı: {}",
+                genel(max)
+            ));
         }
         if self.json && !self.scan {
             return Err("--json bu komutta --tarama gerektirir".into());
@@ -78,7 +100,7 @@ impl Options {
         Ok(())
     }
 
-    pub fn apply(self, info: MediaInfo) -> Result<MediaInfo, titles::TitleError> {
+    pub fn apply(self, info: MediaInfo) -> Result<MediaInfo, TitleError> {
         if info.titles.is_empty() && self.title == TitleRequest::default() {
             return Ok(info);
         }

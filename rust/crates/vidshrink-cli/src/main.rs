@@ -418,11 +418,12 @@ fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<S
     let info = match request.titles.apply(info) {
         Ok(info) => info,
         Err(error) => {
-            eprintln!("{error}");
+            let message = vidshrink_cli::source_titles::title_message(error, request.titles.title);
+            eprintln!("{message}");
             return Ok(Shrunk {
                 code: exit::USAGE,
                 output: None,
-                error: Some(error.to_string()),
+                error: Some(message),
             });
         }
     };

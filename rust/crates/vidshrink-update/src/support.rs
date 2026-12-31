@@ -19,10 +19,7 @@ pub fn current_system_info(version: &str, settings_file: &Path) -> String {
     let log = settings_file
         .with_file_name(vidshrink_core::diagnostics::LOG_FOLDER)
         .join(LOG_FILE);
-    let culture = ["LC_ALL", "LC_MESSAGES", "LANG"]
-        .into_iter()
-        .find_map(|key| env::var(key).ok().filter(|value| !value.is_empty()))
-        .unwrap_or_default();
+    let culture = culture();
     system_info(&SystemInfo {
         version,
         os: &format!("{} ({})", consts::OS, consts::ARCH),
@@ -36,11 +33,27 @@ pub fn current_system_info(version: &str, settings_file: &Path) -> String {
     })
 }
 
+#[cfg(windows)]
+fn culture() -> String {
+    use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
+    let mut buffer = [0u16; 85];
+    // SAFETY: tampon bildirilen boydadır.
+    let length = unsafe { GetUserDefaultLocaleName(buffer.as_mut_ptr(), buffer.len() as i32) };
+    String::from_utf16_lossy(&buffer[..(length.max(1) - 1) as usize])
+}
+
+#[cfg(not(windows))]
+fn culture() -> String {
+    ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .into_iter()
+        .find_map(|key| std::env::var(key).ok().filter(|value| !value.is_empty()))
+        .unwrap_or_default()
+}
+
 pub fn write_package(output: &Path, log_folder: &Path, summary: &str) -> io::Result<()> {
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     zip.start_file(SYSTEM_FILE, options)?;
-    // A generated summary already contains the home-relative log location.
     zip.write_all(redact_summary(summary).as_bytes())?;
     for name in [LOG_FILE, LOG_BACKUP] {
         let text = match crate::files::read_text(&log_folder.join(name)) {

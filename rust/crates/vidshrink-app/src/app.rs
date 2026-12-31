@@ -426,6 +426,11 @@ impl VidShrinkApp {
         let shrink_options = ShrinkUiOptions {
             target_mb: settings.shrink_target_mb,
             codec: initial_codec,
+            speed_mode: if settings.fast_gpu == Some(true) {
+                SpeedMode::Fast
+            } else {
+                SpeedMode::Quality
+            },
             ..ShrinkUiOptions::default()
         };
         let convert_queue = ConvertQueueManager::new(&storage_dir);
@@ -1126,11 +1131,9 @@ impl VidShrinkApp {
                             self.refresh_shrink_preview();
                         }
                         4 => {
-                            self.shrink_options.speed_mode = match self.shrink_options.speed_mode {
-                                SpeedMode::Quality => SpeedMode::Fast,
-                                SpeedMode::Fast => SpeedMode::Quality,
-                            };
-                            self.refresh_shrink_preview();
+                            self.set_fast_mode(
+                                self.shrink_options.speed_mode == SpeedMode::Quality,
+                            );
                         }
                         5 => {
                             self.shrink_options.measure = !self.shrink_options.measure;
@@ -1538,7 +1541,7 @@ impl vidshrink_instance::control::ControlHost for AppControlHost<'_, '_> {
             ..ShrinkUiOptions::default()
         };
         self.app
-            .start_shrink_with(vec![PathBuf::from(path)], options, None, self.cx)
+            .start_shrink_with(vec![PathBuf::from(path)], options, None, None, self.cx)
     }
 }
 

@@ -1,10 +1,11 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use vidshrink_core::engine::arguments;
 use vidshrink_core::engine::codec::{self, EncoderVendor};
+use vidshrink_core::engine::hardware_verdict::EncoderProbeResult;
 use vidshrink_core::engine::plan::{EncoderAvailability, EncoderProbeState};
 
 use crate::tools::{Cancel, Captured, ToolError, Tools, run};
@@ -30,7 +31,7 @@ pub struct Capabilities {
     encoders: HashSet<String>,
     filters: HashSet<String>,
     version: String,
-    probed: Mutex<HashMap<String, bool>>,
+    probed: Mutex<HashMap<String, (bool, i64)>>,
     hdr10: Mutex<HashMap<String, Option<&'static str>>>,
     options: Mutex<HashMap<(String, String, String), bool>>,
 }
@@ -144,17 +145,29 @@ impl Capabilities {
         self.try_encode("error", &codec::device_args(name), &after, |_| true)
     }
 
-    fn measured(&self, name: &str) -> Option<bool> {
+    pub fn probe(&self, name: &str) -> EncoderProbeResult {
         let key = name.to_lowercase();
-        if let Some(known) = cached(&self.probed, &key) {
-            return Some(known);
+        if !self.has_encoder(name) {
+            return EncoderProbeResult::missing(name);
         }
-        let works = if self.has_encoder(name) {
-            self.probe_encoder(name)?
-        } else {
-            false
+        let (succeeded, elapsed_ms) = match cached(&self.probed, &key) {
+            Some(known) => known,
+            None => {
+                let started = Instant::now();
+                let works = self.probe_encoder(name);
+                let elapsed = started.elapsed().as_millis() as i64;
+                let Some(works) = works else {
+                    return EncoderProbeResult::unmeasured(name, elapsed);
+                };
+                *lock(&self.probed).entry(key).or_insert((works, elapsed))
+            }
         };
-        Some(*lock(&self.probed).entry(key).or_insert(works))
+        EncoderProbeResult {
+            codec: name.to_owned(),
+            succeeded,
+            elapsed_ms,
+            measured: true,
+        }
     }
 
     fn probe_hdr10(&self, name: &str) -> (Option<&'static str>, bool) {
@@ -220,16 +233,16 @@ impl EncoderAvailability for Capabilities {
     }
 
     fn works_as_encoder(&self, codec: &str) -> bool {
-        self.measured(codec)
-            .unwrap_or_else(|| self.has_encoder(codec))
+        let probe = self.probe(codec);
+        if probe.measured {
+            probe.succeeded
+        } else {
+            self.has_encoder(codec)
+        }
     }
 
     fn encoder_state(&self, codec: &str) -> EncoderProbeState {
-        match cached(&self.probed, &codec.to_lowercase()) {
-            Some(works) => state(works),
-            None if self.has_encoder(codec) => EncoderProbeState::Unmeasured,
-            None => EncoderProbeState::NotWorking,
-        }
+        self.probe(codec).state()
     }
 
     fn supports_encoder_option(&self, codec: &str, option: &str, value: &str) -> bool {
@@ -251,6 +264,7 @@ impl EncoderAvailability for Capabilities {
     }
 
     fn hdr10_state(&self, codec: &str) -> Option<EncoderProbeState> {
+        self.hdr10_pixel_format(codec);
         Some(match cached(&self.hdr10, &codec.to_lowercase()) {
             Some(format) => state(format.is_some()),
             None if self.has_encoder(codec) => EncoderProbeState::Unmeasured,

@@ -74,7 +74,7 @@ jobs:
           - { rid: linux-x64, os: ubuntu-24.04 }
           - { rid: linux-arm64, os: ubuntu-24.04-arm }
           - { rid: osx-arm64, os: macos-15 }
-          - { rid: osx-x64, os: macos-15-intel }
+          - { rid: osx-x64, os: macos-15 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -96,6 +96,8 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
             xvfb-run -a -s "-screen 0 1440x900x24" bash tools/rust-paket/Dene.sh "$SURUM" ${{ matrix.rid }} varlik sonuc
+          elif [ "${{ matrix.rid }}" = osx-x64 ]; then
+            arch -x86_64 /bin/bash tools/rust-paket/Dene.sh "$SURUM" osx-x64 varlik sonuc
           else
             bash tools/rust-paket/Dene.sh "$SURUM" ${{ matrix.rid }} varlik sonuc
           fi

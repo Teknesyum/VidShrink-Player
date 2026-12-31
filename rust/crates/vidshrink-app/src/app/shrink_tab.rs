@@ -66,6 +66,7 @@ impl VidShrinkApp {
                 match res {
                     Ok(cache) => {
                         app.shrink_probe_cache = Some(Arc::clone(&cache));
+                        app.probe_hardware(Arc::clone(&cache), cx);
                         app.shrink_measure_handle = Some(PreviewMeasureHandle::start(cache, opts));
                     }
                     Err(err) => {
@@ -78,6 +79,54 @@ impl VidShrinkApp {
             });
         })
         .detach();
+    }
+
+    fn probe_hardware(&mut self, cache: Arc<ProbeCache>, cx: &mut Context<Self>) {
+        if self.hardware_verdict.is_some() {
+            return;
+        }
+        self.hardware_verdict =
+            Some(vidshrink_core::engine::hardware_verdict::HardwareVerdict::not_probed());
+        let task = cx.background_executor().spawn(async move {
+            crate::core_bridges::measure_hardware_verdict(&cache.capabilities)
+        });
+        cx.spawn(async move |this, cx| {
+            let verdict = task.await;
+            let _ = this.update(cx, |app, cx| {
+                let reprobe = std::env::var("VIDSHRINK_REPROBE_GPU").ok();
+                if crate::core_bridges::apply_hardware_verdict(
+                    &verdict,
+                    &mut app.settings.fast_gpu,
+                    reprobe.as_deref(),
+                ) {
+                    app.persist_settings();
+                }
+                let fast = app.settings.fast_gpu == Some(true)
+                    && crate::core_bridges::hardware_available(&verdict);
+                app.hardware_verdict = Some(verdict);
+                app.apply_speed_mode(fast);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn apply_speed_mode(&mut self, fast: bool) {
+        let next = if fast {
+            SpeedMode::Fast
+        } else {
+            SpeedMode::Quality
+        };
+        if self.shrink_options.speed_mode != next {
+            self.shrink_options.speed_mode = next;
+            self.refresh_shrink_preview();
+        }
+    }
+
+    pub(super) fn set_fast_mode(&mut self, fast: bool) {
+        self.settings.fast_gpu = Some(fast);
+        self.persist_settings();
+        self.apply_speed_mode(fast);
     }
 
     pub(super) fn refresh_shrink_preview(&mut self) {
@@ -184,10 +233,13 @@ impl VidShrinkApp {
             cx.notify();
             return;
         }
+        let fp = self.shrink_ai_fingerprint(self.shrink_queue.first().map(PathBuf::as_path));
+        self.ai_plan_session.invalidate_if_stale(&fp);
         self.start_shrink_with(
             self.shrink_queue.clone(),
             self.shrink_options.clone(),
             self.shrink_measured.clone(),
+            self.ai_plan_session.accepted_plan.clone(),
             cx,
         );
     }
@@ -197,6 +249,7 @@ impl VidShrinkApp {
         inputs: Vec<PathBuf>,
         options: ShrinkUiOptions,
         measured: Option<Arc<MeasuredPlanEntry>>,
+        ai_override: Option<vidshrink_core::engine::plan::EncodePlan>,
         cx: &mut Context<Self>,
     ) -> bool {
         if self.shrink_handle.as_ref().is_some_and(|h| h.snapshot().0) {
@@ -215,7 +268,6 @@ impl VidShrinkApp {
             prev.cancel();
         }
         self.quality_measure_status = None;
-        let ai_override = self.ai_plan_session.accepted_plan.clone();
         self.shrink_handle = Some(ShrinkBatchHandle::start_with_override(
             inputs,
             options,
@@ -354,15 +406,7 @@ impl VidShrinkApp {
     }
 
     pub(super) fn shrink_ai_fingerprint(&self, input: Option<&Path>) -> String {
-        format!(
-            "{:?}|{:.2}|{:?}|{:?}|{:?}|{:?}",
-            input,
-            self.shrink_options.target_mb,
-            self.shrink_options.codec,
-            self.shrink_options.intent,
-            self.shrink_options.speed_mode,
-            self.shrink_options.encoder_path
-        )
+        crate::core_bridges::ai_plan_fingerprint(input, &self.shrink_options)
     }
 
     pub(super) fn start_short_preview(&mut self, cx: &mut Context<Self>) {
@@ -510,24 +554,6 @@ impl VidShrinkApp {
 
     pub(super) fn render_shrink_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let pal = palette();
-        if let (Some(cache), Some(measured)) = (&self.shrink_probe_cache, &self.shrink_measured)
-            && self.hardware_verdict.is_none()
-        {
-            let reprobe_env = std::env::var("VIDSHRINK_REPROBE_GPU").ok();
-            let (verdict, applied) = crate::core_bridges::probe_hardware_fast_gpu_from_caps(
-                &cache.capabilities,
-                measured.decided.plan.video_bitrate_k,
-                measured.decided.plan.width,
-                measured.decided.plan.height,
-                measured.decided.plan.fps,
-                &mut self.settings.fast_gpu,
-                reprobe_env.as_deref(),
-            );
-            if applied {
-                self.persist_settings();
-            }
-            self.hardware_verdict = Some(verdict);
-        }
         let (running, _active_idx, items, progress, outcome, overshoot) =
             if let Some(handle) = &self.shrink_handle {
                 let snap = handle.snapshot();
@@ -688,11 +714,7 @@ impl VidShrinkApp {
                 },
                 false,
                 cx.listener(|this, _, _, cx| {
-                    this.shrink_options.speed_mode = match this.shrink_options.speed_mode {
-                        SpeedMode::Quality => SpeedMode::Fast,
-                        SpeedMode::Fast => SpeedMode::Quality,
-                    };
-                    this.refresh_shrink_preview();
+                    this.set_fast_mode(this.shrink_options.speed_mode == SpeedMode::Quality);
                     cx.notify();
                 }),
             ))
@@ -1935,7 +1957,7 @@ impl VidShrinkApp {
         }
 
         if let Some(ref verdict) = self.hardware_verdict {
-            let gpu_on = self.settings.fast_gpu.unwrap_or(verdict.enable_fast_mode);
+            let gpu_on = self.shrink_options.speed_mode == SpeedMode::Fast;
             let summary = crate::core_bridges::hardware_verdict_summary(verdict, gpu_on);
             card = card.child(
                 div()
@@ -1958,15 +1980,7 @@ impl VidShrinkApp {
                                 crate::i18n::tr("main.fast-gpu"),
                                 gpu_on,
                                 cx.listener(move |this, _, _, cx| {
-                                    let next = !this.settings.fast_gpu.unwrap_or(false);
-                                    this.settings.fast_gpu = Some(next);
-                                    this.shrink_options.encoder_path = if next {
-                                        EncoderPathOverride::Hardware
-                                    } else {
-                                        EncoderPathOverride::Software
-                                    };
-                                    this.persist_settings();
-                                    this.refresh_shrink_preview();
+                                    this.set_fast_mode(!gpu_on);
                                     cx.notify();
                                 }),
                             )),

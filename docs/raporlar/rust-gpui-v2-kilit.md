@@ -560,3 +560,19 @@ Birleşen: Codex'in kalite ölçümü (200 satır C# ile aynı, kodu değişmedi
 
 - Antigravity `ag/cekirdek-baglama`: önizleme, kalite, yapay zekâ planı, kap işlemleri arayüzde.
 - Codex `codex/destek-gunluk`: günlük, destek, çıktı tarihi, komut satırı başlıkları.
+
+## On birinci tur
+
+Birleşen: Antigravity'nin `ag/cekirdek-baglama` (önizleme, kalite, yapay zekâ planı, kap işlemleri arayüzde) ve Codex'in `codex/destek-gunluk` (günlük, destek paketi, çıktı tarihi, komut satırı başlıkları) dalları.
+
+Denetimin düzelttikleri:
+
+- Donanım kodlayıcısı ölçülmeden seçiliyordu: `--fast`, NVIDIA olmayan Linux'ta `av1_nvenc` seçip düşüyordu. Çekirdeğe verilen yetenek artık sorulunca ölçüyor (`Capabilities::probe`).
+- Arayüz donanım hükmünü uydurma bir ölçümle veriyordu (başarılı, 120 ms). Artık arka planda gerçek yoklama koşuyor ve C#'taki sabit kaynakla karar veriliyor.
+- Hızlı GPU ayarı kodlama yolunu değiştiriyordu; C#'taki gibi hız kipini değiştiriyor.
+- Kabul edilen yapay zekâ planı başka dosyaya da uygulanabiliyordu. Artık dosya ve planı etkileyen bütün ayarlar aynıysa geçerli; dışarıdan gelen küçültme isteği planı hiç almıyor.
+- Komut satırı başlık hataları ham anahtar yazıyordu, Türkçe cümle oldu. Destek özetindeki kültür Windows'ta boştu, dolduruldu.
+
+Codex'in takıldığı OS 32 kilidi birleştirmeyi engellemiyor: test klasörleri artık koşum başına ayrı, kilitli dosyada takasın geri alınması testle ölçülü. O günkü kilidin sahibi bilinmiyor.
+
+Linux ve macOS paketi `rust-yayin` akışına girdi; `rust-paket-unix` dört hedefi derleyip kurar, bir dosya küçültür, uygulamayı açar ve kaldırır. macOS Intel denemesi Apple işlemcili koşucuda Rosetta ile yapılır: Intel koşucuda Homebrew ffmpeg'i kaynaktan derlediği için süre yetmiyordu.

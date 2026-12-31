@@ -92,22 +92,37 @@ fn baslik_secenekleri_envanteri_ve_secimi_belirler() {
         Err(TitleError::NoneInRange)
     ));
     for (flags, message) in [
-        (&["--baslik", "0"][..], "error.bad-title"),
+        (
+            &["--baslik", "0"][..],
+            "Başlık numarası geçersiz ya da kaynakta yok",
+        ),
         (
             &["--ana-icerik", "--baslik", "1"][..],
-            "error.title-and-main-feature",
+            "--baslik ile --ana-icerik birlikte verilemez",
         ),
         (
             &["--baslik", "1", "--ana-icerik"][..],
-            "error.title-and-main-feature",
+            "--baslik ile --ana-icerik birlikte verilemez",
         ),
-        (&["--asgari-sure", "NaN"][..], "error.bad-min-duration"),
-        (&["--asgari-sure", "-1"][..], "error.bad-min-duration"),
-        (&["--azami-sure", "0"][..], "error.bad-max-duration"),
-        (&["--azami-sure", "86401"][..], "error.bad-max-duration"),
+        (
+            &["--asgari-sure", "NaN"][..],
+            "Asgari süre saniye cinsinden bir sayı olmalı",
+        ),
+        (
+            &["--asgari-sure", "-1"][..],
+            "Asgari süre saniye cinsinden bir sayı olmalı",
+        ),
+        (
+            &["--azami-sure", "0"][..],
+            "Azami süre sıfırdan büyük ve --asgari-sure değerinden küçük olmayan bir saniye sayısı olmalı",
+        ),
+        (
+            &["--azami-sure", "86401"][..],
+            "Azami süre sıfırdan büyük ve --asgari-sure değerinden küçük olmayan bir saniye sayısı olmalı",
+        ),
         (
             &["--asgari-sure", "10", "--azami-sure", "8"][..],
-            "error.bad-max-duration",
+            "Azami süre sıfırdan büyük ve --asgari-sure değerinden küçük olmayan bir saniye sayısı olmalı",
         ),
     ] {
         assert!(parse_shrink(flags).unwrap_err().contains(message));

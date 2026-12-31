@@ -8,15 +8,17 @@ use vidshrink_core::edit::remux::{
 };
 use vidshrink_core::engine::ai_plan::{self, AiPlan};
 use vidshrink_core::engine::arguments::BuildContext;
+use vidshrink_core::engine::calculator;
 use vidshrink_core::engine::hardware_verdict::{
-    EncoderProbeResult, HardwareVerdict, Reason as HardwareReason, reprobe_requested,
+    HardwareVerdict, Reason as HardwareReason, reprobe_requested,
 };
 use vidshrink_core::engine::options::PlanOptions;
 use vidshrink_core::engine::performance::{
     Finding, FindingCode, PerformanceResult, RecordingImpact,
 };
-use vidshrink_core::engine::plan::{EncodePlan, EncoderAvailability};
+use vidshrink_core::engine::plan::EncodePlan;
 use vidshrink_core::engine::preview::{PreviewRequest, WINDOW_SECONDS, segment};
+use vidshrink_core::engine::strategy::SpeedMode;
 use vidshrink_core::media::StreamKind;
 use vidshrink_ffmpeg::capabilities::{Capabilities, NULL_SINK};
 use vidshrink_ffmpeg::performance_probe;
@@ -25,7 +27,7 @@ use vidshrink_ffmpeg::quality::{self, Band, Metric, OutputQuality};
 use vidshrink_ffmpeg::remux::{self, RemuxRunError};
 use vidshrink_ffmpeg::tools::{Cancel, Tools};
 
-use crate::shrink::{MeasuredPlanEntry, ProbeCache};
+use crate::shrink::{MeasuredPlanEntry, ProbeCache, ShrinkUiOptions};
 
 #[derive(Clone)]
 pub struct ShortPreviewReady {
@@ -276,21 +278,55 @@ pub fn format_output_quality(quality: OutputQuality) -> String {
     )
 }
 
-pub fn decide_hardware_fast_gpu(
-    probe: &EncoderProbeResult,
-    requested_bitrate_k: i32,
-    width: i32,
-    height: i32,
-    fps: f64,
+const HARDWARE_PROBE_TARGET_MB: f64 = 16.0;
+
+pub fn measure_hardware_verdict(caps: &Capabilities) -> HardwareVerdict {
+    let source = MediaInfo {
+        file_path: "hardware-probe.mp4".into(),
+        file_size_bytes: 200_000_000,
+        duration_seconds: 120.0,
+        width: 1920,
+        height: 1080,
+        fps: 30.0,
+        video_codec: "h264".into(),
+        total_bitrate_bps: 14_000_000,
+        ..MediaInfo::default()
+    };
+    let options = PlanOptions {
+        target_mb: HARDWARE_PROBE_TARGET_MB,
+        speed_mode: SpeedMode::Fast,
+        ..PlanOptions::default()
+    };
+    let Ok(decided) = calculator::build(&source, &options, None, Some(caps)) else {
+        return HardwareVerdict::not_probed();
+    };
+    let plan = decided.plan;
+    let probe = caps.probe(&plan.codec);
+    HardwareVerdict::decide(
+        &probe,
+        plan.video_bitrate_k,
+        plan.width,
+        plan.height,
+        plan.fps,
+    )
+}
+
+pub fn apply_hardware_verdict(
+    verdict: &HardwareVerdict,
     fast_gpu_setting: &mut Option<bool>,
     reprobe_env: Option<&str>,
-) -> (HardwareVerdict, bool) {
+) -> bool {
     if reprobe_requested(reprobe_env) {
         *fast_gpu_setting = None;
     }
-    let verdict = HardwareVerdict::decide(probe, requested_bitrate_k, width, height, fps);
-    let applied = verdict.apply_to(fast_gpu_setting);
-    (verdict, applied)
+    verdict.apply_to(fast_gpu_setting)
+}
+
+pub fn hardware_available(verdict: &HardwareVerdict) -> bool {
+    !matches!(
+        verdict.reason,
+        HardwareReason::NotProbed | HardwareReason::NoHardwareEncoder | HardwareReason::ProbeFailed
+    )
 }
 
 pub fn hardware_verdict_summary(verdict: &HardwareVerdict, fast_gpu_enabled: bool) -> String {
@@ -452,6 +488,16 @@ pub struct AiPlanSession {
     pub accepted_plan: Option<EncodePlan>,
     pub fingerprint: Option<String>,
     pub status_message: Option<String>,
+}
+
+pub fn ai_plan_fingerprint(input: Option<&Path>, options: &ShrinkUiOptions) -> String {
+    let input = input.map(|p| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()));
+    let planning = ShrinkUiOptions {
+        output_dir: None,
+        priority: ShrinkUiOptions::default().priority,
+        ..options.clone()
+    };
+    format!("{input:?}|{planning:?}")
 }
 
 impl AiPlanSession {
@@ -755,43 +801,12 @@ pub fn remux_kind_label(kind: StreamKind) -> String {
     crate::i18n::tr(key)
 }
 
-pub fn probe_hardware_fast_gpu_from_caps(
-    caps: &Capabilities,
-    requested_bitrate_k: i32,
-    width: i32,
-    height: i32,
-    fps: f64,
-    fast_gpu_setting: &mut Option<bool>,
-    reprobe_env: Option<&str>,
-) -> (HardwareVerdict, bool) {
-    let candidate = performance_probe::HARDWARE_CANDIDATES
-        .into_iter()
-        .find(|c| caps.has_encoder(c));
-    let probe = match candidate {
-        Some(codec) => EncoderProbeResult {
-            codec: codec.to_string(),
-            succeeded: true,
-            elapsed_ms: 120,
-            measured: true,
-        },
-        None => EncoderProbeResult::missing("libx264"),
-    };
-    decide_hardware_fast_gpu(
-        &probe,
-        requested_bitrate_k,
-        width,
-        height,
-        fps,
-        fast_gpu_setting,
-        reprobe_env,
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::Duration;
-    use vidshrink_core::engine::plan::{EncodeMode, EncoderProbeState};
+    use vidshrink_core::engine::hardware_verdict::EncoderProbeResult;
+    use vidshrink_core::engine::plan::{EncodeMode, EncoderAvailability, EncoderProbeState};
     use vidshrink_core::media::SourceStream;
     use vidshrink_ffmpeg::performance_probe::{ProbeBackend, Run};
     use vidshrink_ffmpeg::tools::ToolError;
@@ -872,6 +887,35 @@ mod tests {
     }
 
     #[test]
+    fn ai_fingerprint_follows_every_planning_option_but_not_the_destination() {
+        let base = ShrinkUiOptions::default();
+        let input = Some(Path::new("a.mp4"));
+        let print = ai_plan_fingerprint(input, &base);
+        assert_ne!(print, ai_plan_fingerprint(Some(Path::new("b.mp4")), &base));
+        for changed in [
+            ShrinkUiOptions {
+                trim_start_sec: Some(3.0),
+                ..base.clone()
+            },
+            ShrinkUiOptions {
+                grayscale: true,
+                ..base.clone()
+            },
+            ShrinkUiOptions {
+                audio_denoise: true,
+                ..base.clone()
+            },
+        ] {
+            assert_ne!(print, ai_plan_fingerprint(input, &changed));
+        }
+        let elsewhere = ShrinkUiOptions {
+            output_dir: Some("out".into()),
+            ..base
+        };
+        assert_eq!(print, ai_plan_fingerprint(input, &elsewhere));
+    }
+
+    #[test]
     fn quality_format_and_hardware_verdict_flow() {
         assert!(should_run_measured_search(true, true, true, false));
         assert!(!should_run_measured_search(true, true, true, true));
@@ -892,19 +936,15 @@ mod tests {
             elapsed_ms: 250,
             measured: true,
         };
-        let (verdict, applied) =
-            decide_hardware_fast_gpu(&probe, 8000, 1920, 1080, 30.0, &mut fast_gpu, None);
-        assert!(applied);
+        let verdict = HardwareVerdict::decide(&probe, 8000, 1920, 1080, 30.0);
+        assert!(apply_hardware_verdict(&verdict, &mut fast_gpu, None));
+        assert!(hardware_available(&verdict));
+        assert!(!hardware_available(&HardwareVerdict::not_probed()));
         assert!(verdict.enable_fast_mode);
         assert_eq!(fast_gpu, Some(true));
 
-        let (_, applied_again) =
-            decide_hardware_fast_gpu(&probe, 8000, 1920, 1080, 30.0, &mut fast_gpu, None);
-        assert!(!applied_again);
-
-        let (_, applied_reprobe) =
-            decide_hardware_fast_gpu(&probe, 8000, 1920, 1080, 30.0, &mut fast_gpu, Some("1"));
-        assert!(applied_reprobe);
+        assert!(!apply_hardware_verdict(&verdict, &mut fast_gpu, None));
+        assert!(apply_hardware_verdict(&verdict, &mut fast_gpu, Some("1")));
         assert!(!hardware_verdict_summary(&verdict, true).is_empty());
     }
 

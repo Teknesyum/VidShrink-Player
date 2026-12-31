@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -23,6 +24,7 @@ pub enum UpdatePhase {
     Checking,
     Downloading,
     Ready,
+    #[cfg_attr(not(windows), allow(dead_code))]
     ReadyOnExit,
     Installing,
     UpToDate,
@@ -110,7 +112,7 @@ impl UpdateController {
             let cancel = Arc::clone(&self.cancel);
             thread::spawn(move || {
                 thread::sleep(Duration::from_secs(2));
-                if cancel.is_canceled_flag() {
+                if cancel.load(Ordering::Acquire) {
                     return;
                 }
                 let Ok(Some(lock)) = UpdateLock::take(&install.base, Duration::from_secs(1)) else {
@@ -345,16 +347,6 @@ impl UpdateController {
             return;
         }
         let _ = spawn_launcher_on_exit();
-    }
-}
-
-trait CancelFlagExt {
-    fn is_canceled_flag(&self) -> bool;
-}
-
-impl CancelFlagExt for AtomicBool {
-    fn is_canceled_flag(&self) -> bool {
-        self.load(Ordering::Acquire)
     }
 }
 
