@@ -8,6 +8,7 @@ use vidshrink_ffmpeg::attempts::EncodeResult;
 
 pub mod convert;
 pub mod edit;
+pub mod source_titles;
 pub mod watch;
 
 pub const USAGE: &str = "\
@@ -16,6 +17,7 @@ Kullanım:
   vidshrink izle <klasör> --cikti <klasör> --hedef <MB> [seçenekler]
   vidshrink donustur <dosya> [seçenekler]
   vidshrink teslim <proje> [seçenekler]
+  vidshrink --gunluk
 
 kucult:
 
@@ -26,6 +28,10 @@ kucult:
   --olcumsuz, --no-measure  kaynağı örneklemeden karar ver
   --kirp, --crop          siyah kenarları bulup kırp
   --kirpma-kipi, --crop-mode  otomatik ya da temkinli
+  --tarama, --scan       başlıkları listele, kodlama yapma (--json desteklenir)
+  --baslik, --title      başlık numarası
+  --ana-icerik, --main-feature  en uzun başlığı seç
+  --asgari-sure, --min-duration ve --azami-sure, --max-duration  başlık süresi (sn)
 
 izle (klasöre düşen videoları küçültür, Ctrl+C ile durur):
   --cikti, --output, -o   çıktı klasörü, izlenenden farklı olmalı
@@ -99,6 +105,7 @@ pub struct Request {
     pub speed: SpeedMode,
     pub measure: bool,
     pub crop: Option<CropMode>,
+    pub titles: source_titles::Options,
 }
 
 pub fn parse_size(text: &str) -> Option<f64> {
@@ -136,12 +143,16 @@ fn parse_options(args: &[String]) -> Result<Request, String> {
     let mut args = args.iter();
     let (mut input, mut target, mut output) = (None, None, None);
     let mut codec = Codec::Auto;
+    let mut titles = source_titles::Options::default();
     let (mut speed, mut measure, mut crop) = (SpeedMode::default(), true, None);
     while let Some(arg) = args.next() {
         let mut value = || {
             args.next()
                 .ok_or_else(|| format!("{arg} bir değer bekliyor"))
         };
+        if titles.parse(arg, &mut value)? {
+            continue;
+        }
         match arg.as_str() {
             "--hedef" | "--target" => {
                 let v = value()?;
@@ -177,6 +188,7 @@ fn parse_options(args: &[String]) -> Result<Request, String> {
             other => return Err(format!("fazladan değer: {other}")),
         }
     }
+    titles.validate()?;
     Ok(Request {
         input: input.ok_or(NO_INPUT)?,
         target_mb: target.ok_or("--hedef verilmedi")?,
@@ -185,6 +197,7 @@ fn parse_options(args: &[String]) -> Result<Request, String> {
         speed,
         measure,
         crop,
+        titles,
     })
 }
 

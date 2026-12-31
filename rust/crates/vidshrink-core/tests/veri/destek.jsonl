@@ -1,0 +1,30 @@
+{"ad":"surum-notu","sonuc":"https://github.com/Teknesyum/VidShrink-Player/releases/tag/v0.0.3-beta"}
+{"ad":"hata-adresi","sonuc":"https://github.com/Teknesyum/VidShrink-Player/issues/new?template=bug_report.yml&version=0.0.3-beta&os=Windows%20%26%20T%C3%BCrk%C3%A7e%20%28X64%29&log-path=~%5CAppData%5Cgunluk%5Cvidshrink.log"}
+{"ad":"paket-adi","sonuc":"vidshrink-tani-20261231-1012.zip"}
+{"ad":"gizli-yol","sonuc":"~\\AppData\\gunluk\\vidshrink.log"}
+{"ad":"komsu-yol","sonuc":"C:\\Users\\Deneme2\\clip.mp4"}
+{"ad":"bos-ev","sonuc":"C:\\Users\\Deneme\\AppData\\gunluk\\vidshrink.log"}
+{"ad":"yol-indirge","sonuc":"girdi.mp4 out.mkv clip.mov -map 0:v:0"}
+{"ad":"gunluk-blok","sonuc":"=== 2026-12-31 10:12:34 +03:00 ===\nvidshrink: 0.0.3\nffmpeg: 8.0\nkomut: ffmpeg -i girdi.mp4\ncikis: 1  sure: 1.25 sn\nstderr:\n  hata 2: clip.mp4\n  hata 3: clip.mp4\n  hata 4: clip.mp4\n  hata 5: clip.mp4\n  hata 6: clip.mp4\n  hata 7: clip.mp4\n  hata 8: clip.mp4\n  hata 9: clip.mp4\n  hata 10: clip.mp4\n  hata 11: clip.mp4\n  hata 12: clip.mp4\n  hata 13: clip.mp4\n  hata 14: clip.mp4\n  hata 15: clip.mp4\n  hata 16: clip.mp4\n\n"}
+{"ad":"sistem","sonuc":"vidshrink: 0.0.3-beta\nos: Windows & Türkçe (X64)\nrid: win-x64\ndotnet: .NET 8.0.0\nculture: tr-TR\nlog: ~\\AppData\\gunluk\\vidshrink.log\nupdate-last-success: 2026-12-30 10:12:34 +03:00\nupdate-failures: 3\nupdate-failing-since: 2026-12-31 10:12:34 +03:00\nupdate-last-error: açılmadı manifest.json\n"}
+{"ad":"sistem-bos","sonuc":"vidshrink: 0.0.3-beta\nos: Windows & Türkçe (X64)\nrid: win-x64\ndotnet: .NET 8.0.0\nculture: tr-TR\nlog: ~\\AppData\\gunluk\\vidshrink.log\nupdate-last-success: -\nupdate-failures: 0\n"}
+{"ad":"istek-ayrik","sonuc":["--kucult","8","media title.mp4"]}
+{"ad":"istek-tirnak","sonuc":["--kucult","25","media title.mp4"]}
+{"ad":"istek-hedefsiz","sonuc":"NoTarget"}
+{"ad":"istek-harf","sonuc":"TargetNotANumber"}
+{"ad":"istek-sifir","sonuc":"TargetNotPositive"}
+{"ad":"istek-listede-yok","sonuc":"TargetNotInQuickList"}
+{"ad":"istek-dosya-yok","sonuc":"NoPath"}
+{"ad":"istek-kontrol","sonuc":null}
+{"ad":"istek-kontrol-yok","sonuc":"NoPath"}
+{"ad":"bildirim-bayt","sonuc":"302E302E33"}
+{"ad":"bildirim","sonuc":"0.0.3"}
+{"ad":"bildirim-silindi","sonuc":true}
+{"ad":"kayit","sonuc":"time: 2026-12-31 10:12:34 +03:00\napp: 0.0.3\nplatform: Windows\ntarget: Screen\ncapture: gdigrab\nfallback: None\noutputs: 0\ntarget-output: -\nwindow-clipped: no\nhdr-capture: no\nhdr-static: -\nhdr-to-sdr: no\nhdr-tonemap: no\nhdr-tonemap-missing: no\nhdr-lost: no\nhdr-on-gdigrab: no\ncontainer: mkv\nencoder: libx264\npixel-format: yuv420p\ncolor-space: -\ncolor-range: -\nfps: 25\nargs: -i desktop vidshrink.log\n"}
+{"ad":"kayit-hata","sonuc":"time: 2026-12-31 10:12:34 +03:00\napp: 0.0.3\nplatform: Windows\ntarget: Screen\ncapture: gdigrab\nfallback: None\noutputs: 0\ntarget-output: -\nwindow-clipped: no\nhdr-capture: no\nhdr-static: -\nhdr-to-sdr: no\nhdr-tonemap: no\nhdr-tonemap-missing: no\nhdr-lost: no\nhdr-on-gdigrab: no\ncontainer: mkv\nencoder: libx264\npixel-format: yuv420p\ncolor-space: -\ncolor-range: -\nfps: 25\nargs: -\nerror: açılmadı clip.mkv\n"}
+{"ad":"denetim-yok","sonuc":{"durum":"Dustu","surum":null,"sebep":"manifest-yok","failures":1,"lastError":"elle-denetim manifest-yok"}}
+{"ad":"denetim-yeni","sonuc":{"durum":"YeniSurum","surum":"0.0.4","sebep":null,"failures":1,"lastError":"elle-denetim manifest-yok"}}
+{"ad":"denetim-guncel","sonuc":{"durum":"Guncel","surum":"0.0.3","sebep":null,"failures":0,"lastError":""}}
+{"ad":"denetim-bozuk","sonuc":{"durum":"Dustu","surum":null,"sebep":"InvalidDataException: Manifest çözümlenemedi.","failures":1,"lastError":"elle-denetim InvalidDataException: Manifest çözümlenemedi."}}
+{"ad":"cikti-tarihi","sonuc":{"tasindi":true,"degistirme":true,"olusturma":true,"eksikHedef":false}}
+{"ad":"paket","sonuc":[{"name":"sistem.txt","length":7},{"name":"vidshrink.log","length":5},{"name":"vidshrink.1.log","length":1048576}]}

@@ -105,8 +105,18 @@ pub(crate) fn follow(
 pub fn run_command(
     command: &Command,
     cancel: &Cancel,
-    mut progress: Option<OnProgress>,
+    progress: Option<OnProgress>,
 ) -> Result<Vec<String>, EncodeError> {
+    run_command_observed(command, cancel, progress, |_, _, _| {})
+}
+
+pub(crate) fn run_command_observed(
+    command: &Command,
+    cancel: &Cancel,
+    mut progress: Option<OnProgress>,
+    observed: impl FnOnce(i32, f64, &[String]),
+) -> Result<Vec<String>, EncodeError> {
+    let started = Instant::now();
     let mut args = ["-progress", "pipe:1", "-nostats"]
         .map(str::to_owned)
         .to_vec();
@@ -151,6 +161,11 @@ pub fn run_command(
             }
         },
     )?;
+    observed(
+        status.code().unwrap_or(-1),
+        started.elapsed().as_secs_f64(),
+        &errors,
+    );
     let mut tail = VecDeque::with_capacity(TAIL_LINES + 1);
     let mut dropped = Vec::new();
     for line in errors {

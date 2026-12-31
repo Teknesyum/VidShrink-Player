@@ -29,3 +29,7 @@ pub use source::Source;
 pub use stage::{Outcome, Progress, Request, StageError, Staged, stage};
 pub use swap::{Recovery, recover};
 pub use throttle::Throttle;
+
+pub mod applied_notice;
+pub mod manual_check;
+pub mod support;
