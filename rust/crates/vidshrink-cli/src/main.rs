@@ -5,12 +5,15 @@ use std::time::Instant;
 
 use vidshrink_cli::convert::{self, ConvertRequest};
 use vidshrink_cli::edit::{self, EditRequest};
+use vidshrink_cli::profiles::{self, ProfilesRequest};
+use vidshrink_cli::report::{PlanReport, with_result};
 use vidshrink_cli::watch::{self, WatchRequest};
 use vidshrink_cli::{
     CropMode, Request, USAGE, carried_output, exit, exit_code, parse, unique_output,
 };
 use vidshrink_core::edit::export::EditExportSettings;
-use vidshrink_core::engine::calculator::{self, QualityTargetBound};
+use vidshrink_core::engine::arguments::{self, BuildContext, Pass};
+use vidshrink_core::engine::calculator;
 use vidshrink_core::engine::conversion;
 use vidshrink_core::engine::crop;
 use vidshrink_core::engine::filters;
@@ -22,7 +25,7 @@ use vidshrink_core::engine::watch::{
 };
 use vidshrink_core::sayi::{bicim, yuvarla};
 use vidshrink_ffmpeg::attempts::{EncodeError, EncodeJob};
-use vidshrink_ffmpeg::capabilities::Capabilities;
+use vidshrink_ffmpeg::capabilities::{Capabilities, NULL_SINK};
 use vidshrink_ffmpeg::command::EncodeProgress;
 use vidshrink_ffmpeg::convert::writes_folder;
 use vidshrink_ffmpeg::disk::{free_bytes, has_enough_space, required_bytes};
@@ -31,6 +34,7 @@ use vidshrink_ffmpeg::edit_batch::{
 };
 use vidshrink_ffmpeg::edit_export::EditExport;
 use vidshrink_ffmpeg::measure::{MeasureStage, Meter, scene_seconds};
+use vidshrink_ffmpeg::preset_files;
 use vidshrink_ffmpeg::probe_media;
 use vidshrink_ffmpeg::runner::{RunOptions, Runner};
 use vidshrink_ffmpeg::tools::{Cancel, Tools};
@@ -44,6 +48,7 @@ enum Job {
     Convert(Box<ConvertRequest>),
     Edit(EditRequest),
     Watch(WatchRequest),
+    Profiles(ProfilesRequest),
     Log,
 }
 
@@ -60,6 +65,9 @@ fn read(args: &[String]) -> Result<Job, String> {
         }
         Some("teslim" | "export") => edit::parse(&args[1..]).map(Job::Edit),
         Some("--gunluk" | "--log" | "gunluk") => Ok(Job::Log),
+        Some("profiller" | "presets" | "--profiller" | "--presets") => {
+            profiles::parse(&args[1..]).map(Job::Profiles)
+        }
         Some("izle" | "watch") => watch::parse(&args[1..]).map(Job::Watch),
         _ => parse(args).map(Job::Shrink),
     }
@@ -67,9 +75,17 @@ fn read(args: &[String]) -> Result<Job, String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args
-        .iter()
-        .any(|a| a == "--yardim" || a == "--help" || a == "-h")
+    if let [only] = args.as_slice()
+        && ["-v", "--surum", "surum", "--version", "version"].contains(&only.as_str())
+    {
+        println!("vidshrink {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::from(exit::IN_BAND);
+    }
+    if args.is_empty()
+        || ["yardim", "help"].contains(&args[0].as_str())
+        || args
+            .iter()
+            .any(|a| a == "--yardim" || a == "--help" || a == "-h")
     {
         print!("{USAGE}");
         return ExitCode::from(exit::IN_BAND);
@@ -91,6 +107,7 @@ fn main() -> ExitCode {
         Job::Convert(request) => convert_file(request, &cancel),
         Job::Edit(request) => deliver(request, &cancel),
         Job::Watch(request) => watch_folder(request, &cancel),
+        Job::Profiles(request) => show_profiles(request),
         Job::Log => Ok(show_log()),
     };
     let code = outcome.unwrap_or_else(|message| {
@@ -105,12 +122,46 @@ fn main() -> ExitCode {
     ExitCode::from(code)
 }
 
-fn log_folder() -> Option<PathBuf> {
+fn settings_file() -> Option<PathBuf> {
     let executable = std::env::current_exe().ok()?;
-    let folders = Folders::locate(executable.parent()?)?;
-    Some(vidshrink_ffmpeg::diagnostic_log::folder(
-        &folders.settings_file(),
-    ))
+    Some(Folders::locate(executable.parent()?)?.settings_file())
+}
+
+fn settings_folder() -> Option<PathBuf> {
+    settings_file()?.parent().map(Path::to_path_buf)
+}
+
+fn log_folder() -> Option<PathBuf> {
+    Some(vidshrink_ffmpeg::diagnostic_log::folder(&settings_file()?))
+}
+
+fn show_profiles(request: &ProfilesRequest) -> Result<u8, String> {
+    let user = settings_folder()
+        .map(|folder| preset_files::load_user(&folder))
+        .transpose()
+        .map_err(|e| {
+            format!(
+                "kendi profilleriniz okunamadı: {}",
+                profiles::store_message(&e)
+            )
+        })?
+        .unwrap_or_default();
+    let Some(path) = &request.export else {
+        print!("{}", profiles::listing(&user));
+        return Ok(exit::IN_BAND);
+    };
+    match profiles::select_export(&user, &request.ids) {
+        Ok(list) => {
+            preset_files::export(path, &list)
+                .map_err(|e| format!("{} yazılamadı: {e}", path.display()))?;
+            println!("{} profil yazıldı: {}", list.len(), path.display());
+            Ok(exit::IN_BAND)
+        }
+        Err(message) => {
+            eprintln!("{message}");
+            Ok(exit::USAGE)
+        }
+    }
 }
 
 fn show_log() -> u8 {
@@ -328,6 +379,10 @@ fn deliver(request: &EditRequest, cancel: &Cancel) -> Result<u8, String> {
 }
 
 fn watch_folder(request: &WatchRequest, cancel: &Cancel) -> Result<u8, String> {
+    if let Err(message) = profiles::resolve(&request.shrink, settings_folder().as_deref()) {
+        eprintln!("{message}");
+        return Ok(exit::USAGE);
+    }
     let folder = full_path(&request.folder).map_err(|e| e.to_string())?;
     let output = full_path(&request.output).map_err(|e| e.to_string())?;
     if !folder.is_dir() {
@@ -413,6 +468,15 @@ fn rejected(message: String) -> Shrunk {
 }
 
 fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<Shrunk, String> {
+    let started = Instant::now();
+    let quiet = request.titles.json;
+    let resolved = match profiles::resolve(request, settings_folder().as_deref()) {
+        Ok(resolved) => resolved,
+        Err(message) => return Ok(rejected(message)),
+    };
+    for note in &resolved.notes {
+        eprintln!("{note}");
+    }
     let tools = Tools::locate(None).map_err(|e| e.to_string())?;
     let input = absolute(&request.input).map_err(|e| e.to_string())?;
     let info =
@@ -438,7 +502,7 @@ fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<S
         }
     };
     let capabilities = Capabilities::load(&tools, cancel).map_err(|e| e.to_string())?;
-    let mut options = request.plan_options();
+    let mut options = request.plan_options_with(resolved.profile.as_ref());
     let problems = filters::validate(&info, &options.filters);
     if !problems.is_empty() {
         return Ok(rejected(format!(
@@ -465,9 +529,14 @@ fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<S
             CropMode::Conservative => crop::decide_conservative,
         };
         options.filters.crop = decide(&samples, info.width, info.height);
-        match options.filters.crop {
-            Some(rect) => println!("siyah kenar kırpılıyor: {rect}"),
-            None => println!("kırpılacak siyah kenar bulunamadı"),
+        let message = options.filters.crop.map_or_else(
+            || "kırpılacak siyah kenar bulunamadı".to_owned(),
+            |rect| format!("siyah kenar kırpılıyor: {rect}"),
+        );
+        if quiet {
+            eprintln!("{message}");
+        } else {
+            println!("{message}");
         }
     }
     let (mut profile, scene_seconds) = if request.measure {
@@ -488,6 +557,7 @@ fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<S
     } else {
         (None, None)
     };
+    let mut bound = None;
     if let Some(quality) = request.tuning.quality {
         let settled = match profile.clone() {
             Some(profile) => profile,
@@ -511,16 +581,14 @@ fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<S
         } else {
             found.target_mb
         };
-        println!(
-            "kalite {} istendi, hedef {} MB{}",
-            bicim(quality, "0.#"),
-            bicim(options.target_mb, "0.##"),
-            match found.bound {
-                QualityTargetBound::Matched => "",
-                QualityTargetBound::AboveSourceCeiling => " (kaynak daha iyisine izin vermiyor)",
-                QualityTargetBound::BelowFloor => " (bundan küçüğü yazılamıyor)",
-            }
-        );
+        bound = Some((quality, found.bound));
+        if !quiet && !request.plan_only {
+            println!(
+                "kalite {} istendi, hedef {} MB",
+                bicim(quality, "0.#"),
+                bicim(options.target_mb, "0.##")
+            );
+        }
         profile = Some(settled);
     }
     let decided = calculator::build(&info, &options, profile.as_ref(), Some(&capabilities))
@@ -550,6 +618,50 @@ fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<S
             error: Some(SAME_OUTPUT.to_owned()),
         });
     }
+    let pass = match decided.plan.mode {
+        EncodeMode::TwoPass => Pass::Second(None),
+        _ => Pass::Single,
+    };
+    let described = if quiet || request.plan_only {
+        let arguments = arguments::build(
+            &info,
+            &decided.plan,
+            &output.to_string_lossy(),
+            pass,
+            BuildContext {
+                availability: Some(&capabilities),
+                scene_seconds: scene_seconds.as_deref(),
+                null_sink: NULL_SINK,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        let report = PlanReport {
+            command: if request.plan_only { "plan" } else { "kucult" },
+            info: &info,
+            options: &options,
+            decided: &decided,
+            output: &output,
+            measured: request.measure,
+            quality: bound,
+            command_line: &arguments::to_command_line(&arguments),
+            arguments: &arguments,
+        };
+        if request.plan_only {
+            if quiet {
+                println!("{:#}", report.json());
+            } else {
+                print!("{}", report.text());
+            }
+            return Ok(Shrunk {
+                code: exit::IN_BAND,
+                output: None,
+                error: None,
+            });
+        }
+        Some(report.json())
+    } else {
+        None
+    };
     if free_bytes(&output).is_ok_and(|free| !has_enough_space(free, options.target_mb)) {
         let needed = megabytes(required_bytes(options.target_mb));
         return Err(format!(
@@ -558,7 +670,7 @@ fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<S
         ));
     }
     let plan = decided.plan;
-    if plan.mode != EncodeMode::PassThrough {
+    if !quiet && plan.mode != EncodeMode::PassThrough {
         println!(
             "plan: {} {}x{} {} fps, {} kb/s",
             plan.codec,
@@ -568,7 +680,7 @@ fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<S
             plan.video_bitrate_k
         );
     }
-    let terminal = std::io::stderr().is_terminal();
+    let terminal = std::io::stderr().is_terminal() && !quiet;
     let mut report = |progress: &EncodeProgress| {
         if terminal {
             show(progress);
@@ -604,7 +716,15 @@ fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<S
         Err(EncodeError::Canceled) => return Err("iptal edildi".into()),
         Err(error) => return Err(error.to_string()),
     };
-    for attempt in &result.trace {
+    if let Some(described) = described {
+        let report = with_result(described, &result, started.elapsed());
+        if request.json_line {
+            println!("{report}");
+        } else {
+            println!("{report:#}");
+        }
+    }
+    for attempt in result.trace.iter().filter(|_| !quiet) {
         println!(
             "deneme {}: {} MB hedeflendi, {} MB çıktı ({})",
             attempt.number,
@@ -619,7 +739,7 @@ fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<S
     if let Some(error) = &result.error {
         eprintln!("hata: {error}");
     }
-    if result.success {
+    if result.success && !quiet {
         println!(
             "{} ({} MB, hedef {} MB)",
             result.output_path.display(),

@@ -8,6 +8,8 @@ use vidshrink_ffmpeg::attempts::EncodeResult;
 
 pub mod convert;
 pub mod edit;
+pub mod profiles;
+pub mod report;
 pub mod source_titles;
 pub mod tuning;
 pub mod watch;
@@ -15,12 +17,15 @@ pub mod watch;
 pub const USAGE: &str = "\
 Kullanım:
   vidshrink kucult <dosya> --hedef <MB> [seçenekler]
+  vidshrink plan <dosya> --hedef <MB> [seçenekler]
+  vidshrink profiller [--disa-aktar DOSYA [--profil KİMLİK]]
   vidshrink izle <klasör> --cikti <klasör> --hedef <MB> [seçenekler]
   vidshrink donustur <dosya> [seçenekler]
   vidshrink teslim <proje> [seçenekler]
   vidshrink --gunluk
+  vidshrink --surum
 
-kucult:
+kucult ve plan (plan yalnız kararı yazar, kodlamaz):
 
   --hedef, --target       hedef boyut: 25, 25MB, 1.5GB
   --kodek, --codec        auto, h264, hevc, av1, vp9 (varsayılan auto)
@@ -30,6 +35,9 @@ kucult:
   --kirp, --crop          siyah kenarları bulup kırp
   --kirpma-kipi, --crop-mode  otomatik, temkinli, yok ya da elle
   --kalite, --quality     --hedef yerine 1-100 arası kalite; boyutu bulur
+  --profil, --profile     hazır ya da kendi profiliniz: discord-free
+  --profil-dosyasi, --preset-file  VidShrink ya da HandBrake ön ayar dosyası
+  --json                  sonucu JSON olarak yaz
   --crf                   kaliteyi sabitle, 0-63
   --on-ayar, --preset     kodlayıcı ön ayarı: slow, medium, p5...
   --modul, --modulus      ölçü katı: 2, 4, 8, 16
@@ -129,6 +137,10 @@ pub struct Request {
     pub crop: Option<CropMode>,
     pub titles: source_titles::Options,
     pub tuning: tuning::Tuning,
+    pub profile: Option<String>,
+    pub preset_file: Option<PathBuf>,
+    pub plan_only: bool,
+    pub json_line: bool,
 }
 
 pub fn parse_size(text: &str) -> Option<f64> {
@@ -157,6 +169,10 @@ pub fn parse_codec(text: &str) -> Option<Codec> {
 pub fn parse(args: &[String]) -> Result<Request, String> {
     match args.first().map(String::as_str) {
         Some("kucult" | "shrink") => parse_options(&args[1..]),
+        Some("plan") => parse_options(&args[1..]).map(|request| Request {
+            plan_only: true,
+            ..request
+        }),
         Some(other) => Err(format!("bilinmeyen komut: {other}")),
         None => Err("komut verilmedi".into()),
     }
@@ -168,6 +184,7 @@ fn parse_options(args: &[String]) -> Result<Request, String> {
     let mut codec = Codec::Auto;
     let mut titles = source_titles::Options::default();
     let mut tuning = tuning::Tuning::default();
+    let (mut profile, mut preset_file) = (None, None);
     let (mut speed, mut measure) = (SpeedMode::default(), true);
     let (mut find_crop, mut crop_mode) = (false, None);
     while let Some(arg) = args.next() {
@@ -189,6 +206,8 @@ fn parse_options(args: &[String]) -> Result<Request, String> {
             }
             "--hizli" | "--fast" => speed = SpeedMode::Fast,
             "--olcumsuz" | "--no-measure" => measure = false,
+            "--profil" | "--profile" => profile = Some(value()?.trim().to_owned()),
+            "--profil-dosyasi" | "--preset-file" => preset_file = Some(value()?.into()),
             "--kirp" | "--crop" => find_crop = true,
             "--kirpma-kipi" | "--crop-mode" => {
                 let v = value()?;
@@ -215,13 +234,22 @@ fn parse_options(args: &[String]) -> Result<Request, String> {
             other => return Err(format!("fazladan değer: {other}")),
         }
     }
-    titles.validate()?;
+    source_titles::Options {
+        json: titles.json && titles.scan,
+        ..titles
+    }
+    .validate()?;
     tuning.validate()?;
     if target.is_some() && tuning.quality.is_some() {
         return Err("--hedef ile --kalite birlikte verilemez".into());
     }
-    if target.is_none() && tuning.quality.is_none() && !titles.scan {
-        return Err("--hedef ya da --kalite verilmedi".into());
+    if target.is_none()
+        && tuning.quality.is_none()
+        && profile.is_none()
+        && preset_file.is_none()
+        && !titles.scan
+    {
+        return Err("--hedef ya da --kalite verilmedi; --profil da olur".into());
     }
     let crop = crop_choice(crop_mode, find_crop, tuning.filters.crop.is_some())?;
     Ok(Request {
@@ -234,6 +262,10 @@ fn parse_options(args: &[String]) -> Result<Request, String> {
         crop,
         titles,
         tuning,
+        profile,
+        preset_file,
+        plan_only: false,
+        json_line: false,
     })
 }
 

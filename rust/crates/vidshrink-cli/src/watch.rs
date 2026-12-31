@@ -53,20 +53,22 @@ pub fn parse(args: &[String]) -> Result<WatchRequest, String> {
                 return Err(format!("izle bu seçeneği almaz: {arg}"));
             }
             "--hedef" | "--target" | "--kodek" | "--codec" | "--kalite" | "--quality"
-            | "--oncelik" | "--priority" | "--is-parcacigi" | "--threads" => {
+            | "--oncelik" | "--priority" | "--is-parcacigi" | "--threads" | "--profil"
+            | "--profile" | "--profil-dosyasi" | "--preset-file" => {
                 rest.push(arg.clone());
                 rest.push(value()?.clone());
             }
             _ => rest.push(arg.clone()),
         }
     }
-    let shrink = parse_options(&rest).map_err(|error| {
+    let mut shrink = parse_options(&rest).map_err(|error| {
         if error == NO_INPUT {
             "izlenecek klasör verilmedi".to_owned()
         } else {
             error
         }
     })?;
+    shrink.json_line = true;
     Ok(WatchRequest {
         folder: shrink.input.clone(),
         output: output.ok_or("izle bir çıktı klasörü ister: --cikti KLASÖR")?,
