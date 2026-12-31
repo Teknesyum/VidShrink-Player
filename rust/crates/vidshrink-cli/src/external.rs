@@ -296,6 +296,14 @@ fn no_such_burn(number: &str) -> String {
     )
 }
 
+pub fn subtitle_locale(candidates: [String; 3]) -> String {
+    candidates
+        .into_iter()
+        .find(|v| !v.is_empty())
+        .filter(|v| !matches!(v.split('.').next(), Some("C" | "POSIX")))
+        .unwrap_or_else(|| "tr".into())
+}
+
 #[derive(Debug)]
 pub struct Utf8Copy {
     source: PathBuf,
@@ -313,10 +321,9 @@ impl Utf8Copy {
     }
 
     fn make(source: &Path, bytes: &[u8]) -> Result<Option<Self>, String> {
-        let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
-            .iter()
-            .find_map(|name| std::env::var(name).ok().filter(|v| !v.is_empty()))
-            .unwrap_or_else(|| "tr".into());
+        let locale = subtitle_locale(
+            ["LC_ALL", "LC_CTYPE", "LANG"].map(|name| std::env::var(name).unwrap_or_default()),
+        );
         match SubtitleCharset::read(bytes, ansi_code_page(&locale)) {
             SubtitleCharset::Utf8 => Ok(None),
             SubtitleCharset::Unknown => Err(format!(

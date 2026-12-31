@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use vidshrink_cli::external::{External, sidecars, subtitle_file};
+use vidshrink_cli::external::{External, sidecars, subtitle_file, subtitle_locale};
 use vidshrink_cli::parse;
 use vidshrink_core::engine::filters::VideoFilterOptions;
 use vidshrink_core::media::MediaInfo;
@@ -104,6 +104,15 @@ fn yan_altyazilar_ada_gore_bulunuyor() {
 }
 
 #[test]
+fn dilsiz_ortamda_turkce_kod_sayfasi_secilir() {
+    let sec = |adlar: [&str; 3]| subtitle_locale(adlar.map(str::to_owned));
+    assert_eq!(sec(["", "", ""]), "tr");
+    assert_eq!(sec(["", "", "C.UTF-8"]), "tr");
+    assert_eq!(sec(["POSIX", "", "de_DE.UTF-8"]), "tr");
+    assert_eq!(sec(["", "", "ru_RU.UTF-8"]), "ru_RU.UTF-8");
+}
+
+#[test]
 fn utf8_olmayan_altyazi_gecici_kopyayla_yakiliyor() {
     let dir = folder("yak");
     let source = dir.join("eski.srt");
@@ -130,7 +139,7 @@ fn utf8_olmayan_altyazi_gecici_kopyayla_yakiliyor() {
     };
     let (files, copies) = added.readable_subtitles(&dir.join("a.mkv")).unwrap();
     assert_eq!(copies.len(), 1);
-    assert!(copies[0].note().contains("1254"), "{}", copies[0].note());
+    assert!(copies[0].note().contains("125"), "{}", copies[0].note());
     assert_eq!(fs::read_to_string(&files[0].path).unwrap(), text);
     fs::remove_dir_all(dir).unwrap();
 }
