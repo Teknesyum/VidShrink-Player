@@ -576,3 +576,8 @@ Denetimin düzelttikleri:
 Codex'in takıldığı OS 32 kilidi birleştirmeyi engellemiyor: test klasörleri artık koşum başına ayrı, kilitli dosyada takasın geri alınması testle ölçülü. O günkü kilidin sahibi bilinmiyor.
 
 Linux ve macOS paketi `rust-yayin` akışına girdi; `rust-paket-unix` dört hedefi derleyip kurar, bir dosya küçültür, uygulamayı açar ve kaldırır. macOS Intel denemesi Apple işlemcili koşucuda Rosetta ile yapılır: Intel koşucuda Homebrew ffmpeg'i kaynaktan derlediği için süre yetmiyordu.
+
+### Dağıtılan (on birinci tur)
+
+- Antigravity `ag/destek-arayuz`: destek ve güncelleme arayüzü, kaydedici ile küçültme pencerelerinin ekranda denenmesi.
+- Codex `codex/renk-paylasim`: doygunluk, ölçerek arama örnekleyicisi, renk yoklaması, paylaşım hedefleri.
