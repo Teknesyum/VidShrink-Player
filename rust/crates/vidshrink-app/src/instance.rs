@@ -11,10 +11,15 @@ use vidshrink_instance::control::{
 use vidshrink_instance::window::{self, WindowSession};
 
 use crate::storage::{QUEUE_FILE, SETTINGS_FILE};
-use vidshrink_core::setup::lists::SHRINK_FLAG;
-use vidshrink_core::shrink_request::{self, Problem as ShrinkProblem, ShrinkRequest};
+use vidshrink_core::setup::lists::{SHRINK_FLAG, accepted_shrink_targets};
+use vidshrink_core::shrink_request::{self, Problem as ShrinkProblem};
 
-pub const QUICK_SHRINK_TARGETS: [i32; 6] = [8, 10, 16, 25, 50, 100];
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellShrink {
+    pub target_megabytes: i32,
+    pub paths: Vec<PathBuf>,
+    pub missing: Vec<String>,
+}
 
 pub fn localize_shrink_request_problem(problem: ShrinkProblem) -> String {
     let key = match problem {
@@ -27,14 +32,49 @@ pub fn localize_shrink_request_problem(problem: ShrinkProblem) -> String {
     crate::i18n::tr(key)
 }
 
-pub fn parse_shell_shrink_request(args: &[String]) -> Option<Result<ShrinkRequest, String>> {
-    if !args.iter().any(|a| a == SHRINK_FLAG) {
-        return None;
-    }
+pub fn parse_shell_shrink_request(args: &[String]) -> Option<Result<ShellShrink, String>> {
+    let flag = args.iter().position(|a| a == SHRINK_FLAG)?;
+    let targets: Vec<i32> = accepted_shrink_targets()
+        .into_iter()
+        .filter_map(|t| i32::try_from(t).ok())
+        .collect();
+    let is_file = |p: &str| Path::new(p).is_file();
     Some(
-        shrink_request::resolve(args, &QUICK_SHRINK_TARGETS, |p| Path::new(p).is_file())
+        shrink_request::resolve(args, &targets, is_file)
+            .map(|first| {
+                let (paths, missing) = scan_paths(&args[flag + 2..], is_file);
+                ShellShrink {
+                    target_megabytes: first.target_megabytes,
+                    paths,
+                    missing,
+                }
+            })
             .map_err(localize_shrink_request_problem),
     )
+}
+
+fn scan_paths(args: &[String], is_file: impl Fn(&str) -> bool) -> (Vec<PathBuf>, Vec<String>) {
+    let mut found = Vec::new();
+    let mut missing = Vec::new();
+    let mut start = 0;
+    while start < args.len() {
+        let hit = (start + 1..=args.len()).rev().find_map(|end| {
+            let joined = args[start..end].join(" ");
+            let path = joined.trim().trim_matches('"');
+            (!path.is_empty() && is_file(path)).then(|| (end, PathBuf::from(path)))
+        });
+        if let Some((end, path)) = hit {
+            found.push(path);
+            start = end;
+        } else {
+            let token = args[start].trim().trim_matches('"');
+            if !token.is_empty() {
+                missing.push(token.to_owned());
+            }
+            start += 1;
+        }
+    }
+    (found, missing)
 }
 
 pub enum InstanceCommand {
@@ -344,7 +384,25 @@ mod tests {
             .expect("some")
             .expect("valid");
         assert_eq!(req.target_megabytes, 25);
-        assert_eq!(PathBuf::from(&req.path), clip);
+        assert_eq!(req.paths, vec![clip.clone()]);
+
+        let second = dir.join("second.mp4");
+        std::fs::write(&second, b"fake").expect("write");
+        let many = [
+            SHRINK_FLAG,
+            "20",
+            &dir.join("demo").to_string_lossy(),
+            "clip.mp4",
+            "gone.mp4",
+            &second.to_string_lossy(),
+        ]
+        .map(str::to_owned);
+        let req = parse_shell_shrink_request(&many)
+            .expect("some")
+            .expect("menu target");
+        assert_eq!(req.target_megabytes, 20);
+        assert_eq!(req.paths, vec![clip.clone(), second]);
+        assert_eq!(req.missing, vec!["gone.mp4".to_owned()]);
 
         let bad_target = vec![
             "app".to_string(),

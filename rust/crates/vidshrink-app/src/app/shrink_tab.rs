@@ -255,6 +255,7 @@ impl VidShrinkApp {
         if self.shrink_handle.as_ref().is_some_and(|h| h.snapshot().0) {
             return false;
         }
+        self.shrink_shell_batch = false;
         let count = inputs.len();
         if let Some(prev) = self.shrink_measure_handle.take() {
             prev.cancel();
@@ -286,6 +287,7 @@ impl VidShrinkApp {
     pub(super) fn cancel_shrink(&mut self, cx: &mut Context<Self>) {
         if let Some(handle) = &self.shrink_handle {
             handle.cancel();
+            self.shell_shrink_pending.clear();
             self.status_line = crate::i18n::tr("rust.ui.shrink_tab.t142");
             cx.notify();
         }
@@ -1245,7 +1247,7 @@ impl VidShrinkApp {
         };
 
         let mut queue_block = div().flex().flex_col().gap(px(tema::SPACE_1));
-        if self.shrink_queue.is_empty() {
+        if self.shrink_queue.is_empty() && !self.shrink_shell_batch {
             queue_block = queue_block.child(
                 div()
                     .text_size(sp(tema::FONT_SIZE_1 - 2.0))
@@ -1739,6 +1741,7 @@ impl VidShrinkApp {
                                     if !this.shrink_handle.as_ref().is_some_and(|h| h.snapshot().0)
                                     {
                                         this.shrink_queue.clear();
+                                        this.shrink_shell_batch = false;
                                         this.shrink_last_items.clear();
                                         this.shrink_probe_cache = None;
                                         this.shrink_preview = None;

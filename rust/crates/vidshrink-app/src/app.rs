@@ -224,6 +224,8 @@ pub struct VidShrinkApp {
     status_line: String,
     bench: Option<BenchRecorder>,
     shrink_queue: Vec<PathBuf>,
+    shell_shrink_pending: Vec<(i32, PathBuf)>,
+    shrink_shell_batch: bool,
     shrink_options: ShrinkUiOptions,
     shrink_handle: Option<ShrinkBatchHandle>,
     shrink_last_items: Vec<ShrinkQueueItem>,
@@ -317,6 +319,7 @@ pub struct VidShrinkApp {
     update_ui: UpdateController,
     applied_update_notice: Option<vidshrink_update::applied_notice::AppliedUpdateNotice>,
     applied_notice_consumed: bool,
+    applied_notice_hovered: bool,
     support_log_visible: bool,
     support_log_text: String,
     support_status: Option<String>,
@@ -384,7 +387,10 @@ impl VidShrinkApp {
         } else {
             PlayerQueueStore::load_from(&window_dir)
         };
-        if !is_bench && initial_targets.len() > 1 {
+        if !is_bench
+            && initial_targets.len() > 1
+            && crate::instance::parse_shell_shrink_request(&initial_targets).is_none()
+        {
             let extra: Vec<PathBuf> = initial_targets
                 .iter()
                 .skip(1)
@@ -532,6 +538,8 @@ impl VidShrinkApp {
             status_line: crate::i18n::tr("rust.ui.app.engine_preparing"),
             bench,
             shrink_queue: Vec::new(),
+            shell_shrink_pending: Vec::new(),
+            shrink_shell_batch: false,
             shrink_options,
             shrink_handle: None,
             shrink_last_items: Vec::new(),
@@ -625,6 +633,7 @@ impl VidShrinkApp {
             update_ui,
             applied_update_notice,
             applied_notice_consumed: false,
+            applied_notice_hovered: false,
             support_log_visible: false,
             support_log_text: String::new(),
             support_status: None,
@@ -684,6 +693,7 @@ impl VidShrinkApp {
     }
 
     fn poll_instance_commands(&mut self, cx: &mut Context<Self>) {
+        self.pump_shell_shrink(cx);
         let mut pending = Vec::new();
         if let Some(ref bridge) = self.instance_bridge {
             while let Some(cmd) = bridge.try_recv() {
@@ -727,16 +737,25 @@ impl VidShrinkApp {
 
     fn apply_shell_shrink_request(
         &mut self,
-        req_res: Result<vidshrink_core::shrink_request::ShrinkRequest, String>,
+        req_res: Result<crate::instance::ShellShrink, String>,
         cx: &mut Context<Self>,
     ) {
         self.active_tab = AppTab::Shrink;
         match req_res {
             Ok(req) => {
-                self.shrink_options.target_mb = f64::from(req.target_megabytes);
-                self.shrink_size_text = format!("{}", req.target_megabytes);
-                self.shrink_queue.clear();
-                self.add_shrink_files(vec![PathBuf::from(req.path)], cx);
+                for path in req.paths {
+                    let entry = (req.target_megabytes, path);
+                    if !self.shell_shrink_pending.contains(&entry) {
+                        self.shell_shrink_pending.push(entry);
+                    }
+                }
+                if !req.missing.is_empty() {
+                    self.show_osd(crate::i18n::tr_fmt(
+                        "main.shrink-job.missing-paths",
+                        &[&req.missing.len().to_string(), &req.missing.join(", ")],
+                    ));
+                }
+                self.pump_shell_shrink(cx);
             }
             Err(msg) => {
                 self.shrink_preview_error = Some(msg.clone());
@@ -744,6 +763,26 @@ impl VidShrinkApp {
                 cx.notify();
             }
         }
+    }
+
+    fn pump_shell_shrink(&mut self, cx: &mut Context<Self>) {
+        let Some(&(target, _)) = self.shell_shrink_pending.first() else {
+            return;
+        };
+        if self.shrink_handle.as_ref().is_some_and(|h| h.snapshot().0) {
+            return;
+        }
+        let (batch, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.shell_shrink_pending)
+            .into_iter()
+            .partition(|(t, _)| *t == target);
+        self.shell_shrink_pending = rest;
+        let options = ShrinkUiOptions {
+            target_mb: f64::from(target),
+            ..ShrinkUiOptions::default()
+        };
+        let paths = batch.into_iter().map(|(_, path)| path).collect();
+        self.start_shrink_with(paths, options, None, None, cx);
+        self.shrink_shell_batch = true;
     }
 
     fn show_osd(&mut self, msg: impl Into<String>) {
@@ -1853,7 +1892,6 @@ impl Render for VidShrinkApp {
         if needs_next_frame {
             window.request_animation_frame();
         }
-        window.set_rem_size(px(16.0 * self.settings.ui_scale.clamp(0.85, 2.00)));
 
         let floating_player = self.active_tab == AppTab::Player;
         let tab_label_owned = self.strings.tab_labels();
@@ -2174,11 +2212,31 @@ impl Render for VidShrinkApp {
             if !self.applied_notice_consumed {
                 self.applied_notice_consumed = true;
                 notice.shown();
+                cx.spawn(async move |this, cx| {
+                    let step = Duration::from_millis(100);
+                    let mut left = Duration::from_secs(5);
+                    while !left.is_zero() {
+                        cx.background_executor().timer(step).await;
+                        match this.read_with(cx, |app, _| app.applied_notice_hovered) {
+                            Ok(true) => {}
+                            Ok(false) => left = left.saturating_sub(step),
+                            Err(_) => return,
+                        }
+                    }
+                    let _ = this.update(cx, |app, cx| {
+                        app.applied_update_notice = None;
+                        cx.notify();
+                    });
+                })
+                .detach();
             }
             let ver_notes = ver.clone();
             root = root.child(
                 div()
                     .id("applied-update-notice")
+                    .on_hover(cx.listener(|this, over: &bool, _, _| {
+                        this.applied_notice_hovered = *over;
+                    }))
                     .absolute()
                     .top(px(44.0))
                     .left(px(16.0))

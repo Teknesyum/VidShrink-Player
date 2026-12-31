@@ -1085,7 +1085,9 @@ impl VidShrinkApp {
             );
         }
         if self.support_log_visible {
-            let preview: String = self.support_log_text.chars().take(4000).collect();
+            let text = self.support_log_text.trim_end();
+            let skip = text.chars().count().saturating_sub(4000);
+            let preview: String = text.chars().skip(skip).collect();
             card = card.child(
                 div()
                     .p(px(tema::SPACE_2))

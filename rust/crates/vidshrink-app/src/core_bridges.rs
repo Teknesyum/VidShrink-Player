@@ -839,7 +839,10 @@ pub fn save_support_package(
     version: &str,
 ) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
-    let name = vidshrink_core::support::package_name(current_moment());
+    let name = vidshrink_core::support::package_name(vidshrink_core::update::Moment::new(
+        crate::recorder::local_wall_clock_ticks(),
+        0,
+    ));
     let output = dest_dir.join(name);
     let log_folder = vidshrink_ffmpeg::diagnostic_log::folder(settings_file);
     let summary = current_system_summary(version, settings_file);
@@ -854,10 +857,32 @@ pub fn open_url_in_browser(url: &str) -> bool {
     }
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .spawn()
-            .is_ok()
+        #[link(name = "shell32")]
+        unsafe extern "system" {
+            fn ShellExecuteW(
+                owner: *mut std::ffi::c_void,
+                verb: *const u16,
+                file: *const u16,
+                arguments: *const u16,
+                folder: *const u16,
+                show: i32,
+            ) -> isize;
+        }
+        const SW_SHOWNORMAL: i32 = 1;
+        let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let (verb, file) = (wide("open"), wide(url));
+        // SAFETY: iki metin de sıfırla biter ve çağrı boyunca yaşar; kalan işaretçiler boş olabilir.
+        let code = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                file.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        code > 32
     }
     #[cfg(target_os = "macos")]
     {
