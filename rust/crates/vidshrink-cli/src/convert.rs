@@ -1,6 +1,10 @@
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde_json::json;
 
 use vidshrink_core::MediaInfo;
+use vidshrink_core::engine::arguments::to_command_line;
 use vidshrink_core::engine::chapters::{self, ChapterEntry};
 use vidshrink_core::engine::codec::crf_range;
 use vidshrink_core::engine::conversion::{
@@ -9,6 +13,9 @@ use vidshrink_core::engine::conversion::{
 use vidshrink_core::engine::custom_arguments::{self, CustomArgumentProblem};
 use vidshrink_core::engine::intermediate;
 use vidshrink_core::engine::ticks::Ticks;
+use vidshrink_core::sayi::yuvarla;
+
+use crate::exit;
 
 pub(crate) const CONTAINERS: [&str; 20] = [
     "mp4", "mkv", "webm", "mov", "avi", "gif", "mp3", "m4a", "wav", "flac", "webp", "avif", "mxf",
@@ -55,6 +62,7 @@ pub struct ConvertRequest {
     pub start: Option<Moment>,
     pub end: Option<Moment>,
     pub plan: ConversionPlan,
+    pub json: bool,
 }
 
 fn number(text: &str) -> Option<f64> {
@@ -181,6 +189,7 @@ pub fn parse(args: &[String]) -> Result<ConvertRequest, String> {
     let (mut video, mut audio) = (None, None);
     let (mut crf, mut bitrate) = (None, None);
     let (mut added, mut no_chapters) = (Vec::new(), false);
+    let mut json = false;
     while let Some(arg) = args.next() {
         let mut value = || {
             args.next()
@@ -188,6 +197,7 @@ pub fn parse(args: &[String]) -> Result<ConvertRequest, String> {
         };
         let bad = |what: &str, v: &str| format!("{what}: {v}");
         match arg.as_str() {
+            "--json" => json = true,
             "--kap" | "--container" => {
                 let v = value()?;
                 let known = CONTAINERS.into_iter().find(|c| c.eq_ignore_ascii_case(v));
@@ -325,7 +335,37 @@ pub fn parse(args: &[String]) -> Result<ConvertRequest, String> {
         start,
         end,
         plan,
+        json,
     })
+}
+
+pub fn result_json(
+    input: &Path,
+    output: &Path,
+    plan: &ConversionPlan,
+    arguments: &[String],
+    output_mb: Option<f64>,
+    elapsed: Duration,
+) -> String {
+    let success = output_mb.is_some();
+    let code = if success { exit::IN_BAND } else { exit::ERROR };
+    let result = json!({
+        "command": "donustur",
+        "input": input.to_string_lossy(),
+        "output": output.to_string_lossy(),
+        "container": plan.container,
+        "videoCodec": plan.video_codec,
+        "audioCodec": plan.audio_codec,
+        "arguments": arguments,
+        "commandLine": to_command_line(arguments),
+        "result": {
+            "exitCode": code,
+            "success": success,
+            "outputMb": output_mb.map(|mb| yuvarla(mb, 3)),
+            "elapsedSeconds": yuvarla(elapsed.as_secs_f64(), 1),
+        },
+    });
+    format!("{result:#}")
 }
 
 impl ConvertRequest {

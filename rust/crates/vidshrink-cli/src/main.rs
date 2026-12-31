@@ -13,10 +13,11 @@ use vidshrink_cli::watch::{self, WatchRequest};
 use vidshrink_cli::{
     CropMode, Request, USAGE, carried_output, exit, exit_code, parse, unique_output,
 };
+use vidshrink_core::MediaInfo;
 use vidshrink_core::edit::export::EditExportSettings;
 use vidshrink_core::engine::arguments::{self, BuildContext, Pass};
 use vidshrink_core::engine::calculator;
-use vidshrink_core::engine::conversion;
+use vidshrink_core::engine::conversion::{self, ConversionContext, ConversionPlan};
 use vidshrink_core::engine::crop;
 use vidshrink_core::engine::filters;
 use vidshrink_core::engine::plan::EncodeMode;
@@ -25,6 +26,7 @@ use vidshrink_core::engine::streams::{OutputContainer, extension_of};
 use vidshrink_core::engine::watch::{
     STATE_FILE_NAME, WatchEnd, WatchFolder, WatchOptions, WatchOutcome,
 };
+use vidshrink_core::media::ImageSequence;
 use vidshrink_core::sayi::{bicim, yuvarla};
 use vidshrink_ffmpeg::attempts::{EncodeError, EncodeJob};
 use vidshrink_ffmpeg::capabilities::{Capabilities, NULL_SINK};
@@ -227,6 +229,29 @@ fn same_file(input: &Path, output: &Path) -> bool {
     same || input == output
 }
 
+fn convert_arguments(
+    info: &MediaInfo,
+    plan: &ConversionPlan,
+    output: &Path,
+    capabilities: &Capabilities,
+) -> Result<Vec<String>, String> {
+    let target = if writes_folder(plan) {
+        let stem = output.file_name().unwrap_or_default().to_string_lossy();
+        let folder = ImageSequence::escape(&output.to_string_lossy());
+        Path::new(&folder).join(conversion::sequence_output_name(&stem, &plan.container))
+    } else {
+        output.to_path_buf()
+    };
+    let context = ConversionContext {
+        palette: plan.gif().then_some("palette.png"),
+        availability: Some(capabilities),
+        pass: 0,
+        pass_log: None,
+        null_sink: NULL_SINK,
+    };
+    conversion::build(info, plan, &target.to_string_lossy(), context).map_err(|e| e.to_string())
+}
+
 fn convert_file(request: &ConvertRequest, cancel: &Cancel) -> Result<u8, String> {
     let tools = Tools::locate(None).map_err(|e| e.to_string())?;
     let input = absolute(&request.input).map_err(|e| e.to_string())?;
@@ -265,7 +290,12 @@ fn convert_file(request: &ConvertRequest, cancel: &Cancel) -> Result<u8, String>
         eprintln!("{SAME_OUTPUT}");
         return Ok(exit::USAGE);
     }
-    let terminal = std::io::stderr().is_terminal();
+    let arguments = if request.json {
+        convert_arguments(&info, &plan, &output, &capabilities)?
+    } else {
+        Vec::new()
+    };
+    let terminal = std::io::stderr().is_terminal() && !request.json;
     let mut report = |progress: &EncodeProgress| {
         if terminal {
             show(progress);
@@ -276,11 +306,29 @@ fn convert_file(request: &ConvertRequest, cancel: &Cancel) -> Result<u8, String>
         capabilities: &capabilities,
         cancel,
     };
+    let started = Instant::now();
     let outcome = runner.convert(&info, &plan, &output, Some(&mut report));
     if terminal {
         eprint!("\r\x1b[K");
     }
+    if request.json && !matches!(outcome, Err(EncodeError::Canceled)) {
+        let output_mb = outcome.as_ref().ok().map(|bytes| megabytes(*bytes));
+        println!(
+            "{}",
+            convert::result_json(
+                &input,
+                &output,
+                &plan,
+                &arguments,
+                output_mb,
+                started.elapsed()
+            )
+        );
+    }
     let bytes = outcome.map_err(|e| e.to_string())?;
+    if request.json {
+        return Ok(exit::IN_BAND);
+    }
     println!(
         "{} ({} MB)",
         output.display(),

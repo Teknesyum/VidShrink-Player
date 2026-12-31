@@ -97,6 +97,7 @@ donustur:
   --bolum-ekle 1:30=Ad    bölüm ekle; --bolumsuz bölümleri atar
   --onar, --repair        bozuk dosyayı yeniden paketle
   --ek-arguman, --extra-args  ffmpeg'e eklenecek seçenekler
+  --json                  sonucu JSON olarak yaz
   --cikti, --output, -o   çıktı dosyası (png ve jpg'de klasör)
 
 teslim (düzenleyici projesini videoya yazar):

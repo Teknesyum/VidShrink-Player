@@ -384,3 +384,40 @@ fn run(
     }
     .convert(&info, plan, output, Some(progress))
 }
+
+#[test]
+#[ignore = "ffmpeg ister"]
+fn json_sonucu_ve_hatasi() {
+    let folder = Folder::new("json");
+    let input = source(&folder);
+    let read = |args: &[&str], code: i32| -> serde_json::Value {
+        let run = convert(&input, args);
+        assert_eq!(run.status.code(), Some(code), "{args:?}");
+        serde_json::from_slice(&run.stdout).unwrap()
+    };
+    let done = read(&["--json", "--kap", "mkv", "--ses-kodek", "yok"], 0);
+    let output = folder.0.join("100% kaynak_converted.mkv");
+    assert_eq!(done["command"], "donustur");
+    assert_eq!(done["output"], output.to_str().unwrap());
+    assert_eq!(done["container"], "mkv");
+    assert!(done["audioCodec"].is_null());
+    assert_eq!(done["result"]["success"], true);
+    assert!(done["result"]["outputMb"].as_f64().unwrap() > 0.0);
+    let arguments = done["arguments"].as_array().unwrap();
+    assert_eq!(arguments.last().unwrap(), output.to_str().unwrap());
+
+    let frames = read(&["--json", "--kap", "png", "--kes", "0-0.2"], 0);
+    let pattern = frames["arguments"].as_array().unwrap().last().unwrap();
+    assert!(
+        pattern
+            .as_str()
+            .unwrap()
+            .ends_with("100%% kaynak_frames_%05d.png"),
+        "{pattern}"
+    );
+
+    let failed = read(&["--json", "--ek-arguman", "-boyle-secenek-yok 1"], 1);
+    assert_eq!(failed["result"]["exitCode"], 1);
+    assert_eq!(failed["result"]["success"], false);
+    assert!(failed["result"]["outputMb"].is_null());
+}

@@ -169,6 +169,7 @@ const CONVERT_FLAGS: Words = &[
     "--repair",
     "--bolumsuz",
     "--no-chapters",
+    "--json",
 ];
 
 const CONVERT_VALUES: Words = &[
