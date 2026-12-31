@@ -16,6 +16,7 @@ members = [
     "crates/vidshrink-instance",
     "crates/vidshrink-mpris",
     "crates/vidshrink-subtitles",
+    "crates/vidshrink-share",
 ]
 
 [workspace.package]

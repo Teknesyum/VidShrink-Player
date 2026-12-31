@@ -1,0 +1,174 @@
+{"tur":"response","girdi":{"status":200,"wait":null,"body":" ","step":"Init"},"sonuc":{"failure":"Unknown","key":"share.error.unexpected","args":["uguu.se","Init",200],"retry":null,"suggestedTargetId":null,"step":"Init"}}
+{"tur":"response","girdi":{"status":200,"wait":120,"body":"beklenmedik\r\n yanıt","step":"Upload"},"sonuc":{"failure":"Unknown","key":"share.error.unexpected-detail","args":["uguu.se","Upload",200,"beklenmedik   yanıt"],"retry":120,"suggestedTargetId":null,"step":"Upload"}}
+{"tur":"health","girdi":{"status":200},"sonuc":true}
+{"tur":"response","girdi":{"status":301,"wait":null,"body":" ","step":"Init"},"sonuc":{"failure":"Unknown","key":"share.error.unexpected","args":["uguu.se","Init",301],"retry":null,"suggestedTargetId":null,"step":"Init"}}
+{"tur":"response","girdi":{"status":301,"wait":120,"body":"beklenmedik\r\n yanıt","step":"Upload"},"sonuc":{"failure":"Unknown","key":"share.error.unexpected-detail","args":["uguu.se","Upload",301,"beklenmedik   yanıt"],"retry":120,"suggestedTargetId":null,"step":"Upload"}}
+{"tur":"health","girdi":{"status":301},"sonuc":false}
+{"tur":"response","girdi":{"status":400,"wait":null,"body":" ","step":"Init"},"sonuc":{"failure":"ServiceError","key":"share.error.bad-request","args":["uguu.se",400],"retry":null,"suggestedTargetId":null,"step":"Init"}}
+{"tur":"response","girdi":{"status":400,"wait":120,"body":"beklenmedik\r\n yanıt","step":"Upload"},"sonuc":{"failure":"ServiceError","key":"share.error.bad-request","args":["uguu.se",400],"retry":null,"suggestedTargetId":null,"step":"Upload"}}
+{"tur":"health","girdi":{"status":400},"sonuc":true}
+{"tur":"response","girdi":{"status":401,"wait":null,"body":" ","step":"Init"},"sonuc":{"failure":"NotAuthorized","key":"share.error.unauthorized","args":["uguu.se"],"retry":null,"suggestedTargetId":null,"step":"Init"}}
+{"tur":"response","girdi":{"status":401,"wait":120,"body":"beklenmedik\r\n yanıt","step":"Upload"},"sonuc":{"failure":"NotAuthorized","key":"share.error.unauthorized","args":["uguu.se"],"retry":null,"suggestedTargetId":null,"step":"Upload"}}
+{"tur":"health","girdi":{"status":401},"sonuc":true}
+{"tur":"response","girdi":{"status":403,"wait":null,"body":" ","step":"Init"},"sonuc":{"failure":"NotAuthorized","key":"share.error.forbidden","args":["uguu.se"],"retry":null,"suggestedTargetId":null,"step":"Init"}}
+{"tur":"response","girdi":{"status":403,"wait":120,"body":"beklenmedik\r\n yanıt","step":"Upload"},"sonuc":{"failure":"NotAuthorized","key":"share.error.forbidden","args":["uguu.se"],"retry":120,"suggestedTargetId":null,"step":"Upload"}}
+{"tur":"health","girdi":{"status":403},"sonuc":true}
+{"tur":"response","girdi":{"status":404,"wait":null,"body":" ","step":"Init"},"sonuc":{"failure":"TokenExpired","key":"share.error.gone","args":["uguu.se"],"retry":null,"suggestedTargetId":null,"step":"Init"}}
+{"tur":"response","girdi":{"status":404,"wait":120,"body":"beklenmedik\r\n yanıt","step":"Upload"},"sonuc":{"failure":"TokenExpired","key":"share.error.gone","args":["uguu.se"],"retry":null,"suggestedTargetId":null,"step":"Upload"}}
+{"tur":"health","girdi":{"status":404},"sonuc":true}
+{"tur":"response","girdi":{"status":408,"wait":null,"body":" ","step":"Init"},"sonuc":{"failure":"NetworkFailure","key":"share.error.timeout","args":["uguu.se"],"retry":null,"suggestedTargetId":null,"step":"Init"}}
+{"tur":"response","girdi":{"status":408,"wait":120,"body":"beklenmedik\r\n yanıt","step":"Upload"},"sonuc":{"failure":"NetworkFailure","key":"share.error.timeout","args":["uguu.se"],"retry":120,"suggestedTargetId":null,"step":"Upload"}}
+{"tur":"health","girdi":{"status":408},"sonuc":false}
+{"tur":"response","girdi":{"status":410,"wait":null,"body":" ","step":"Init"},"sonuc":{"failure":"TokenExpired","key":"share.error.gone","args":["uguu.se"],"retry":null,"suggestedTargetId":null,"step":"Init"}}
+{"tur":"response","girdi":{"status":410,"wait":120,"body":"beklenmedik\r\n yanıt","step":"Upload"},"sonuc":{"failure":"TokenExpired","key":"share.error.gone","args":["uguu.se"],"retry":null,"suggestedTargetId":null,"step":"Upload"}}
+{"tur":"health","girdi":{"status":410},"sonuc":true}
+{"tur":"response","girdi":{"status":413,"wait":null,"body":" ","step":"Init"},"sonuc":{"failure":"FileTooLarge","key":"share.error.server-too-large","args":["uguu.se",134217728],"retry":null,"suggestedTargetId":null,"step":"Init"}}
+{"tur":"response","girdi":{"status":413,"wait":120,"body":"beklenmedik\r\n yanıt","step":"Upload"},"sonuc":{"failure":"FileTooLarge","key":"share.error.server-too-large","args":["uguu.se",134217728],"retry":null,"suggestedTargetId":null,"step":"Upload"}}
+{"tur":"health","girdi":{"status":413},"sonuc":false}
+{"tur":"response","girdi":{"status":418,"wait":null,"body":" ","step":"Init"},"sonuc":{"failure":"Unknown","key":"share.error.unexpected","args":["uguu.se","Init",418],"retry":null,"suggestedTargetId":null,"step":"Init"}}
+{"tur":"response","girdi":{"status":418,"wait":120,"body":"beklenmedik\r\n yanıt","step":"Upload"},"sonuc":{"failure":"Unknown","key":"share.error.unexpected-detail","args":["uguu.se","Upload",418,"beklenmedik   yanıt"],"retry":120,"suggestedTargetId":null,"step":"Upload"}}
+{"tur":"health","girdi":{"status":418},"sonuc":false}
+{"tur":"response","girdi":{"status":422,"wait":null,"body":" ","step":"Init"},"sonuc":{"failure":"ServiceError","key":"share.error.bad-request","args":["uguu.se",422],"retry":null,"suggestedTargetId":null,"step":"Init"}}
+{"tur":"response","girdi":{"status":422,"wait":120,"body":"beklenmedik\r\n yanıt","step":"Upload"},"sonuc":{"failure":"ServiceError","key":"share.error.bad-request","args":["uguu.se",422],"retry":null,"suggestedTargetId":null,"step":"Upload"}}
+{"tur":"health","girdi":{"status":422},"sonuc":false}
+{"tur":"response","girdi":{"status":429,"wait":null,"body":" ","step":"Init"},"sonuc":{"failure":"RateLimited","key":"share.error.rate-limited","args":["uguu.se"],"retry":null,"suggestedTargetId":null,"step":"Init"}}
+{"tur":"response","girdi":{"status":429,"wait":120,"body":"beklenmedik\r\n yanıt","step":"Upload"},"sonuc":{"failure":"RateLimited","key":"share.error.rate-limited-wait","args":["uguu.se",120],"retry":120,"suggestedTargetId":null,"step":"Upload"}}
+{"tur":"health","girdi":{"status":429},"sonuc":false}
+{"tur":"response","girdi":{"status":500,"wait":null,"body":" ","step":"Init"},"sonuc":{"failure":"ServiceError","key":"share.error.server-fault","args":["uguu.se","Init",500],"retry":null,"suggestedTargetId":null,"step":"Init"}}
+{"tur":"response","girdi":{"status":500,"wait":120,"body":"beklenmedik\r\n yanıt","step":"Upload"},"sonuc":{"failure":"ServiceError","key":"share.error.server-fault","args":["uguu.se","Upload",500],"retry":120,"suggestedTargetId":null,"step":"Upload"}}
+{"tur":"health","girdi":{"status":500},"sonuc":false}
+{"tur":"response","girdi":{"status":501,"wait":null,"body":" ","step":"Init"},"sonuc":{"failure":"ServiceError","key":"share.error.server-fault","args":["uguu.se","Init",501],"retry":null,"suggestedTargetId":null,"step":"Init"}}
+{"tur":"response","girdi":{"status":501,"wait":120,"body":"beklenmedik\r\n yanıt","step":"Upload"},"sonuc":{"failure":"ServiceError","key":"share.error.server-fault","args":["uguu.se","Upload",501],"retry":120,"suggestedTargetId":null,"step":"Upload"}}
+{"tur":"health","girdi":{"status":501},"sonuc":false}
+{"tur":"response","girdi":{"status":502,"wait":null,"body":" ","step":"Init"},"sonuc":{"failure":"ServiceError","key":"share.error.unavailable","args":["uguu.se"],"retry":null,"suggestedTargetId":null,"step":"Init"}}
+{"tur":"response","girdi":{"status":502,"wait":120,"body":"beklenmedik\r\n yanıt","step":"Upload"},"sonuc":{"failure":"ServiceError","key":"share.error.unavailable-wait","args":["uguu.se",120],"retry":120,"suggestedTargetId":null,"step":"Upload"}}
+{"tur":"health","girdi":{"status":502},"sonuc":false}
+{"tur":"response","girdi":{"status":503,"wait":null,"body":" ","step":"Init"},"sonuc":{"failure":"ServiceError","key":"share.error.unavailable","args":["uguu.se"],"retry":null,"suggestedTargetId":null,"step":"Init"}}
+{"tur":"response","girdi":{"status":503,"wait":120,"body":"beklenmedik\r\n yanıt","step":"Upload"},"sonuc":{"failure":"ServiceError","key":"share.error.unavailable-wait","args":["uguu.se",120],"retry":120,"suggestedTargetId":null,"step":"Upload"}}
+{"tur":"health","girdi":{"status":503},"sonuc":false}
+{"tur":"response","girdi":{"status":504,"wait":null,"body":" ","step":"Init"},"sonuc":{"failure":"ServiceError","key":"share.error.unavailable","args":["uguu.se"],"retry":null,"suggestedTargetId":null,"step":"Init"}}
+{"tur":"response","girdi":{"status":504,"wait":120,"body":"beklenmedik\r\n yanıt","step":"Upload"},"sonuc":{"failure":"ServiceError","key":"share.error.unavailable-wait","args":["uguu.se",120],"retry":120,"suggestedTargetId":null,"step":"Upload"}}
+{"tur":"health","girdi":{"status":504},"sonuc":false}
+{"tur":"response","girdi":{"status":507,"wait":null,"body":" ","step":"Init"},"sonuc":{"failure":"QuotaExceeded","key":"share.error.storage-full","args":["uguu.se"],"retry":null,"suggestedTargetId":null,"step":"Init"}}
+{"tur":"response","girdi":{"status":507,"wait":120,"body":"beklenmedik\r\n yanıt","step":"Upload"},"sonuc":{"failure":"QuotaExceeded","key":"share.error.storage-full","args":["uguu.se"],"retry":120,"suggestedTargetId":null,"step":"Upload"}}
+{"tur":"health","girdi":{"status":507},"sonuc":false}
+{"tur":"response","girdi":{"status":418,"wait":null,"body":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","step":"Probe"},"sonuc":{"failure":"Unknown","key":"share.error.unexpected-detail","args":["uguu.se","Probe",418,"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…"],"retry":null,"suggestedTargetId":null,"step":"Probe"}}
+{"tur":"error","girdi":{"kind":"Cancelled","step":"Delete"},"sonuc":{"failure":"Cancelled","key":"share.error.cancelled","args":[],"retry":null,"suggestedTargetId":null,"step":"Delete"}}
+{"tur":"error","girdi":{"kind":"Dns","step":"Delete"},"sonuc":{"failure":"NetworkFailure","key":"share.error.host-not-found","args":["uguu.se"],"retry":null,"suggestedTargetId":null,"step":"Delete"}}
+{"tur":"error","girdi":{"kind":"Connect","step":"Delete"},"sonuc":{"failure":"NetworkFailure","key":"share.error.connect-failed","args":["uguu.se"],"retry":null,"suggestedTargetId":null,"step":"Delete"}}
+{"tur":"error","girdi":{"kind":"Unreachable","step":"Delete"},"sonuc":{"failure":"NetworkFailure","key":"share.error.unreachable","args":["uguu.se"],"retry":null,"suggestedTargetId":null,"step":"Delete"}}
+{"tur":"error","girdi":{"kind":"FileMissing","step":"Delete"},"sonuc":{"failure":"FileUnreadable","key":"share.error.file-missing","args":[],"retry":null,"suggestedTargetId":null,"step":"Delete"}}
+{"tur":"error","girdi":{"kind":"FileLocked","step":"Delete"},"sonuc":{"failure":"FileUnreadable","key":"share.error.file-locked","args":[],"retry":null,"suggestedTargetId":null,"step":"Delete"}}
+{"tur":"error","girdi":{"kind":"DiskFull","step":"Delete"},"sonuc":{"failure":"LocalDiskFull","key":"share.error.disk-full","args":[],"retry":null,"suggestedTargetId":null,"step":"Delete"}}
+{"tur":"error","girdi":{"kind":"Dropped","step":"Delete"},"sonuc":{"failure":"NetworkFailure","key":"share.error.connection-dropped","args":["uguu.se","Delete"],"retry":null,"suggestedTargetId":null,"step":"Delete"}}
+{"tur":"error","girdi":{"kind":"Unexpected","step":"Delete"},"sonuc":{"failure":"Unknown","key":"share.error.unexpected-exception","args":["Delete","test-detail"],"retry":null,"suggestedTargetId":null,"step":"Delete"}}
+{"tur":"retry","girdi":{"failure":"NotAuthorized","step":"Prepare"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"NotAuthorized","step":"Init"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"NotAuthorized","step":"Upload"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"NotAuthorized","step":"Confirm"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"NotAuthorized","step":"Probe"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"NotAuthorized","step":"Delete"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"TokenExpired","step":"Prepare"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"TokenExpired","step":"Init"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"TokenExpired","step":"Upload"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"TokenExpired","step":"Confirm"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"TokenExpired","step":"Probe"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"TokenExpired","step":"Delete"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"QuotaExceeded","step":"Prepare"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"QuotaExceeded","step":"Init"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"QuotaExceeded","step":"Upload"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"QuotaExceeded","step":"Confirm"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"QuotaExceeded","step":"Probe"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"QuotaExceeded","step":"Delete"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"FileTooLarge","step":"Prepare"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"FileTooLarge","step":"Init"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"FileTooLarge","step":"Upload"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"FileTooLarge","step":"Confirm"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"FileTooLarge","step":"Probe"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"FileTooLarge","step":"Delete"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"RateLimited","step":"Prepare"},"sonuc":true}
+{"tur":"retry","girdi":{"failure":"RateLimited","step":"Init"},"sonuc":true}
+{"tur":"retry","girdi":{"failure":"RateLimited","step":"Upload"},"sonuc":true}
+{"tur":"retry","girdi":{"failure":"RateLimited","step":"Confirm"},"sonuc":true}
+{"tur":"retry","girdi":{"failure":"RateLimited","step":"Probe"},"sonuc":true}
+{"tur":"retry","girdi":{"failure":"RateLimited","step":"Delete"},"sonuc":true}
+{"tur":"retry","girdi":{"failure":"NetworkFailure","step":"Prepare"},"sonuc":true}
+{"tur":"retry","girdi":{"failure":"NetworkFailure","step":"Init"},"sonuc":true}
+{"tur":"retry","girdi":{"failure":"NetworkFailure","step":"Upload"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"NetworkFailure","step":"Confirm"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"NetworkFailure","step":"Probe"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"NetworkFailure","step":"Delete"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"LocalDiskFull","step":"Prepare"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"LocalDiskFull","step":"Init"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"LocalDiskFull","step":"Upload"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"LocalDiskFull","step":"Confirm"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"LocalDiskFull","step":"Probe"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"LocalDiskFull","step":"Delete"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"FileUnreadable","step":"Prepare"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"FileUnreadable","step":"Init"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"FileUnreadable","step":"Upload"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"FileUnreadable","step":"Confirm"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"FileUnreadable","step":"Probe"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"FileUnreadable","step":"Delete"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"Cancelled","step":"Prepare"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"Cancelled","step":"Init"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"Cancelled","step":"Upload"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"Cancelled","step":"Confirm"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"Cancelled","step":"Probe"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"Cancelled","step":"Delete"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"ServiceError","step":"Prepare"},"sonuc":true}
+{"tur":"retry","girdi":{"failure":"ServiceError","step":"Init"},"sonuc":true}
+{"tur":"retry","girdi":{"failure":"ServiceError","step":"Upload"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"ServiceError","step":"Confirm"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"ServiceError","step":"Probe"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"ServiceError","step":"Delete"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"Unknown","step":"Prepare"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"Unknown","step":"Init"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"Unknown","step":"Upload"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"Unknown","step":"Confirm"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"Unknown","step":"Probe"},"sonuc":false}
+{"tur":"retry","girdi":{"failure":"Unknown","step":"Delete"},"sonuc":false}
+{"tur":"size","girdi":{"bytes":0},"sonuc":null}
+{"tur":"size","girdi":{"bytes":134217728},"sonuc":null}
+{"tur":"size","girdi":{"bytes":134217729},"sonuc":{"failure":"FileTooLarge","key":"share.error.too-large-try","args":[134217729,"uguu.se",134217728,"storage.to",26843545600],"retry":null,"suggestedTargetId":"storage.to","step":"Prepare"}}
+{"tur":"size","girdi":{"bytes":26843545600},"sonuc":{"failure":"FileTooLarge","key":"share.error.too-large-try","args":[26843545600,"uguu.se",134217728,"storage.to",26843545600],"retry":null,"suggestedTargetId":"storage.to","step":"Prepare"}}
+{"tur":"size","girdi":{"bytes":9223372036854775807},"sonuc":{"failure":"FileTooLarge","key":"share.error.too-large-no-target","args":[9223372036854775807,"uguu.se",134217728],"retry":null,"suggestedTargetId":null,"step":"Prepare"}}
+{"tur":"delete-unsupported","girdi":{"targetId":"storage.to"},"sonuc":{"failure":"NotAuthorized","key":"share.error.no-delete-token","args":["storage.to"],"retry":null,"suggestedTargetId":null,"step":"Delete"}}
+{"tur":"delete-unsupported","girdi":{"targetId":"uguu.se"},"sonuc":{"failure":"NotAuthorized","key":"share.error.no-delete-token-hours","args":["uguu.se",3],"retry":null,"suggestedTargetId":null,"step":"Delete"}}
+{"tur":"mime","girdi":{"file":"a.MP4"},"sonuc":"video/mp4"}
+{"tur":"mime","girdi":{"file":"a.m4v"},"sonuc":"video/mp4"}
+{"tur":"mime","girdi":{"file":"a.mkv"},"sonuc":"video/x-matroska"}
+{"tur":"mime","girdi":{"file":"a.mov"},"sonuc":"video/quicktime"}
+{"tur":"mime","girdi":{"file":"a.webm"},"sonuc":"video/webm"}
+{"tur":"mime","girdi":{"file":"a.avi"},"sonuc":"video/x-msvideo"}
+{"tur":"mime","girdi":{"file":"a.gif"},"sonuc":"image/gif"}
+{"tur":"mime","girdi":{"file":"a.webp"},"sonuc":"image/webp"}
+{"tur":"mime","girdi":{"file":"a.avif"},"sonuc":"image/avif"}
+{"tur":"mime","girdi":{"file":"a.mp3"},"sonuc":"application/octet-stream"}
+{"tur":"mime","girdi":{"file":"a.png"},"sonuc":"application/octet-stream"}
+{"tur":"mime","girdi":{"file":"a"},"sonuc":"application/octet-stream"}
+{"tur":"mime","girdi":{"file":"a."},"sonuc":"application/octet-stream"}
+{"tur":"days","girdi":{"days":null},"sonuc":1}
+{"tur":"days","girdi":{"days":-2},"sonuc":1}
+{"tur":"days","girdi":{"days":0},"sonuc":1}
+{"tur":"days","girdi":{"days":1},"sonuc":1}
+{"tur":"days","girdi":{"days":2},"sonuc":2}
+{"tur":"days","girdi":{"days":7},"sonuc":7}
+{"tur":"days","girdi":{"days":8},"sonuc":1}
+{"tur":"days","girdi":{"days":32},"sonuc":1}
+{"tur":"unrestricted-days","girdi":{"days":null},"sonuc":1}
+{"tur":"unrestricted-days","girdi":{"days":4},"sonuc":4}
+{"tur":"unrestricted-days","girdi":{"days":0},"sonuc":0}
+{"tur":"first","girdi":{"body":""},"sonuc":null}
+{"tur":"first","girdi":{"body":"message"},"sonuc":null}
+{"tur":"first","girdi":{"body":" https://ornek.invalid/file\nhttp://ornek.invalid/later\r\n"},"sonuc":"https://ornek.invalid/file"}
+{"tur":"first","girdi":{"body":"\r\n HTTP://ornek.invalid/exit  \n"},"sonuc":"HTTP://ornek.invalid/exit"}
+{"tur":"first","girdi":{"body":"http-no-url"},"sonuc":"http-no-url"}
+{"tur":"id","girdi":{"url":"https://ornek.invalid/a%20b/?id=42"},"sonuc":"a%20b"}
+{"tur":"id","girdi":{"url":"https://ornek.invalid/"},"sonuc":""}
+{"tur":"id","girdi":{"url":"folder/file"},"sonuc":"file"}
+{"tur":"id","girdi":{"url":"https://ornek.invalid/a/../last/"},"sonuc":"last"}
+{"tur":"confirm","girdi":{"body":"{\"owner_token\":\"owner-root\",\"file\":{\"id\":\"one\",\"owner_token\":\"owner-file\",\"url\":\"https://ornek.invalid/share/one\",\"cdn_url\":\"https://ornek.invalid/cdn\",\"expires_at\":\"2027-01-02T12:00:00+03:00\"}}"},"sonuc":{"url":"https://ornek.invalid/share/one","fileId":"one","ownerToken":"owner-root","expiry":1798880400}}
+{"tur":"confirm","girdi":{"body":"{\"url\":\"https://ornek.invalid/share/two?query=a\",\"expires_at\":\"bad\",\"owner_token\":\"owner-file\"}"},"sonuc":{"url":"https://ornek.invalid/share/two?query=a","fileId":"two","ownerToken":"owner-file","expiry":null}}
+{"tur":"confirm","girdi":{"body":"{\"file\":{\"url\":\"https://ornek.invalid/share/three\"},\"cdn_url\":\"https://ornek.invalid/cdn\"}"},"sonuc":{"url":"https://ornek.invalid/share/three","fileId":"three","ownerToken":null,"expiry":null}}
+{"tur":"fixed-expiry","girdi":{},"sonuc":10800}
