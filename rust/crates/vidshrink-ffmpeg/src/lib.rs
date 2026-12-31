@@ -1,5 +1,6 @@
 pub mod attempts;
 pub mod capabilities;
+pub mod color_probe;
 pub mod command;
 pub mod control;
 pub mod convert;
@@ -21,6 +22,7 @@ pub mod preset_files;
 pub mod preview;
 pub mod probes;
 pub mod quality;
+pub mod quality_search;
 pub mod queue;
 pub mod remux;
 pub mod runner;

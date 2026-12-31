@@ -27,3 +27,5 @@ pub use playback_focus::{FocusClaim, PlaybackFocus, SurfaceId};
 
 pub mod shrink_request;
 pub mod support;
+
+pub mod share_targets;
