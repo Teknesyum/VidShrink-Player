@@ -58,7 +58,7 @@ jobs:
           fi
           yesil=
           for c in $(git rev-list --max-count=30 HEAD); do
-            fark=$(git diff --name-only "$c" HEAD | grep -E '^(rust/|src/VidShrink\.App/Themes/Palette/|tools/VidShrink\.PaletteGen/|teknesyum-ui/theme\.tokens\.json|\.github/workflows/rust\.yml)' || true)
+            fark=$(git diff --name-only "$c" HEAD | grep -E '^(rust/|src/VidShrink\.App/(Themes/Palette|Locales)/|tools/VidShrink\.(PaletteGen|CevapAnahtari)/|teknesyum-ui/theme\.tokens\.json|\.github/workflows/rust\.yml)' || true)
             if [ -n "$fark" ]; then break; fi
             sayi=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/rust.yml/runs?head_sha=$c&status=success&per_page=1" --jq .total_count)
             if [ "${sayi:-0}" -gt 0 ]; then yesil=$c; break; fi

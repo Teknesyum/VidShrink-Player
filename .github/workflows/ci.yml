@@ -1,26 +1,23 @@
 name: ci
 
-# Build and test on every branch push and on every pull request. Agent branches were
-# invisible here until now: the trigger only listened to main, so "check CI before you
-# push" could never be satisfied on a working branch. The release workflow runs the same
-# gate, but only when a tag is pushed; without this one a break reaches main and is not
-# seen until release day.
+# The C# program is frozen; development continues in rust/ and is gated by rust.yml.
+# This suite runs only when C# sources or their build inputs reach main, or by hand.
 
 on:
+  workflow_dispatch:
   push:
-    branches: ["**"]
-    # Relay bookkeeping (contracts, LOG, task packets) lands on main between code
-    # merges. Those commits cannot break the build, but each one started a run that
-    # cancelled the code run still in flight, so main went hours without a green
-    # reading. Paths that cannot affect the build no longer trigger one.
-    paths-ignore:
-      - ".claude/**"
-      - "docs/**"
-      - "**/*.md"
-      - "rust/**"
-      - ".github/workflows/rust.yml"
+    branches: [main]
+    paths: &csharp
+      - "src/**"
+      - "tests/**"
+      - "*.sln"
+      - "Directory.*.props"
+      - "Directory.*.targets"
+      - "global.json"
+      - ".github/workflows/ci.yml"
   pull_request:
     branches: [main]
+    paths: *csharp
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

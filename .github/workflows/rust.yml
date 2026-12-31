@@ -6,14 +6,18 @@ on:
     paths:
       - "rust/**"
       - "src/VidShrink.App/Themes/Palette/**"
+      - "src/VidShrink.App/Locales/**"
       - "tools/VidShrink.PaletteGen/**"
+      - "tools/VidShrink.CevapAnahtari/**"
       - "teknesyum-ui/theme.tokens.json"
       - ".github/workflows/rust.yml"
   pull_request:
     paths:
       - "rust/**"
       - "src/VidShrink.App/Themes/Palette/**"
+      - "src/VidShrink.App/Locales/**"
       - "tools/VidShrink.PaletteGen/**"
+      - "tools/VidShrink.CevapAnahtari/**"
       - "teknesyum-ui/theme.tokens.json"
       - ".github/workflows/rust.yml"
 
@@ -23,32 +27,61 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read
 
 defaults:
   run:
     working-directory: rust
 
 jobs:
+  kapi:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: .
+    outputs:
+      kos: ${{ steps.bak.outputs.kos }}
+    steps:
+      - id: bak
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sayi=0
+          if [ "$GITHUB_REF" = refs/heads/rust/v2 ] && [ "$GITHUB_EVENT_NAME" = push ]; then
+            sayi=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/rust.yml/runs?head_sha=$GITHUB_SHA&status=success&per_page=1" --jq .total_count || echo 0)
+          fi
+          if [ "${sayi:-0}" -gt 0 ]; then
+            echo "Bu commit zaten yesil: $GITHUB_SHA"
+            echo "kos=hayir" >> "$GITHUB_OUTPUT"
+          else
+            echo "kos=evet" >> "$GITHUB_OUTPUT"
+          fi
+
   windows:
+    needs: kapi
+    if: needs.kapi.outputs.kos == 'evet'
+    name: windows (${{ matrix.ad }})
     runs-on: windows-latest
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - ad: denetim
+            komut: cargo fmt --all --check && cargo clippy --locked --workspace --all-targets -- -D warnings
+          - ad: test
+            komut: cargo test --locked --workspace
+          - ad: release
+            komut: cargo test --locked --release -p vidshrink-core
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install --profile minimal --component rustfmt,clippy
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            rust/target
-          key: rust-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', 'rust/rust-toolchain.toml') }}
-          restore-keys: rust-${{ runner.os }}-
-      - run: cargo fmt --all --check
-      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo test --locked --workspace
-      - run: cargo test --locked --release -p vidshrink-core
+      - run: ${{ matrix.komut }}
 
   core-linux:
+    needs: kapi
+    if: needs.kapi.outputs.kos == 'evet'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -62,4 +95,6 @@ jobs:
         with:
           dotnet-version: 8.0.x
       - run: dotnet run --project tools/VidShrink.PaletteGen -- rust --denetle
+        working-directory: .
+      - run: dotnet build tools/VidShrink.CevapAnahtari -c Release
         working-directory: .
