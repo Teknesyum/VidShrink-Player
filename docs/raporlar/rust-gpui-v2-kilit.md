@@ -611,3 +611,9 @@ Birleşti. Düzeltilenler:
 - %200 arayüz ölçeği yeniden açılışta %150'ye düşüyordu.
 
 Kalan: yükleme akışı Rust'ta yok, saklama süresi seçimi onunla gelecek. macOS güncellemesi arayüze bağlanmadı.
+
+### `codex/linux-ortam` denetimi (`claude/tur25`)
+
+Birleşti, düzeltme gerekmedi. Eşleme C#'ın 121 satırıyla aynı. Canlı oturum testi CI'da `dbus-run-session` altında koşar.
+
+Bilinen fark: salt okunur özelliğe yazma denemesinde C# `PropertyReadOnly`, zbus `UnknownProperty` döndürür. Kalan: sunucunun arayüze bağlanması.
