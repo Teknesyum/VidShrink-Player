@@ -3,6 +3,7 @@
 mod app;
 mod bench;
 mod convert;
+mod core_bridges;
 mod editor;
 mod gestures;
 mod i18n;
