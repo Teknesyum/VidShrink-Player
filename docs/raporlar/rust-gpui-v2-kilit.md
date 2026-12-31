@@ -614,6 +614,12 @@ Kalan: yükleme akışı Rust'ta yok, saklama süresi seçimi onunla gelecek. ma
 
 ### `codex/linux-ortam` denetimi (`claude/tur25`)
 
-Birleşti, düzeltme gerekmedi. Eşleme C#'ın 121 satırıyla aynı. Canlı oturum testi CI'da `dbus-run-session` altında koşar.
+Birleşti, düzeltme gerekmedi. Eşleme C#'ın 121 satırıyla aynı. Canlı oturum testi CI'da `dbus-run-session` altında geçti (koşum 53021985776).
 
 Bilinen fark: salt okunur özelliğe yazma denemesinde C# `PropertyReadOnly`, zbus `UnknownProperty` döndürür. Kalan: sunucunun arayüze bağlanması.
+
+### Dağıtılan (on üçüncü tur, taban `4a2401876`)
+
+- Antigravity `ag/arayuz-baglari`: MPRIS ve macOS güncellemesinin uygulamaya bağlanması, kuyruk düzeltmesi, ekran denemeleri.
+- Codex `codex/yukleme`: dosya yükleme ve bağlantı alma (`vidshrink-share`).
+- Claude: C# uygulamasının Rust'ta karşılığı olmayan özelliklerinin dökümü, eksik çekirdek parçaları, denetim ve birleştirme.
