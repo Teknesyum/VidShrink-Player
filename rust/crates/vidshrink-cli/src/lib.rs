@@ -35,6 +35,7 @@ kucult ve plan (plan yalnız kararı yazar, kodlamaz):
   --cikti, --output, -o   çıktı dosyası: .mp4 .mkv .webm .mov
   --hizli, --fast         ölçümü ve kodlamayı hızlı ayarla yap
   --olcumsuz, --no-measure  kaynağı örneklemeden karar ver
+  --vmaf                  bitince çıktının kalitesini kaynağa göre ölç (yavaş)
   --kirp, --crop          siyah kenarları bulup kırp
   --kirpma-kipi, --crop-mode  otomatik, temkinli, yok ya da elle
   --kalite, --quality     --hedef yerine 1-100 arası kalite; boyutu bulur
@@ -153,6 +154,7 @@ pub struct Request {
     pub preset_file: Option<PathBuf>,
     pub plan_only: bool,
     pub json_line: bool,
+    pub vmaf: bool,
 }
 
 pub fn parse_size(text: &str) -> Option<f64> {
@@ -198,7 +200,7 @@ fn parse_options(args: &[String]) -> Result<Request, String> {
     let mut tuning = tuning::Tuning::default();
     let mut external = external::External::default();
     let (mut profile, mut preset_file) = (None, None);
-    let (mut speed, mut measure) = (SpeedMode::default(), true);
+    let (mut speed, mut measure, mut vmaf) = (SpeedMode::default(), true, false);
     let (mut find_crop, mut crop_mode) = (false, None);
     while let Some(arg) = args.next() {
         let mut value = || {
@@ -222,6 +224,7 @@ fn parse_options(args: &[String]) -> Result<Request, String> {
             }
             "--hizli" | "--fast" => speed = SpeedMode::Fast,
             "--olcumsuz" | "--no-measure" => measure = false,
+            "--vmaf" => vmaf = true,
             "--profil" | "--profile" => profile = Some(value()?.trim().to_owned()),
             "--profil-dosyasi" | "--preset-file" => preset_file = Some(value()?.into()),
             "--kirp" | "--crop" => find_crop = true,
@@ -284,6 +287,7 @@ fn parse_options(args: &[String]) -> Result<Request, String> {
         preset_file,
         plan_only: false,
         json_line: false,
+        vmaf,
     })
 }
 

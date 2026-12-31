@@ -56,7 +56,14 @@ impl Command {
 
 const HELP: Words = &["-h", "--yardim", "--help"];
 
-const SIZE_FLAGS: Words = &["--json", "--olcumsuz", "--no-measure", "--hizli", "--fast"];
+const SIZE_FLAGS: Words = &[
+    "--json",
+    "--vmaf",
+    "--olcumsuz",
+    "--no-measure",
+    "--hizli",
+    "--fast",
+];
 
 const SIZE_VALUES: Words = &[
     "--hedef",

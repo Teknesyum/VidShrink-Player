@@ -8,7 +8,7 @@ use vidshrink_cli::convert::{self, ConvertRequest};
 use vidshrink_cli::edit::{self, EditRequest};
 use vidshrink_cli::external;
 use vidshrink_cli::profiles::{self, ProfilesRequest};
-use vidshrink_cli::report::{PlanReport, with_result};
+use vidshrink_cli::report::{PlanReport, vmaf_text, vmaf_window, with_result};
 use vidshrink_cli::watch::{self, WatchRequest};
 use vidshrink_cli::{
     CropMode, Request, USAGE, carried_output, exit, exit_code, parse, unique_output,
@@ -39,6 +39,7 @@ use vidshrink_ffmpeg::ffprobe::find_foreign_audio;
 use vidshrink_ffmpeg::measure::{MeasureStage, Meter, scene_seconds};
 use vidshrink_ffmpeg::preset_files;
 use vidshrink_ffmpeg::probe_media;
+use vidshrink_ffmpeg::quality;
 use vidshrink_ffmpeg::runner::{RunOptions, Runner};
 use vidshrink_ffmpeg::tools::{Cancel, Tools, run};
 use vidshrink_ffmpeg::watch::{DiskHost, IGNORE_CASE, full_path, open_disk_state, same_folder};
@@ -586,6 +587,7 @@ fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<S
             println!("{message}");
         }
     }
+    let mut scene_list = Vec::new();
     let (mut profile, scene_seconds) = if request.measure {
         eprintln!("sahneler taranıyor");
         let scenes = meter.scenes(&info).map_err(|e| e.to_string())?;
@@ -600,7 +602,9 @@ fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<S
                 );
             })
             .map_err(|e| e.to_string())?;
-        (Some(profile), scenes.as_deref().map(scene_seconds))
+        let seconds = scenes.as_deref().map(scene_seconds);
+        scene_list = scenes.unwrap_or_default();
+        (Some(profile), seconds)
     } else {
         (None, None)
     };
@@ -763,8 +767,43 @@ fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<S
         Err(EncodeError::Canceled) => return Err("iptal edildi".into()),
         Err(error) => return Err(error.to_string()),
     };
+    let elapsed = started.elapsed();
+    let score = if request.vmaf && result.success && result.output_path.is_file() {
+        eprintln!("VMAF ölçülüyor");
+        let measured = vmaf_window(&info, &options, &result.plan_used)
+            .map_err(str::to_owned)
+            .and_then(|window| {
+                let scratch = std::env::temp_dir();
+                let meter = quality::Meter {
+                    tools: &tools,
+                    scratch: &scratch,
+                    cancel,
+                    has_filter: &|name| capabilities.has_filter(name),
+                };
+                if !meter.is_available() {
+                    return Err("bu ffmpeg'de libvmaf ya da zscale süzgeci yok".into());
+                }
+                meter
+                    .measure(&input, &result.output_path, window, false, &scene_list)
+                    .map_err(|e| e.to_string())
+            });
+        match measured {
+            Ok(score) => {
+                if let Some(message) = &score.message {
+                    eprintln!("VMAF ölçülemedi: {message}");
+                }
+                Some(score)
+            }
+            Err(message) => {
+                eprintln!("VMAF ölçülemedi: {message}");
+                None
+            }
+        }
+    } else {
+        None
+    };
     if let Some(described) = described {
-        let report = with_result(described, &result, started.elapsed());
+        let report = with_result(described, &result, elapsed, score.as_ref());
         if request.json_line {
             println!("{report}");
         } else {
@@ -793,6 +832,9 @@ fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<S
             bicim(result.output_mb, "0.##"),
             bicim(options.target_mb, "0.##")
         );
+        if request.vmaf {
+            println!("{}", vmaf_text(score.as_ref()));
+        }
     }
     Ok(Shrunk {
         code: exit_code(&result),
