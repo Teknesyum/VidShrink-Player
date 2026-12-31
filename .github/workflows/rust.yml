@@ -89,7 +89,7 @@ jobs:
       - run: rustup toolchain install --profile minimal
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg libssl-dev pkg-config dbus
         working-directory: .
-      - run: cargo test --locked -p vidshrink-core -p vidshrink-ffmpeg -p vidshrink-cli -p vidshrink-update -p vidshrink-launcher
+      - run: cargo test --locked -p vidshrink-core -p vidshrink-ffmpeg -p vidshrink-cli -p vidshrink-update -p vidshrink-launcher -p vidshrink-share
       - run: cargo test --locked -p vidshrink-cli -- --ignored
       - run: cargo test --locked -p vidshrink-mpris
       - run: dbus-run-session -- cargo test --locked -p vidshrink-mpris --test session -- --include-ignored --nocapture
