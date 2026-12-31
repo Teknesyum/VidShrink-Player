@@ -16,7 +16,7 @@ on:
       - "macos-app-bundle.sh"
 
 concurrency:
-  group: rust-paket-unix-${{ github.ref }}
+  group: ${{ github.workflow }}-unix-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:

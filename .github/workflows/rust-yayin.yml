@@ -76,6 +76,12 @@ jobs:
     with:
       surum: ${{ needs.kapi.outputs.surum }}
 
+  paket-unix:
+    needs: kapi
+    uses: ./.github/workflows/rust-paket-unix.yml
+    with:
+      surum: ${{ needs.kapi.outputs.surum }}
+
   cevrimdisi:
     needs: [kapi, paket]
     runs-on: ubuntu-latest
@@ -153,7 +159,7 @@ jobs:
 
   taslak:
     if: github.event_name == 'workflow_dispatch'
-    needs: [kapi, paket, cevrimdisi-dene]
+    needs: [kapi, paket, paket-unix, cevrimdisi-dene]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -173,6 +179,9 @@ jobs:
           set -euo pipefail
           for rid in win-x64 win-arm64; do
             ( cd varlik && sha256sum -c "checksums-$rid.txt" "checksums-offline-$rid.txt" )
+          done
+          for rid in linux-x64 linux-arm64 osx-x64 osx-arm64; do
+            ( cd varlik && sha256sum -c "checksums-$rid.txt" )
           done
           awk -v b="## [$SURUM]" 'index($0, "## [") == 1 { ic = index($0, b) == 1; next } ic' CHANGELOG.md > notlar.md
           test -s notlar.md
