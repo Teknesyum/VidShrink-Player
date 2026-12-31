@@ -897,6 +897,263 @@ pub fn open_url_in_browser(url: &str) -> bool {
     }
 }
 
+#[derive(Debug, Clone)]
+pub enum QualitySearchStatus {
+    Running {
+        round: usize,
+        target_mb: f64,
+    },
+    Done {
+        target_mb: f64,
+        measured: Option<f64>,
+    },
+    Skipped,
+    Canceled,
+    Failed(String),
+}
+
+pub struct QualitySearchHandle {
+    cancel: Cancel,
+    state: Arc<Mutex<QualitySearchStatus>>,
+}
+
+impl QualitySearchHandle {
+    pub fn start(
+        cache: Arc<ProbeCache>,
+        options: PlanOptions,
+        requested_quality: f64,
+        start_mb: f64,
+        scratch: PathBuf,
+    ) -> Self {
+        let cancel = Cancel::default();
+        let state = Arc::new(Mutex::new(QualitySearchStatus::Running {
+            round: 1,
+            target_mb: start_mb,
+        }));
+        let bg_cancel = cancel.clone();
+        let bg_state = Arc::clone(&state);
+        thread::Builder::new()
+            .name("vidshrink-quality-search".to_string())
+            .spawn(move || {
+                let _ = std::fs::create_dir_all(&scratch);
+                let has_filter = |name: &str| cache.capabilities.has_filter(name);
+                let meter = vidshrink_ffmpeg::quality::Meter {
+                    tools: &cache.tools,
+                    scratch: &scratch,
+                    has_filter: &has_filter,
+                    cancel: &bg_cancel,
+                };
+                if !vidshrink_core::engine::quality_search::should_run(
+                    true,
+                    true,
+                    meter.is_available(),
+                    false,
+                ) {
+                    *bg_state.lock().unwrap_or_else(|e| e.into_inner()) =
+                        QualitySearchStatus::Skipped;
+                    return;
+                }
+                let sampler = vidshrink_ffmpeg::quality_search::Sampler {
+                    info: &cache.info,
+                    options: &options,
+                    profile: None,
+                    availability: Some(&cache.capabilities),
+                    meter: &meter,
+                    threads: Some(2),
+                };
+                let progress_state = Arc::clone(&bg_state);
+                let res = sampler.run(requested_quality, start_mb, None, move |r| {
+                    *progress_state.lock().unwrap_or_else(|e| e.into_inner()) =
+                        QualitySearchStatus::Running {
+                            round: r.round,
+                            target_mb: r.target_mb,
+                        };
+                });
+                let next = match res {
+                    Ok(found) => QualitySearchStatus::Done {
+                        target_mb: found.target_mb,
+                        measured: found.measured_quality,
+                    },
+                    Err(vidshrink_core::engine::quality_search::SearchError::Canceled) => {
+                        QualitySearchStatus::Canceled
+                    }
+                    Err(vidshrink_core::engine::quality_search::SearchError::InvalidOptions) => {
+                        QualitySearchStatus::Skipped
+                    }
+                    Err(vidshrink_core::engine::quality_search::SearchError::Sample(err)) => {
+                        QualitySearchStatus::Failed(err.to_string())
+                    }
+                };
+                *bg_state.lock().unwrap_or_else(|e| e.into_inner()) = next;
+            })
+            .ok();
+        Self { cancel, state }
+    }
+
+    pub fn cancel(&self) {
+        self.cancel.cancel();
+    }
+
+    pub fn snapshot(&self) -> QualitySearchStatus {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+impl Drop for QualitySearchHandle {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum ColorMatchResult {
+    Reference {
+        clip_index: usize,
+        stats: vidshrink_core::edit::color_match::ColorStats,
+    },
+    Matched {
+        clip_index: usize,
+        effects: Box<vidshrink_core::edit::ClipEffects>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub enum ColorMatchStatus {
+    Running,
+    Done(Box<ColorMatchResult>),
+    Failed,
+    Canceled,
+}
+
+pub struct ColorMatchHandle {
+    cancel: Cancel,
+    state: Arc<Mutex<ColorMatchStatus>>,
+}
+
+impl ColorMatchHandle {
+    pub fn start_reference(
+        sources: Vec<String>,
+        clip: vidshrink_core::edit::EditClip,
+        clip_index: usize,
+    ) -> Self {
+        let cancel = Cancel::default();
+        let state = Arc::new(Mutex::new(ColorMatchStatus::Running));
+        let bg_cancel = cancel.clone();
+        let bg_state = Arc::clone(&state);
+        thread::Builder::new()
+            .name("vidshrink-color-ref".to_string())
+            .spawn(move || {
+                let chain = vidshrink_core::edit::filters::color_parts(&clip.effects, &|_, _| None)
+                    .join(",");
+                let next = match Tools::locate(None)
+                    .ok()
+                    .and_then(|t| {
+                        vidshrink_ffmpeg::color_probe::run_clip(
+                            &t, &sources, &clip, &chain, &bg_cancel,
+                        )
+                        .ok()
+                    })
+                    .flatten()
+                {
+                    _ if bg_cancel.is_canceled() => ColorMatchStatus::Canceled,
+                    Some(stats) => ColorMatchStatus::Done(Box::new(ColorMatchResult::Reference {
+                        clip_index,
+                        stats,
+                    })),
+                    None => ColorMatchStatus::Failed,
+                };
+                *bg_state.lock().unwrap_or_else(|e| e.into_inner()) = next;
+            })
+            .ok();
+        Self { cancel, state }
+    }
+
+    pub fn start_match(
+        sources: Vec<String>,
+        clip: vidshrink_core::edit::EditClip,
+        clip_index: usize,
+        reference: vidshrink_core::edit::color_match::ColorStats,
+    ) -> Self {
+        let cancel = Cancel::default();
+        let state = Arc::new(Mutex::new(ColorMatchStatus::Running));
+        let bg_cancel = cancel.clone();
+        let bg_state = Arc::clone(&state);
+        thread::Builder::new()
+            .name("vidshrink-color-match".to_string())
+            .spawn(move || {
+                let next = match Tools::locate(None)
+                    .ok()
+                    .and_then(|t| {
+                        vidshrink_ffmpeg::color_probe::run_clip(&t, &sources, &clip, "", &bg_cancel)
+                            .ok()
+                    })
+                    .flatten()
+                {
+                    _ if bg_cancel.is_canceled() => ColorMatchStatus::Canceled,
+                    Some(stats) => {
+                        let effects = vidshrink_core::edit::color_match::matched(
+                            &clip.effects,
+                            &reference,
+                            &stats,
+                        );
+                        ColorMatchStatus::Done(Box::new(ColorMatchResult::Matched {
+                            clip_index,
+                            effects: Box::new(effects),
+                        }))
+                    }
+                    None => ColorMatchStatus::Failed,
+                };
+                *bg_state.lock().unwrap_or_else(|e| e.into_inner()) = next;
+            })
+            .ok();
+        Self { cancel, state }
+    }
+
+    pub fn cancel(&self) {
+        self.cancel.cancel();
+    }
+
+    pub fn snapshot(&self) -> ColorMatchStatus {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+impl Drop for ColorMatchHandle {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+pub fn load_share_targets(settings_file: &Path) -> vidshrink_core::share_targets::ShareTargetTable {
+    let beside = settings_file.with_file_name(vidshrink_core::share_targets::FILE_NAME);
+    let text = std::fs::read_to_string(&beside).ok();
+    vidshrink_core::share_targets::ShareTargetTable::parse_or_fallback(text.as_deref())
+}
+
+pub fn format_share_target_summary(target: &vidshrink_core::share_targets::ShareTarget) -> String {
+    let ceiling = if target.max_bytes <= 0 {
+        crate::i18n::tr("share.size.unlimited")
+    } else if target.max_bytes >= 1_073_741_824 {
+        format!("{:.0} GiB", target.max_bytes as f64 / 1_073_741_824.0)
+    } else {
+        format!("{:.0} MiB", target.max_bytes as f64 / 1_048_576.0)
+    };
+    let retention = if let Some(hours) = target.fixed_retention_hours {
+        crate::i18n::tr_fmt("settings.share.hours-fixed", &[&hours.to_string()])
+    } else if let Some(days) = target
+        .default_retention_days
+        .or_else(|| target.retention_days.first().copied())
+    {
+        crate::i18n::tr_fmt("settings.share.days", &[&days.to_string()])
+    } else {
+        crate::i18n::tr("settings.share.not-stated")
+    };
+    crate::i18n::tr_fmt(
+        "rust.ui.share.selected",
+        &[&target.display_name, &ceiling, &retention],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1203,6 +1460,42 @@ mod tests {
                 .is_some_and(|n| n.starts_with("vidshrink-tani-") && n.ends_with(".zip"))
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn share_targets_and_color_match_helpers_work_offline() {
+        let dir = std::env::temp_dir().join(format!(
+            "vidshrink-share-test-{}-{}",
+            std::process::id(),
+            crate::storage::now_unix_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let table = load_share_targets(&dir.join("settings-v2.json"));
+        assert!(!table.targets.is_empty());
+        let def = table.default_target().expect("default target");
+        assert!(def.accepts(10 * 1_048_576));
+        assert!(!format_share_target_summary(def).is_empty());
+        assert!(table.smallest_accepting(10 * 1_048_576, None).is_some());
+
+        let ref_stats = vidshrink_core::edit::color_match::ColorStats {
+            mean: [120.0, 110.0, 100.0],
+            std: [30.0, 28.0, 25.0],
+            frames: 8,
+        };
+        let src_stats = vidshrink_core::edit::color_match::ColorStats {
+            mean: [100.0, 100.0, 100.0],
+            std: [20.0, 20.0, 20.0],
+            frames: 8,
+        };
+        let matched = vidshrink_core::edit::color_match::matched(
+            &vidshrink_core::edit::ClipEffects::default(),
+            &ref_stats,
+            &src_stats,
+        );
+        assert!(matched.has_match());
+        assert!(!vidshrink_core::edit::filters::color_parts(&matched, &|_, _| None).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

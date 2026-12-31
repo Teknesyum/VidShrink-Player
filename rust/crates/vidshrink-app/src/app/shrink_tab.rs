@@ -415,6 +415,69 @@ impl VidShrinkApp {
         crate::core_bridges::ai_plan_fingerprint(input, &self.shrink_options)
     }
 
+    pub(super) fn start_quality_search(&mut self, cx: &mut Context<Self>) {
+        let Some(cache) = self.shrink_probe_cache.clone() else {
+            return;
+        };
+        if let Some(prev) = self.quality_search_handle.take() {
+            prev.cancel();
+        }
+        let plan_opts = self
+            .shrink_options
+            .to_plan_options(cache.info.duration_seconds);
+        let requested_quality = self
+            .shrink_measured
+            .as_ref()
+            .map(|m| m.decided.predicted_quality.clamp(70.0, 96.0))
+            .unwrap_or(90.0);
+        let start_mb = self.shrink_options.target_mb;
+        let scratch = self.storage_dir.join("qsearch");
+        self.quality_search_handle = Some(QualitySearchHandle::start(
+            cache,
+            plan_opts,
+            requested_quality,
+            start_mb,
+            scratch,
+        ));
+        self.quality_search_status = Some(QualitySearchStatus::Running {
+            round: 1,
+            target_mb: start_mb,
+        });
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(180))
+                    .await;
+                let keep = this
+                    .update(cx, |app, cx| {
+                        let status = app.quality_search_handle.as_ref().map(|h| h.snapshot());
+                        if let Some(st) = status {
+                            let running = matches!(st, QualitySearchStatus::Running { .. });
+                            if let QualitySearchStatus::Done { target_mb, .. } = st {
+                                app.shrink_options.target_mb = target_mb;
+                                app.shrink_size_text = format!("{target_mb:.1}");
+                                app.refresh_shrink_preview();
+                            }
+                            app.quality_search_status = Some(st);
+                            if !running {
+                                app.quality_search_handle = None;
+                            }
+                            cx.notify();
+                            running
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub(super) fn start_short_preview(&mut self, cx: &mut Context<Self>) {
         let (Some(cache), Some(measured)) = (
             self.shrink_probe_cache.clone(),
@@ -1982,6 +2045,73 @@ impl VidShrinkApp {
                 _ => {}
             }
             card = card.child(preview_bar);
+
+            let qsearch_running = matches!(
+                self.quality_search_status,
+                Some(QualitySearchStatus::Running { .. })
+            );
+            let mut qsearch_box = div()
+                .p(px(tema::SPACE_2))
+                .rounded(px(tema::RADIUS))
+                .bg(pal.surface.to_hsla())
+                .border_1()
+                .border_color(pal.border_default.to_hsla())
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(tema::SPACE_2))
+                .child(if qsearch_running {
+                    action_button(
+                        "btn-qsearch-cancel",
+                        crate::i18n::tr("rust.ui.qsearch.cancel"),
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            if let Some(h) = this.quality_search_handle.take() {
+                                h.cancel();
+                            }
+                            this.quality_search_status = Some(QualitySearchStatus::Canceled);
+                            cx.notify();
+                        }),
+                    )
+                } else {
+                    action_button(
+                        "btn-qsearch-run",
+                        crate::i18n::tr("rust.ui.qsearch.run"),
+                        false,
+                        cx.listener(|this, _, _, cx| this.start_quality_search(cx)),
+                    )
+                });
+            if let Some(ref st) = self.quality_search_status {
+                let text = match st {
+                    QualitySearchStatus::Running { round, target_mb } => crate::i18n::tr_fmt(
+                        "rust.ui.qsearch.running",
+                        &[&round.to_string(), &format!("{target_mb:.1}")],
+                    ),
+                    QualitySearchStatus::Done {
+                        target_mb,
+                        measured,
+                    } => crate::i18n::tr_fmt(
+                        "rust.ui.qsearch.done",
+                        &[
+                            &format!("{target_mb:.1}"),
+                            &measured
+                                .map(|v| format!("{v:.1}"))
+                                .unwrap_or_else(|| "-".to_string()),
+                        ],
+                    ),
+                    QualitySearchStatus::Skipped => crate::i18n::tr("rust.ui.qsearch.skipped"),
+                    QualitySearchStatus::Canceled => crate::i18n::tr("rust.ui.shrink.canceled_dot"),
+                    QualitySearchStatus::Failed(err) => err.clone(),
+                };
+                qsearch_box = qsearch_box.child(
+                    div()
+                        .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                        .text_color(pal.text_muted.to_hsla())
+                        .child(SharedString::from(text)),
+                );
+            }
+            card = card.child(qsearch_box);
         }
 
         if let Some(ref verdict) = self.hardware_verdict {
@@ -2099,6 +2229,58 @@ impl VidShrinkApp {
             );
         }
         card = card.child(ai_card);
+
+        if !self.share_targets.targets.is_empty() {
+            let mut share_row = div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(tema::SPACE_1))
+                .child(
+                    div()
+                        .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                        .text_color(pal.text_label.to_hsla())
+                        .child(crate::i18n::tr("settings.share.title")),
+                );
+            for (idx, target) in self.share_targets.targets.iter().enumerate() {
+                let id_str = target.id.clone();
+                let active = self.selected_share_target.eq_ignore_ascii_case(&id_str);
+                share_row = share_row.child(action_button(
+                    ("shrink-share-target", idx),
+                    target.display_name.clone(),
+                    active,
+                    cx.listener(move |this, _, _, cx| {
+                        this.selected_share_target = id_str.clone();
+                        cx.notify();
+                    }),
+                ));
+            }
+            let selected_summary = self
+                .share_targets
+                .find(&self.selected_share_target)
+                .or_else(|| self.share_targets.default_target())
+                .map(crate::core_bridges::format_share_target_summary);
+            let mut share_card = div()
+                .p(px(tema::SPACE_2))
+                .rounded(px(tema::RADIUS))
+                .bg(pal.surface.to_hsla())
+                .border_1()
+                .border_color(pal.border_default.to_hsla())
+                .flex()
+                .flex_col()
+                .gap(px(tema::SPACE_1))
+                .child(share_row);
+            if let Some(summary) = selected_summary {
+                share_card = share_card.child(
+                    div()
+                        .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                        .text_color(pal.text_muted.to_hsla())
+                        .child(SharedString::from(summary)),
+                );
+            }
+            card = card.child(share_card);
+        }
 
         if let Some(ref cmp) = self.compare {
             let pct_delta = if cmp.input_mb > 0.0 {

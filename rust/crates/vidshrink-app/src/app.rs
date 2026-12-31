@@ -12,8 +12,9 @@ use crate::convert::{
     ConvertUiOptions, load_conversion_presets,
 };
 use crate::core_bridges::{
-    AiPlanSession, PerformanceProbeHandle, PerformanceProbeStatus, QualityMeasureHandle,
-    QualityMeasureStatus, RemuxHandle, RemuxStatus, RemuxTrackRow, ShortPreviewHandle,
+    AiPlanSession, ColorMatchHandle, ColorMatchResult, ColorMatchStatus, PerformanceProbeHandle,
+    PerformanceProbeStatus, QualityMeasureHandle, QualityMeasureStatus, QualitySearchHandle,
+    QualitySearchStatus, RemuxHandle, RemuxStatus, RemuxTrackRow, ShortPreviewHandle,
     ShortPreviewStatus,
 };
 use crate::editor::EditorWorkspace;
@@ -247,6 +248,13 @@ pub struct VidShrinkApp {
     short_preview_clip: Option<Arc<vidshrink_ffmpeg::preview::PreviewClip>>,
     quality_measure_handle: Option<QualityMeasureHandle>,
     quality_measure_status: Option<QualityMeasureStatus>,
+    quality_search_handle: Option<QualitySearchHandle>,
+    quality_search_status: Option<QualitySearchStatus>,
+    share_targets: vidshrink_core::share_targets::ShareTargetTable,
+    selected_share_target: String,
+    color_match_reference: Option<(vidshrink_core::edit::color_match::ColorStats, usize)>,
+    color_match_handle: Option<ColorMatchHandle>,
+    color_match_status: Option<String>,
     hardware_verdict: Option<vidshrink_core::engine::hardware_verdict::HardwareVerdict>,
     perf_probe_handle: Option<PerformanceProbeHandle>,
     perf_probe_status: Option<PerformanceProbeStatus>,
@@ -466,6 +474,16 @@ impl VidShrinkApp {
         let app_version = app_version();
         let strings = UiStrings::load_for(settings.language.as_deref());
         crate::i18n::set_active(&strings);
+        let share_targets = if is_bench {
+            vidshrink_core::share_targets::ShareTargetTable::fallback()
+        } else {
+            crate::core_bridges::load_share_targets(&settings_file)
+        };
+        let selected_share_target = share_targets
+            .default_target()
+            .map(|t| t.id.clone())
+            .unwrap_or_default();
+        recorder_windows::set_shared_ui_scale(settings.ui_scale);
         let update_ui = UpdateController::default();
         let applied_update_notice = if is_bench {
             None
@@ -561,6 +579,13 @@ impl VidShrinkApp {
             short_preview_clip: None,
             quality_measure_handle: None,
             quality_measure_status: None,
+            quality_search_handle: None,
+            quality_search_status: None,
+            share_targets,
+            selected_share_target,
+            color_match_reference: None,
+            color_match_handle: None,
+            color_match_status: None,
             hardware_verdict: None,
             perf_probe_handle: None,
             perf_probe_status: None,
@@ -1488,6 +1513,12 @@ impl Drop for VidShrinkApp {
             h.cancel();
         }
         if let Some(h) = self.quality_measure_handle.take() {
+            h.cancel();
+        }
+        if let Some(h) = self.quality_search_handle.take() {
+            h.cancel();
+        }
+        if let Some(h) = self.color_match_handle.take() {
             h.cancel();
         }
         if let Some(h) = self.perf_probe_handle.take() {

@@ -44,6 +44,7 @@ impl VidShrinkApp {
     pub(super) fn set_ui_scale(&mut self, scale: f32, cx: &mut Context<Self>) {
         let clamped = scale.clamp(0.85, 2.00);
         self.settings.ui_scale = clamped;
+        recorder_windows::set_shared_ui_scale(clamped);
         self.persist_settings();
         self.show_osd(crate::i18n::tr_fmt(
             "rust.ui.settings.t306",
@@ -54,6 +55,7 @@ impl VidShrinkApp {
 
     pub(super) fn reset_settings(&mut self, cx: &mut Context<Self>) {
         self.settings = AppSettings::default();
+        recorder_windows::set_shared_ui_scale(self.settings.ui_scale);
         self.hwdec = HardwareDecoding::No;
         self.cached_tone_mapping = true;
         self.reduced_motion = system_reduced_motion();
