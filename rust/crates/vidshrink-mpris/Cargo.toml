@@ -1,0 +1,22 @@
+[package]
+name = "vidshrink-mpris"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+sha2.workspace = true
+url = "=2.5.9"
+vidshrink-core.workspace = true
+vidshrink-instance = { path = "../vidshrink-instance" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+async-trait = "=0.1.92"
+tokio = { version = "=1.55.0", features = ["rt", "sync", "time"] }
+zbus = { version = "=6.8.0", default-features = false, features = ["tokio", "proxy", "service"] }
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+futures-lite = "=2.7.0"
