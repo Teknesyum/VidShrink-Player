@@ -1,0 +1,107 @@
+name: rust-paket-unix
+
+on:
+  workflow_call:
+    inputs:
+      surum:
+        type: string
+        required: true
+  workflow_dispatch:
+  push:
+    branches: ["claude/**", "rust/**"]
+    paths:
+      - ".github/workflows/rust-paket-unix.yml"
+      - "tools/rust-paket/*.sh"
+      - "install-vidshrink.sh"
+      - "macos-app-bundle.sh"
+
+concurrency:
+  group: rust-paket-unix-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  SURUM: ${{ inputs.surum || '0.0.99' }}
+
+jobs:
+  paket:
+    name: paket (${{ matrix.rid }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { rid: linux-x64, os: ubuntu-22.04, hedef: x86_64-unknown-linux-gnu }
+          - { rid: linux-arm64, os: ubuntu-22.04-arm, hedef: aarch64-unknown-linux-gnu }
+          - { rid: osx-arm64, os: macos-15, hedef: aarch64-apple-darwin }
+          - { rid: osx-x64, os: macos-15, hedef: x86_64-apple-darwin }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux kutuphaneleri
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev libasound2-dev libvulkan-dev libssl-dev
+      - name: Derle
+        working-directory: rust
+        env:
+          VIDSHRINK_RELEASE_VERSION: ${{ env.SURUM }}
+          VIDSHRINK_RELEASE_COMMIT: ${{ github.sha }}
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
+        run: |
+          rustup toolchain install --profile minimal
+          rustup target add ${{ matrix.hedef }}
+          cargo build --release --locked --target ${{ matrix.hedef }} -p vidshrink-app -p vidshrink-cli
+      - name: Paketle
+        run: bash tools/rust-paket/Paketle.sh "$SURUM" ${{ matrix.rid }} rust/target/${{ matrix.hedef }}/release "$RUNNER_TEMP/cikti" "$GITHUB_SHA"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: varlik-${{ matrix.rid }}
+          path: ${{ runner.temp }}/cikti/assets
+          if-no-files-found: error
+
+  dene:
+    name: dene (${{ matrix.rid }})
+    needs: paket
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { rid: linux-x64, os: ubuntu-24.04 }
+          - { rid: linux-arm64, os: ubuntu-24.04-arm }
+          - { rid: osx-arm64, os: macos-15 }
+          - { rid: osx-x64, os: macos-15-intel }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: varlik-${{ matrix.rid }}
+          path: varlik
+      - name: Linux ortami
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends ffmpeg libmpv2 mesa-vulkan-drivers xvfb imagemagick \
+            libxkbcommon-x11-0 fonts-dejavu-core
+      - name: macOS ortami
+        if: runner.os == 'macOS'
+        run: command -v ffmpeg || brew install ffmpeg
+      - name: Kur, ac, kaldir
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a -s "-screen 0 1440x900x24" bash tools/rust-paket/Dene.sh "$SURUM" ${{ matrix.rid }} varlik sonuc
+          else
+            bash tools/rust-paket/Dene.sh "$SURUM" ${{ matrix.rid }} varlik sonuc
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sonuc-${{ matrix.rid }}
+          path: sonuc
+          if-no-files-found: warn
