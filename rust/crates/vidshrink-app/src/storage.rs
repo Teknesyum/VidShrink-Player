@@ -131,6 +131,7 @@ pub struct AppSettings {
     pub auto_update: bool,
     pub fast_gpu: Option<bool>,
     pub keep_source_dates: bool,
+    pub share_target: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -159,6 +160,7 @@ impl Default for AppSettings {
             .auto_update,
             fast_gpu: None,
             keep_source_dates: false,
+            share_target: None,
         }
     }
 }
@@ -222,7 +224,7 @@ impl AppSettings {
         };
         s.volume = s.volume.clamp(0.0, 200.0);
         s.sub_scale = s.sub_scale.clamp(0.4, 3.0);
-        s.ui_scale = s.ui_scale.clamp(0.85, 1.50);
+        s.ui_scale = s.ui_scale.clamp(0.85, 2.00);
         s.shrink_target_mb = s.shrink_target_mb.clamp(1.0, 4096.0);
         s
     }
@@ -585,7 +587,7 @@ mod tests {
             stereo_downmix: true,
             silence_skip: true,
             sub_scale: 1.4,
-            ui_scale: 1.25,
+            ui_scale: 2.0,
             shrink_target_mb: 16.0,
             shrink_codec: "Hevc".to_string(),
             theme_name: "Nord".to_string(),
@@ -595,6 +597,7 @@ mod tests {
             auto_update: false,
             fast_gpu: Some(true),
             keep_source_dates: true,
+            share_target: Some("uguu.se".to_string()),
         };
         s.save_to(&dir).expect("save");
         let loaded = AppSettings::load_from(&dir);

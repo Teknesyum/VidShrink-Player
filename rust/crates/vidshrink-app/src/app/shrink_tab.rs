@@ -48,6 +48,7 @@ impl VidShrinkApp {
         if let Some(prev) = self.short_preview_handle.take() {
             prev.cancel();
         }
+        self.reset_quality_search();
         self.short_preview_status = ShortPreviewStatus::Idle;
         self.short_preview_start_sec = 0.0;
         self.shrink_measure_stage = Some(crate::i18n::tr("rust.ui.shrink_tab.probing_file"));
@@ -136,6 +137,7 @@ impl VidShrinkApp {
         if let Some(prev) = self.short_preview_handle.take() {
             prev.cancel();
         }
+        self.reset_quality_search();
         self.short_preview_status = ShortPreviewStatus::Idle;
         let fp = self.shrink_ai_fingerprint(self.shrink_queue.first().map(PathBuf::as_path));
         self.ai_plan_session.invalidate_if_stale(&fp);
@@ -415,28 +417,51 @@ impl VidShrinkApp {
         crate::core_bridges::ai_plan_fingerprint(input, &self.shrink_options)
     }
 
-    pub(super) fn start_quality_search(&mut self, cx: &mut Context<Self>) {
-        let Some(cache) = self.shrink_probe_cache.clone() else {
-            return;
-        };
+    fn reset_quality_search(&mut self) {
         if let Some(prev) = self.quality_search_handle.take() {
             prev.cancel();
         }
-        let plan_opts = self
+        self.quality_search_status = None;
+    }
+
+    fn requested_quality(&self) -> Option<f64> {
+        let measured = self.shrink_measured.as_ref()?;
+        Some(
+            self.quality_search_target
+                .unwrap_or(measured.decided.predicted_quality)
+                .round()
+                .clamp(1.0, 100.0),
+        )
+    }
+
+    fn step_requested_quality(&mut self, step: f64) {
+        if let Some(now) = self.requested_quality() {
+            self.reset_quality_search();
+            self.quality_search_target = Some((now + step).clamp(1.0, 100.0));
+        }
+    }
+
+    pub(super) fn start_quality_search(&mut self, cx: &mut Context<Self>) {
+        let (Some(cache), Some(measured), Some(requested_quality)) = (
+            self.shrink_probe_cache.clone(),
+            self.shrink_measured.clone(),
+            self.requested_quality(),
+        ) else {
+            return;
+        };
+        self.reset_quality_search();
+        let mut plan_opts = self
             .shrink_options
             .to_plan_options(cache.info.duration_seconds);
-        let requested_quality = self
-            .shrink_measured
-            .as_ref()
-            .map(|m| m.decided.predicted_quality.clamp(70.0, 96.0))
-            .unwrap_or(90.0);
+        plan_opts.filters.crop = measured.preview.detected_crop;
         let start_mb = self.shrink_options.target_mb;
         let scratch = self.storage_dir.join("qsearch");
         self.quality_search_handle = Some(QualitySearchHandle::start(
             cache,
+            measured,
             plan_opts,
             requested_quality,
-            start_mb,
+            self.ai_plan_session.accepted_plan.is_some(),
             scratch,
         ));
         self.quality_search_status = Some(QualitySearchStatus::Running {
@@ -456,6 +481,8 @@ impl VidShrinkApp {
                             if let QualitySearchStatus::Done { target_mb, .. } = st {
                                 app.shrink_options.target_mb = target_mb;
                                 app.shrink_size_text = format!("{target_mb:.1}");
+                                app.settings.shrink_target_mb = target_mb;
+                                app.persist_settings();
                                 app.refresh_shrink_preview();
                             }
                             app.quality_search_status = Some(st);
@@ -1433,6 +1460,7 @@ impl VidShrinkApp {
                                     if idx < this.shrink_queue.len() {
                                         this.shrink_queue.remove(idx);
                                         if this.shrink_queue.is_empty() {
+                                            this.reset_quality_search();
                                             this.shrink_probe_cache = None;
                                             this.shrink_preview = None;
                                             this.shrink_preview_error = None;
@@ -1806,6 +1834,7 @@ impl VidShrinkApp {
                                         this.shrink_queue.clear();
                                         this.shrink_shell_batch = false;
                                         this.shrink_last_items.clear();
+                                        this.reset_quality_search();
                                         this.shrink_probe_cache = None;
                                         this.shrink_preview = None;
                                         this.shrink_preview_error = None;
@@ -2082,6 +2111,33 @@ impl VidShrinkApp {
                         cx.listener(|this, _, _, cx| this.start_quality_search(cx)),
                     )
                 });
+            if let (false, Some(quality)) = (qsearch_running, self.requested_quality()) {
+                let step = |id: &'static str, label: &'static str, by: f64| {
+                    action_button(
+                        id,
+                        label,
+                        false,
+                        cx.listener(move |this, _, _, cx| {
+                            this.step_requested_quality(by);
+                            cx.notify();
+                        }),
+                    )
+                };
+                qsearch_box = qsearch_box
+                    .child(step("btn-qsearch-down5", "−5", -5.0))
+                    .child(step("btn-qsearch-down1", "−1", -1.0))
+                    .child(
+                        div()
+                            .text_size(sp(tema::FONT_SIZE_1))
+                            .text_color(pal.text_body.to_hsla())
+                            .child(SharedString::from(format!(
+                                "{} {quality:.0}/100",
+                                crate::i18n::tr("main.quality.title")
+                            ))),
+                    )
+                    .child(step("btn-qsearch-up1", "+1", 1.0))
+                    .child(step("btn-qsearch-up5", "+5", 5.0));
+            }
             if let Some(ref st) = self.quality_search_status {
                 let text = match st {
                     QualitySearchStatus::Running { round, target_mb } => crate::i18n::tr_fmt(
@@ -2093,12 +2149,7 @@ impl VidShrinkApp {
                         measured,
                     } => crate::i18n::tr_fmt(
                         "rust.ui.qsearch.done",
-                        &[
-                            &format!("{target_mb:.1}"),
-                            &measured
-                                .map(|v| format!("{v:.1}"))
-                                .unwrap_or_else(|| "-".to_string()),
-                        ],
+                        &[&format!("{target_mb:.1}"), &format!("{measured:.1}")],
                     ),
                     QualitySearchStatus::Skipped => crate::i18n::tr("rust.ui.qsearch.skipped"),
                     QualitySearchStatus::Canceled => crate::i18n::tr("rust.ui.shrink.canceled_dot"),
@@ -2252,15 +2303,20 @@ impl VidShrinkApp {
                     active,
                     cx.listener(move |this, _, _, cx| {
                         this.selected_share_target = id_str.clone();
+                        this.settings.share_target = Some(id_str.clone());
+                        this.persist_settings();
                         cx.notify();
                     }),
                 ));
             }
-            let selected_summary = self
+            let selected_target = self
                 .share_targets
                 .find(&self.selected_share_target)
-                .or_else(|| self.share_targets.default_target())
-                .map(crate::core_bridges::format_share_target_summary);
+                .or_else(|| self.share_targets.default_target());
+            let share_lines = selected_target
+                .map(crate::core_bridges::format_share_target_summary)
+                .into_iter()
+                .chain(selected_target.and_then(crate::core_bridges::share_no_delete_note));
             let mut share_card = div()
                 .p(px(tema::SPACE_2))
                 .rounded(px(tema::RADIUS))
@@ -2271,7 +2327,7 @@ impl VidShrinkApp {
                 .flex_col()
                 .gap(px(tema::SPACE_1))
                 .child(share_row);
-            if let Some(summary) = selected_summary {
+            for summary in share_lines {
                 share_card = share_card.child(
                     div()
                         .text_size(sp(tema::FONT_SIZE_1 - 2.0))

@@ -899,17 +899,21 @@ pub fn open_url_in_browser(url: &str) -> bool {
 
 #[derive(Debug, Clone)]
 pub enum QualitySearchStatus {
-    Running {
-        round: usize,
-        target_mb: f64,
-    },
-    Done {
-        target_mb: f64,
-        measured: Option<f64>,
-    },
+    Running { round: usize, target_mb: f64 },
+    Done { target_mb: f64, measured: f64 },
     Skipped,
     Canceled,
     Failed(String),
+}
+
+fn search_outcome(target_mb: f64, measured: Option<f64>) -> QualitySearchStatus {
+    match measured {
+        Some(measured) => QualitySearchStatus::Done {
+            target_mb,
+            measured,
+        },
+        None => QualitySearchStatus::Skipped,
+    }
 }
 
 pub struct QualitySearchHandle {
@@ -920,11 +924,13 @@ pub struct QualitySearchHandle {
 impl QualitySearchHandle {
     pub fn start(
         cache: Arc<ProbeCache>,
+        measured: Arc<MeasuredPlanEntry>,
         options: PlanOptions,
         requested_quality: f64,
-        start_mb: f64,
+        plan_overridden: bool,
         scratch: PathBuf,
     ) -> Self {
+        let start_mb = options.target_mb;
         let cancel = Cancel::default();
         let state = Arc::new(Mutex::new(QualitySearchStatus::Running {
             round: 1,
@@ -932,7 +938,7 @@ impl QualitySearchHandle {
         }));
         let bg_cancel = cancel.clone();
         let bg_state = Arc::clone(&state);
-        thread::Builder::new()
+        let spawned = thread::Builder::new()
             .name("vidshrink-quality-search".to_string())
             .spawn(move || {
                 let _ = std::fs::create_dir_all(&scratch);
@@ -947,7 +953,7 @@ impl QualitySearchHandle {
                     true,
                     true,
                     meter.is_available(),
-                    false,
+                    plan_overridden,
                 ) {
                     *bg_state.lock().unwrap_or_else(|e| e.into_inner()) =
                         QualitySearchStatus::Skipped;
@@ -956,24 +962,26 @@ impl QualitySearchHandle {
                 let sampler = vidshrink_ffmpeg::quality_search::Sampler {
                     info: &cache.info,
                     options: &options,
-                    profile: None,
+                    profile: Some(&measured.decided.profile),
                     availability: Some(&cache.capabilities),
                     meter: &meter,
                     threads: Some(2),
                 };
                 let progress_state = Arc::clone(&bg_state);
-                let res = sampler.run(requested_quality, start_mb, None, move |r| {
-                    *progress_state.lock().unwrap_or_else(|e| e.into_inner()) =
-                        QualitySearchStatus::Running {
-                            round: r.round,
-                            target_mb: r.target_mb,
-                        };
-                });
-                let next = match res {
-                    Ok(found) => QualitySearchStatus::Done {
-                        target_mb: found.target_mb,
-                        measured: found.measured_quality,
+                let res = sampler.run(
+                    requested_quality,
+                    start_mb,
+                    measured.scenes.as_deref(),
+                    move |r| {
+                        *progress_state.lock().unwrap_or_else(|e| e.into_inner()) =
+                            QualitySearchStatus::Running {
+                                round: r.round,
+                                target_mb: r.target_mb,
+                            };
                     },
+                );
+                let next = match res {
+                    Ok(found) => search_outcome(found.target_mb, found.measured_quality),
                     Err(vidshrink_core::engine::quality_search::SearchError::Canceled) => {
                         QualitySearchStatus::Canceled
                     }
@@ -984,9 +992,13 @@ impl QualitySearchHandle {
                         QualitySearchStatus::Failed(err.to_string())
                     }
                 };
+                let _ = std::fs::remove_dir(&scratch);
                 *bg_state.lock().unwrap_or_else(|e| e.into_inner()) = next;
-            })
-            .ok();
+            });
+        if let Err(err) = spawned {
+            *state.lock().unwrap_or_else(|e| e.into_inner()) =
+                QualitySearchStatus::Failed(err.to_string());
+        }
         Self { cancel, state }
     }
 
@@ -1013,7 +1025,9 @@ pub enum ColorMatchResult {
     },
     Matched {
         clip_index: usize,
-        effects: Box<vidshrink_core::edit::ClipEffects>,
+        clip: Box<vidshrink_core::edit::EditClip>,
+        reference: vidshrink_core::edit::color_match::ColorStats,
+        stats: vidshrink_core::edit::color_match::ColorStats,
     },
 }
 
@@ -1040,7 +1054,7 @@ impl ColorMatchHandle {
         let state = Arc::new(Mutex::new(ColorMatchStatus::Running));
         let bg_cancel = cancel.clone();
         let bg_state = Arc::clone(&state);
-        thread::Builder::new()
+        let spawned = thread::Builder::new()
             .name("vidshrink-color-ref".to_string())
             .spawn(move || {
                 let chain = vidshrink_core::edit::filters::color_parts(&clip.effects, &|_, _| None)
@@ -1063,8 +1077,10 @@ impl ColorMatchHandle {
                     None => ColorMatchStatus::Failed,
                 };
                 *bg_state.lock().unwrap_or_else(|e| e.into_inner()) = next;
-            })
-            .ok();
+            });
+        if spawned.is_err() {
+            *state.lock().unwrap_or_else(|e| e.into_inner()) = ColorMatchStatus::Failed;
+        }
         Self { cancel, state }
     }
 
@@ -1078,7 +1094,7 @@ impl ColorMatchHandle {
         let state = Arc::new(Mutex::new(ColorMatchStatus::Running));
         let bg_cancel = cancel.clone();
         let bg_state = Arc::clone(&state);
-        thread::Builder::new()
+        let spawned = thread::Builder::new()
             .name("vidshrink-color-match".to_string())
             .spawn(move || {
                 let next = match Tools::locate(None)
@@ -1090,22 +1106,19 @@ impl ColorMatchHandle {
                     .flatten()
                 {
                     _ if bg_cancel.is_canceled() => ColorMatchStatus::Canceled,
-                    Some(stats) => {
-                        let effects = vidshrink_core::edit::color_match::matched(
-                            &clip.effects,
-                            &reference,
-                            &stats,
-                        );
-                        ColorMatchStatus::Done(Box::new(ColorMatchResult::Matched {
-                            clip_index,
-                            effects: Box::new(effects),
-                        }))
-                    }
+                    Some(stats) => ColorMatchStatus::Done(Box::new(ColorMatchResult::Matched {
+                        clip_index,
+                        clip: Box::new(clip),
+                        reference,
+                        stats,
+                    })),
                     None => ColorMatchStatus::Failed,
                 };
                 *bg_state.lock().unwrap_or_else(|e| e.into_inner()) = next;
-            })
-            .ok();
+            });
+        if spawned.is_err() {
+            *state.lock().unwrap_or_else(|e| e.into_inner()) = ColorMatchStatus::Failed;
+        }
         Self { cancel, state }
     }
 
@@ -1124,9 +1137,34 @@ impl Drop for ColorMatchHandle {
     }
 }
 
+pub fn find_measured_clip(
+    clips: &[vidshrink_core::edit::EditClip],
+    clip_index: usize,
+    clip: &vidshrink_core::edit::EditClip,
+) -> Option<usize> {
+    if clips.get(clip_index) == Some(clip) {
+        return Some(clip_index);
+    }
+    clips.iter().position(|c| c == clip)
+}
+
+fn share_target_candidates(settings_file: &Path, exe_dir: Option<&Path>) -> Vec<PathBuf> {
+    let name = vidshrink_core::share_targets::FILE_NAME;
+    let mut found = vec![settings_file.with_file_name(name)];
+    if let Some(dir) = exe_dir {
+        found.extend(dir.ancestors().take(8).map(|d| d.join(name)));
+    }
+    found
+}
+
 pub fn load_share_targets(settings_file: &Path) -> vidshrink_core::share_targets::ShareTargetTable {
-    let beside = settings_file.with_file_name(vidshrink_core::share_targets::FILE_NAME);
-    let text = std::fs::read_to_string(&beside).ok();
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    let text = share_target_candidates(settings_file, exe_dir.as_deref())
+        .into_iter()
+        .find(|p| p.is_file())
+        .and_then(|p| std::fs::read_to_string(p).ok());
     vidshrink_core::share_targets::ShareTargetTable::parse_or_fallback(text.as_deref())
 }
 
@@ -1139,12 +1177,20 @@ pub fn format_share_target_summary(target: &vidshrink_core::share_targets::Share
         format!("{:.0} MiB", target.max_bytes as f64 / 1_048_576.0)
     };
     let retention = if let Some(hours) = target.fixed_retention_hours {
-        crate::i18n::tr_fmt("settings.share.hours-fixed", &[&hours.to_string()])
+        if hours == 1 {
+            crate::i18n::tr("settings.share.hour-one-fixed")
+        } else {
+            crate::i18n::tr_fmt("settings.share.hours-fixed", &[&hours.to_string()])
+        }
     } else if let Some(days) = target
         .default_retention_days
         .or_else(|| target.retention_days.first().copied())
     {
-        crate::i18n::tr_fmt("settings.share.days", &[&days.to_string()])
+        if days == 1 {
+            crate::i18n::tr("settings.share.day-one")
+        } else {
+            crate::i18n::tr_fmt("settings.share.days", &[&days.to_string()])
+        }
     } else {
         crate::i18n::tr("settings.share.not-stated")
     };
@@ -1152,6 +1198,19 @@ pub fn format_share_target_summary(target: &vidshrink_core::share_targets::Share
         "rust.ui.share.selected",
         &[&target.display_name, &ceiling, &retention],
     )
+}
+
+pub fn share_no_delete_note(target: &vidshrink_core::share_targets::ShareTarget) -> Option<String> {
+    if target.can_delete {
+        return None;
+    }
+    Some(match target.fixed_retention_hours {
+        Some(hours) => crate::i18n::tr_fmt(
+            "settings.share.no-delete-window",
+            &[&target.display_name, &hours.to_string()],
+        ),
+        None => crate::i18n::tr_fmt("settings.share.no-delete", &[&target.display_name]),
+    })
 }
 
 #[cfg(test)]
@@ -1461,6 +1520,48 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn search_without_a_measurement_keeps_the_original_target() {
+        assert!(matches!(
+            search_outcome(12.0, None),
+            QualitySearchStatus::Skipped
+        ));
+        assert!(matches!(
+            search_outcome(12.0, Some(91.0)),
+            QualitySearchStatus::Done { measured, .. } if measured == 91.0
+        ));
+    }
+
+    #[test]
+    fn measured_clip_is_found_after_the_timeline_changes() {
+        use vidshrink_core::edit::{ClipSpeed, EditClip};
+        let clip = |from, to| EditClip::new(from, to, ClipSpeed::default(), false).expect("clip");
+        let clips = [clip(0, 40_000_000), clip(40_000_000, 100_000_000)];
+        assert_eq!(find_measured_clip(&clips, 1, &clips[1]), Some(1));
+        assert_eq!(find_measured_clip(&clips[1..], 1, &clips[1]), Some(0));
+        assert_eq!(find_measured_clip(&clips[..1], 1, &clips[1]), None);
+    }
+
+    #[test]
+    fn share_table_prefers_the_users_copy_then_the_exe_folder() {
+        let name = vidshrink_core::share_targets::FILE_NAME;
+        let settings = Path::new("ayar").join("settings-v2.json");
+        let exe = Path::new("kok").join("a").join("b");
+        let found = share_target_candidates(&settings, Some(&exe));
+        assert_eq!(found[0], Path::new("ayar").join(name));
+        assert_eq!(found[1], exe.join(name));
+        assert!(found.contains(&Path::new("kok").join(name)));
+    }
+
+    #[test]
+    fn only_targets_without_deletion_carry_a_note() {
+        let table = vidshrink_core::share_targets::ShareTargetTable::fallback();
+        let storage = table.find("storage.to").expect("storage.to");
+        let uguu = table.find("uguu.se").expect("uguu.se");
+        assert!(share_no_delete_note(storage).is_none());
+        assert!(share_no_delete_note(uguu).is_some_and(|t| t.contains("uguu.se")));
     }
 
     #[test]

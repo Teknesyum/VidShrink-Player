@@ -41,6 +41,11 @@ impl VidShrinkApp {
         if let Some(prev) = self.editor.peaks_cancel.take() {
             prev.cancel();
         }
+        if let Some(prev) = self.color_match_handle.take() {
+            prev.cancel();
+        }
+        self.color_match_reference = None;
+        self.color_match_status = None;
         self.editor.flush_autosave(&self.storage_dir);
         self.editor_playing = false;
         self.focus.release(SurfaceId::Editor);
@@ -1027,15 +1032,28 @@ impl VidShrinkApp {
                                     }
                                     ColorMatchResult::Matched {
                                         clip_index,
-                                        effects,
+                                        clip,
+                                        reference,
+                                        stats,
                                     } => {
                                         let ref_num =
                                             app.color_match_reference.map_or(1, |(_, n)| n);
-                                        if app
-                                            .editor
-                                            .timeline
-                                            .set_effects(&[clip_index], |_| (*effects).clone())
-                                            .unwrap_or(false)
+                                        let target = crate::core_bridges::find_measured_clip(
+                                            app.editor.timeline.clips(),
+                                            clip_index,
+                                            &clip,
+                                        );
+                                        app.color_match_status = None;
+                                        if let Some(target) = target
+                                            && app
+                                                .editor
+                                                .timeline
+                                                .set_effects(&[target], |now| {
+                                                    vidshrink_core::edit::color_match::matched(
+                                                        now, &reference, &stats,
+                                                    )
+                                                })
+                                                .unwrap_or(false)
                                         {
                                             app.editor.mark_dirty();
                                             let _ = app.editor.rebuild_preview(false);
@@ -1097,6 +1115,9 @@ impl VidShrinkApp {
                 crate::i18n::tr("editor.clip.match.reference"),
                 has_ref,
                 cx.listener(|this, _, _, cx| {
+                    if this.color_match_handle.is_some() {
+                        return;
+                    }
                     let idx = this.editor.selected_clip;
                     if let Some(clip) = this.editor.timeline.clips().get(idx).cloned() {
                         if let Some(prev) = this.color_match_handle.take() {

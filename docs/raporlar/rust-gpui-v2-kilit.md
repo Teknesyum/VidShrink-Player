@@ -598,4 +598,16 @@ Ekranda denenmeyenler: kaydedici pencereleri, Anlatıcı, sağ tık küçültmes
 ### Dağıtılan (on ikinci tur)
 
 - Antigravity `ag/kalan-arayuz`: kaydedici pencerelerinin ekranda denenmesi, kalite arama, renk eşleme ve paylaşım hedeflerinin bağlanması, pencere ölçeği.
-- Codex: haftalık payı için bu tur iş verilmedi.
+- Codex `codex/linux-ortam`: Linux'ta ortam tuşları ve oynatma denetimi (`vidshrink-mpris`).
+- Claude: macOS'ta uygulamanın kendini güncellemesi (`vidshrink-update` içinde `bundle.rs`, `mac.rs`), denetim ve birleştirme.
+
+### `ag/kalan-arayuz` denetimi (`claude/tur24`)
+
+Birleşti. Düzeltilenler:
+
+- Kalite arama dosya ya da seçenek değişince iptal oluyor; ölçüm çıkmazsa eski hedef korunuyor. İstenen kalite artık ayarlanabiliyor (varsayılan tahmini kalite); arama ölçülen profili, sahneleri ve kırpmayı kullanıyor, kabul edilmiş yapay zekâ planı varken çalışmıyor.
+- Renk eşleme sonucu sıra numarasına değil ölçülen klibe uygulanıyor ve klibin o anki efektlerini koruyor. Başka video açılınca referans siliniyor.
+- Paylaşım hedefi seçimi kaydediliyor, tablo C#'taki gibi program klasöründe de aranıyor, silinemeyen hedefte not çıkıyor.
+- %200 arayüz ölçeği yeniden açılışta %150'ye düşüyordu.
+
+Kalan: yükleme akışı Rust'ta yok, saklama süresi seçimi onunla gelecek. macOS güncellemesi arayüze bağlanmadı.

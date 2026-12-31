@@ -3,6 +3,9 @@ use gpui::{WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
+use vidshrink_recorder::input::{Button, Point as RecPoint};
+use vidshrink_recorder::region::{self, Grip, snap};
+
 static SHARED_UI_SCALE_BITS: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
 
 pub(super) fn set_shared_ui_scale(scale: f32) {
@@ -16,8 +19,6 @@ pub(super) fn shared_ui_scale() -> f32 {
 fn apply_window_ui_scale(window: &mut Window) {
     window.set_rem_size(px(16.0 * shared_ui_scale()));
 }
-use vidshrink_recorder::input::{Button, Point as RecPoint};
-use vidshrink_recorder::region::{self, Grip, snap};
 use vidshrink_recorder::{RecorderRegion, ScreenBounds};
 
 use crate::recorder::{RecorderPhase, RecorderSettings, format_ticks_mmss};

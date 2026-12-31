@@ -250,6 +250,7 @@ pub struct VidShrinkApp {
     quality_measure_status: Option<QualityMeasureStatus>,
     quality_search_handle: Option<QualitySearchHandle>,
     quality_search_status: Option<QualitySearchStatus>,
+    quality_search_target: Option<f64>,
     share_targets: vidshrink_core::share_targets::ShareTargetTable,
     selected_share_target: String,
     color_match_reference: Option<(vidshrink_core::edit::color_match::ColorStats, usize)>,
@@ -479,8 +480,11 @@ impl VidShrinkApp {
         } else {
             crate::core_bridges::load_share_targets(&settings_file)
         };
-        let selected_share_target = share_targets
-            .default_target()
+        let selected_share_target = settings
+            .share_target
+            .as_deref()
+            .and_then(|id| share_targets.find(id))
+            .or_else(|| share_targets.default_target())
             .map(|t| t.id.clone())
             .unwrap_or_default();
         recorder_windows::set_shared_ui_scale(settings.ui_scale);
@@ -581,6 +585,7 @@ impl VidShrinkApp {
             quality_measure_status: None,
             quality_search_handle: None,
             quality_search_status: None,
+            quality_search_target: None,
             share_targets,
             selected_share_target,
             color_match_reference: None,

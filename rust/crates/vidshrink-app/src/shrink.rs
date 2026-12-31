@@ -15,6 +15,7 @@ use vidshrink_core::engine::plan::{
     HdrPolicy, Intent,
 };
 use vidshrink_core::engine::retry::{TrimPlan, TrimSide, megabytes};
+use vidshrink_core::engine::scenes::Scene;
 use vidshrink_core::engine::strategy::{CompressionRegime, SpeedMode};
 use vidshrink_core::engine::streams::{OutputContainer, extension_of};
 use vidshrink_core::engine::trim::TrimWindow;
@@ -233,6 +234,7 @@ pub struct MeasuredPlanEntry {
     pub ui_options: ShrinkUiOptions,
     pub decided: PlanResult,
     pub scene_seconds: Option<Vec<f64>>,
+    pub scenes: Option<Vec<Scene>>,
     pub preview: ShrinkPreview,
 }
 
@@ -322,7 +324,7 @@ pub fn measure_and_plan(
             }
         };
     }
-    let (profile, scene_count, scene_secs) = if ui_opts.measure {
+    let (profile, scenes) = if ui_opts.measure {
         on_stage(&crate::i18n::tr("rust.ui.shrink.t357"));
         let scenes = meter.scenes(info).map_err(|e| e.to_string())?;
         let prof = meter
@@ -334,12 +336,12 @@ pub fn measure_and_plan(
                 on_stage(&msg);
             })
             .map_err(|e| e.to_string())?;
-        let count = scenes.as_ref().map_or(0, Vec::len);
-        let secs = scenes.as_deref().map(scene_seconds);
-        (Some(prof), count, secs)
+        (Some(prof), scenes)
     } else {
-        (None, 0, None)
+        (None, None)
     };
+    let scene_count = scenes.as_ref().map_or(0, Vec::len);
+    let scene_secs = scenes.as_deref().map(scene_seconds);
     let decided = calculator::build(info, &plan_opts, profile.as_ref(), Some(capabilities))
         .map_err(|e| e.to_string())?;
     let p = &decided.plan;
@@ -392,6 +394,7 @@ pub fn measure_and_plan(
         ui_options: ui_opts.clone(),
         decided,
         scene_seconds: scene_secs,
+        scenes,
         preview,
     })
 }
