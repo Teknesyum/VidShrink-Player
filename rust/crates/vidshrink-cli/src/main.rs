@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use vidshrink_cli::convert::{self, ConvertRequest};
 use vidshrink_cli::edit::{self, EditRequest};
+use vidshrink_cli::external;
 use vidshrink_cli::profiles::{self, ProfilesRequest};
 use vidshrink_cli::report::{PlanReport, with_result};
 use vidshrink_cli::watch::{self, WatchRequest};
@@ -33,11 +34,12 @@ use vidshrink_ffmpeg::edit_batch::{
     EditDeliveryError, check_output, check_reverse, default_output, open_project,
 };
 use vidshrink_ffmpeg::edit_export::EditExport;
+use vidshrink_ffmpeg::ffprobe::find_foreign_audio;
 use vidshrink_ffmpeg::measure::{MeasureStage, Meter, scene_seconds};
 use vidshrink_ffmpeg::preset_files;
 use vidshrink_ffmpeg::probe_media;
 use vidshrink_ffmpeg::runner::{RunOptions, Runner};
-use vidshrink_ffmpeg::tools::{Cancel, Tools};
+use vidshrink_ffmpeg::tools::{Cancel, Tools, run};
 use vidshrink_ffmpeg::watch::{DiskHost, IGNORE_CASE, full_path, open_disk_state, same_folder};
 use vidshrink_update::paths::Folders;
 
@@ -503,6 +505,44 @@ fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<S
     };
     let capabilities = Capabilities::load(&tools, cancel).map_err(|e| e.to_string())?;
     let mut options = request.plan_options_with(resolved.profile.as_ref());
+    let external = &request.external;
+    let (subtitles, mut copies) = match external.readable_subtitles(Path::new(&info.file_path)) {
+        Ok(found) => found,
+        Err(message) => return Ok(rejected(message)),
+    };
+    options.external_subtitles = subtitles;
+    options.external_audio = match external.audio_file() {
+        Ok(audio) => audio,
+        Err(message) => return Ok(rejected(message)),
+    };
+    match external.burn_filters(&info, &mut options.filters) {
+        Ok(copy) => copies.extend(copy),
+        Err(message) => return Ok(rejected(message)),
+    }
+    for copy in &copies {
+        eprintln!("{}", copy.note());
+    }
+    if external.scan {
+        eprintln!("altyazı paketleri sayılıyor");
+        let pick = find_foreign_audio(
+            &info,
+            options.preferred_language.as_deref().or(Some("tr")),
+            &|args| run(&tools.ffprobe, args, None, cancel),
+        )
+        .map_err(|e| e.to_string())?;
+        eprintln!("{}", external::scan_message(&pick));
+        options.filters.burn_subtitle = pick
+            .number
+            .and_then(|n| i32::try_from(n).ok())
+            .map(|n| n - 1);
+    }
+    let burns = options.filters.burn_subtitle.is_some() || options.filters.burn_file.is_some();
+    if burns
+        && filters::image_burn_stream(&info, &options.filters).is_none()
+        && !capabilities.has_filter(filters::BURN_FILTER_NAME)
+    {
+        return Err("bu ffmpeg altyazı yakamıyor: subtitles süzgeci (libass) yok".into());
+    }
     let problems = filters::validate(&info, &options.filters);
     if !problems.is_empty() {
         return Ok(rejected(format!(

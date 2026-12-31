@@ -8,6 +8,7 @@ use vidshrink_ffmpeg::attempts::EncodeResult;
 
 pub mod convert;
 pub mod edit;
+pub mod external;
 pub mod profiles;
 pub mod report;
 pub mod source_titles;
@@ -53,6 +54,14 @@ kucult ve plan (plan yalnız kararı yazar, kodlamaz):
   --meta-yok, --no-metadata   üst veriyi yazma
   --altyazi-dil, --subtitle-lang  yalnız bu diller: tur,eng
   --ilk-altyazi, --first-subtitle  yalnız ilk altyazı
+  --altyazi, --subtitle   dışarıdan altyazı dosyası ekle (yinelenebilir)
+  --yan-altyazi, --sidecar-subtitles  videonun yanındaki aynı adlı altyazıları ekle
+  --ses-dosyasi, --audio-file  dışarıdan ses dosyası ekle
+  --ses-degistir, --replace-audio  kaynağın sesi yerine o dosyayı koy
+  --yak, --burn           kaynaktaki N. altyazıyı görüntüye yak
+  --yak-srt, --yak-ass    bu altyazı dosyasını görüntüye yak
+  --yak-yazi-tipi, --yak-boyut, --yak-kutu  yakılan altyazının biçimi
+  --altyazi-tara, --subtitle-scan  yabancı konuşmaların altyazısını bulup yak
   --kare-hizi, --fps      en çok bu kare hızı, 1-240
   --sabit-kare, --cfr     sabit kare hızı yaz
   --tavan-kare, --pfr     değişken kare hızı, --kare-hizi tavan olur
@@ -137,6 +146,7 @@ pub struct Request {
     pub crop: Option<CropMode>,
     pub titles: source_titles::Options,
     pub tuning: tuning::Tuning,
+    pub external: external::External,
     pub profile: Option<String>,
     pub preset_file: Option<PathBuf>,
     pub plan_only: bool,
@@ -184,6 +194,7 @@ fn parse_options(args: &[String]) -> Result<Request, String> {
     let mut codec = Codec::Auto;
     let mut titles = source_titles::Options::default();
     let mut tuning = tuning::Tuning::default();
+    let mut external = external::External::default();
     let (mut profile, mut preset_file) = (None, None);
     let (mut speed, mut measure) = (SpeedMode::default(), true);
     let (mut find_crop, mut crop_mode) = (false, None);
@@ -192,7 +203,10 @@ fn parse_options(args: &[String]) -> Result<Request, String> {
             args.next()
                 .ok_or_else(|| format!("{arg} bir değer bekliyor"))
         };
-        if titles.parse(arg, &mut value)? || tuning.parse(arg, &mut value)? {
+        if titles.parse(arg, &mut value)?
+            || tuning.parse(arg, &mut value)?
+            || external.parse(arg, &mut value)?
+        {
             continue;
         }
         match arg.as_str() {
@@ -240,6 +254,7 @@ fn parse_options(args: &[String]) -> Result<Request, String> {
     }
     .validate()?;
     tuning.validate()?;
+    external.check()?;
     if target.is_some() && tuning.quality.is_some() {
         return Err("--hedef ile --kalite birlikte verilemez".into());
     }
@@ -262,6 +277,7 @@ fn parse_options(args: &[String]) -> Result<Request, String> {
         crop,
         titles,
         tuning,
+        external,
         profile,
         preset_file,
         plan_only: false,
