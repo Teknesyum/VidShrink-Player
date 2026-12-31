@@ -5115,6 +5115,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "vidshrink-mpris"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "futures-lite",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "url",
+ "vidshrink-core",
+ "vidshrink-instance",
+ "zbus",
+]
+
+[[package]]
 name = "vidshrink-mpv"
 version = "0.1.0"
 dependencies = [

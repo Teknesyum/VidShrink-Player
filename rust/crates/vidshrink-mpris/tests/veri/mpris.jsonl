@@ -1,0 +1,121 @@
+{"tur":"constants","girdi":{},"sonuc":{"objectPath":"/org/mpris/MediaPlayer2","rootInterface":"org.mpris.MediaPlayer2","playerInterface":"org.mpris.MediaPlayer2.Player","propertiesInterface":"org.freedesktop.DBus.Properties","introspectableInterface":"org.freedesktop.DBus.Introspectable","noTrack":"/org/mpris/MediaPlayer2/TrackList/NoTrack","trackPrefix":"/org/mpris/MediaPlayer2/vidshrinkplayer/track/t","desktopEntry":"vidshrink-player","identity":"VidShrink Player","switchVariable":"VIDSHRINK_MPRIS","uriSchemes":["file","http","https","rtsp","rtmp","srt","udp"],"mimeTypes":["video/mp4","video/x-matroska","video/webm","video/quicktime","video/x-msvideo","video/mpeg","video/mp2t","video/ogg","audio/mpeg","audio/mp4","audio/flac","audio/ogg","audio/x-wav","audio/x-matroska"]}}
+{"tur":"enabled","girdi":{"linux":false,"variable":null},"sonuc":false}
+{"tur":"enabled","girdi":{"linux":false,"variable":""},"sonuc":false}
+{"tur":"enabled","girdi":{"linux":false,"variable":"0"},"sonuc":false}
+{"tur":"enabled","girdi":{"linux":false,"variable":" 0 "},"sonuc":false}
+{"tur":"enabled","girdi":{"linux":false,"variable":"false"},"sonuc":false}
+{"tur":"enabled","girdi":{"linux":false,"variable":"1"},"sonuc":false}
+{"tur":"enabled","girdi":{"linux":false,"variable":"00"},"sonuc":false}
+{"tur":"enabled","girdi":{"linux":true,"variable":null},"sonuc":true}
+{"tur":"enabled","girdi":{"linux":true,"variable":""},"sonuc":true}
+{"tur":"enabled","girdi":{"linux":true,"variable":"0"},"sonuc":false}
+{"tur":"enabled","girdi":{"linux":true,"variable":" 0 "},"sonuc":false}
+{"tur":"enabled","girdi":{"linux":true,"variable":"false"},"sonuc":true}
+{"tur":"enabled","girdi":{"linux":true,"variable":"1"},"sonuc":true}
+{"tur":"enabled","girdi":{"linux":true,"variable":"00"},"sonuc":true}
+{"tur":"bus","girdi":{"instance":null},"sonuc":"org.mpris.MediaPlayer2.vidshrinkplayer"}
+{"tur":"bus","girdi":{"instance":42},"sonuc":"org.mpris.MediaPlayer2.vidshrinkplayer.instance42"}
+{"tur":"bus","girdi":{"instance":0},"sonuc":"org.mpris.MediaPlayer2.vidshrinkplayer.instance0"}
+{"tur":"micro","girdi":{"value":null},"sonuc":0}
+{"tur":"micro","girdi":{"value":"1.5"},"sonuc":1500000}
+{"tur":"micro","girdi":{"value":"0"},"sonuc":0}
+{"tur":"micro","girdi":{"value":"-3"},"sonuc":0}
+{"tur":"micro","girdi":{"value":"NaN"},"sonuc":0}
+{"tur":"micro","girdi":{"value":"Infinity"},"sonuc":0}
+{"tur":"micro","girdi":{"value":"0.0000005"},"sonuc":0}
+{"tur":"micro","girdi":{"value":"0.0000015"},"sonuc":2}
+{"tur":"micro","girdi":{"value":"0.0000025"},"sonuc":2}
+{"tur":"micro","girdi":{"value":"1e20"},"sonuc":-9223372036854775808}
+{"tur":"seconds","girdi":{"value":0},"sonuc":0}
+{"tur":"seconds","girdi":{"value":2250000},"sonuc":2.25}
+{"tur":"seconds","girdi":{"value":-500000},"sonuc":-0.5}
+{"tur":"seconds","girdi":{"value":9223372036854775807},"sonuc":9223372036854.775}
+{"tur":"seconds","girdi":{"value":-9223372036854775808},"sonuc":-9223372036854.775}
+{"tur":"track","girdi":{"path":null},"sonuc":"/org/mpris/MediaPlayer2/TrackList/NoTrack"}
+{"tur":"track","girdi":{"path":""},"sonuc":"/org/mpris/MediaPlayer2/TrackList/NoTrack"}
+{"tur":"track","girdi":{"path":" "},"sonuc":"/org/mpris/MediaPlayer2/vidshrinkplayer/track/t36a9e7f1c95b82ff"}
+{"tur":"track","girdi":{"path":"https://ornek.test/a%20b.mp4?q=3"},"sonuc":"/org/mpris/MediaPlayer2/vidshrinkplayer/track/t4bb8dd9bcb246456"}
+{"tur":"track","girdi":{"path":"https://ornek.test/başka.mp4"},"sonuc":"/org/mpris/MediaPlayer2/vidshrinkplayer/track/t45f050ce99efe4be"}
+{"tur":"track","girdi":{"path":"C:\\mpris-fixture\\ü.mp4"},"sonuc":"/org/mpris/MediaPlayer2/vidshrinkplayer/track/t8c1f9cda4cf66b3d"}
+{"tur":"track","girdi":{"path":"/mpris-fixture/ü.mp4"},"sonuc":"/org/mpris/MediaPlayer2/vidshrinkplayer/track/t79fbc2f4c6df2629"}
+{"tur":"metadata","girdi":{"status":null},"sonuc":{"playback":"Stopped","metadata":{"trackId":"/org/mpris/MediaPlayer2/TrackList/NoTrack","url":null,"title":null,"lengthMicroseconds":0}}}
+{"tur":"metadata","girdi":{"status":{"recorder":"idle","lastRecordingPath":null,"playerPath":null,"playing":true,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":null}},"sonuc":{"playback":"Stopped","metadata":{"trackId":"/org/mpris/MediaPlayer2/TrackList/NoTrack","url":null,"title":null,"lengthMicroseconds":0}}}
+{"tur":"metadata","girdi":{"status":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":false,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":null}},"sonuc":{"playback":"Paused","metadata":{"trackId":"/org/mpris/MediaPlayer2/vidshrinkplayer/track/t4bb8dd9bcb246456","url":"https://ornek.test/a%20b.mp4?q=3","title":"https://ornek.test/a%20b.mp4?q=3","lengthMicroseconds":60000000}}}
+{"tur":"metadata","girdi":{"status":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":true,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":null}},"sonuc":{"playback":"Playing","metadata":{"trackId":"/org/mpris/MediaPlayer2/vidshrinkplayer/track/t4bb8dd9bcb246456","url":"https://ornek.test/a%20b.mp4?q=3","title":"https://ornek.test/a%20b.mp4?q=3","lengthMicroseconds":60000000}}}
+{"tur":"metadata","girdi":{"status":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":false,"positionSeconds":10,"encoding":false,"durationSeconds":null,"title":null}},"sonuc":{"playback":"Paused","metadata":{"trackId":"/org/mpris/MediaPlayer2/vidshrinkplayer/track/t4bb8dd9bcb246456","url":"https://ornek.test/a%20b.mp4?q=3","title":"https://ornek.test/a%20b.mp4?q=3","lengthMicroseconds":0}}}
+{"tur":"metadata","girdi":{"status":{"recorder":"idle","lastRecordingPath":null,"playerPath":"","playing":false,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":null}},"sonuc":{"playback":"Paused","metadata":{"trackId":"/org/mpris/MediaPlayer2/TrackList/NoTrack","url":null,"title":"","lengthMicroseconds":60000000}}}
+{"tur":"metadata","girdi":{"status":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":false,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":"  Başlık  "}},"sonuc":{"playback":"Paused","metadata":{"trackId":"/org/mpris/MediaPlayer2/vidshrinkplayer/track/t4bb8dd9bcb246456","url":"https://ornek.test/a%20b.mp4?q=3","title":"Başlık","lengthMicroseconds":60000000}}}
+{"tur":"metadata","girdi":{"status":{"recorder":"idle","lastRecordingPath":null,"playerPath":"  rtmp://ornek.test/Canlı  ","playing":false,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":" "}},"sonuc":{"playback":"Paused","metadata":{"trackId":"/org/mpris/MediaPlayer2/vidshrinkplayer/track/t80236681914b30c5","url":"rtmp://ornek.test/Canlı","title":"rtmp://ornek.test/Canlı","lengthMicroseconds":60000000}}}
+{"tur":"url","girdi":{"path":null},"sonuc":null}
+{"tur":"url","girdi":{"path":" "},"sonuc":null}
+{"tur":"url","girdi":{"path":"  https://ornek.test/video.mp4  "},"sonuc":"https://ornek.test/video.mp4"}
+{"tur":"url","girdi":{"path":"srt://ornek.test:8090/v"},"sonuc":"srt://ornek.test:8090/v"}
+{"tur":"local","girdi":{"os":"windows","cwd":"C:\\mpris-fixture\\folder","relative":"a b.mp4"},"sonuc":{"url":"file:///C:/mpris-fixture/folder/a%20b.mp4","decoded":"C:\\mpris-fixture\\folder\\a b.mp4"}}
+{"tur":"localMetadata","girdi":{"os":"windows","cwd":"C:\\mpris-fixture\\folder","status":{"recorder":"idle","lastRecordingPath":null,"playerPath":"C:\\mpris-fixture\\folder\\a b.mp4","playing":false,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":"  "}},"sonuc":{"trackId":"/org/mpris/MediaPlayer2/vidshrinkplayer/track/t403e4b3e34e1f5d4","url":"file:///C:/mpris-fixture/folder/a%20b.mp4","title":"a b.mp4","lengthMicroseconds":60000000}}
+{"tur":"local","girdi":{"os":"windows","cwd":"C:\\mpris-fixture\\folder","relative":"../Türkçe #1%.webm"},"sonuc":{"url":"file:///C:/mpris-fixture/T%C3%BCrk%C3%A7e%20%231%25.webm","decoded":"C:\\mpris-fixture\\Türkçe #1%.webm"}}
+{"tur":"localMetadata","girdi":{"os":"windows","cwd":"C:\\mpris-fixture\\folder","status":{"recorder":"idle","lastRecordingPath":null,"playerPath":"C:\\mpris-fixture\\Türkçe #1%.webm","playing":false,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":"  "}},"sonuc":{"trackId":"/org/mpris/MediaPlayer2/vidshrinkplayer/track/t8006b70ae05cd82f","url":"file:///C:/mpris-fixture/T%C3%BCrk%C3%A7e%20%231%25.webm","title":"Türkçe #1%.webm","lengthMicroseconds":60000000}}
+{"tur":"local","girdi":{"os":"windows","cwd":"C:\\mpris-fixture\\folder","relative":"relative/directory/"},"sonuc":{"url":"file:///C:/mpris-fixture/folder/relative/directory/","decoded":"C:\\mpris-fixture\\folder\\relative\\directory\\"}}
+{"tur":"localMetadata","girdi":{"os":"windows","cwd":"C:\\mpris-fixture\\folder","status":{"recorder":"idle","lastRecordingPath":null,"playerPath":"C:\\mpris-fixture\\folder\\relative\\directory\\","playing":false,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":"  "}},"sonuc":{"trackId":"/org/mpris/MediaPlayer2/vidshrinkplayer/track/t3f188a5b4895bfc2","url":"file:///C:/mpris-fixture/folder/relative/directory/","title":"C:\\mpris-fixture\\folder\\relative\\directory\\","lengthMicroseconds":60000000}}
+{"tur":"uri","girdi":{"uri":null},"sonuc":null}
+{"tur":"uri","girdi":{"uri":""},"sonuc":null}
+{"tur":"uri","girdi":{"uri":"no uri"},"sonuc":null}
+{"tur":"uri","girdi":{"uri":"mailto:someone@ornek.test"},"sonuc":null}
+{"tur":"uri","girdi":{"uri":"  rtsp://ornek.test/a  "},"sonuc":"rtsp://ornek.test/a"}
+{"tur":"uri","girdi":{"uri":"udp://239.0.0.1:8080"},"sonuc":"udp://239.0.0.1:8080"}
+{"tur":"uri","girdi":{"uri":"ftp://ornek.test/v"},"sonuc":null}
+{"tur":"method","girdi":{"member":"Play"},"sonuc":true}
+{"tur":"command","girdi":{"member":"Play","status":null,"micros":0,"argument":null},"sonuc":null}
+{"tur":"command","girdi":{"member":"Play","status":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":false,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":null},"micros":0,"argument":null},"sonuc":{"name":"play","path":null,"seconds":null}}
+{"tur":"method","girdi":{"member":"Pause"},"sonuc":true}
+{"tur":"command","girdi":{"member":"Pause","status":null,"micros":0,"argument":null},"sonuc":null}
+{"tur":"command","girdi":{"member":"Pause","status":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":false,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":null},"micros":0,"argument":null},"sonuc":{"name":"pause","path":null,"seconds":null}}
+{"tur":"method","girdi":{"member":"PlayPause"},"sonuc":true}
+{"tur":"command","girdi":{"member":"PlayPause","status":null,"micros":0,"argument":null},"sonuc":null}
+{"tur":"command","girdi":{"member":"PlayPause","status":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":false,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":null},"micros":0,"argument":null},"sonuc":{"name":"play","path":null,"seconds":null}}
+{"tur":"method","girdi":{"member":"Stop"},"sonuc":true}
+{"tur":"command","girdi":{"member":"Stop","status":null,"micros":0,"argument":null},"sonuc":null}
+{"tur":"command","girdi":{"member":"Stop","status":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":false,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":null},"micros":0,"argument":null},"sonuc":{"name":"pause","path":null,"seconds":null}}
+{"tur":"method","girdi":{"member":"Next"},"sonuc":true}
+{"tur":"command","girdi":{"member":"Next","status":null,"micros":0,"argument":null},"sonuc":null}
+{"tur":"command","girdi":{"member":"Next","status":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":false,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":null},"micros":0,"argument":null},"sonuc":null}
+{"tur":"method","girdi":{"member":"Previous"},"sonuc":true}
+{"tur":"command","girdi":{"member":"Previous","status":null,"micros":0,"argument":null},"sonuc":null}
+{"tur":"command","girdi":{"member":"Previous","status":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":false,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":null},"micros":0,"argument":null},"sonuc":null}
+{"tur":"method","girdi":{"member":"Seek"},"sonuc":true}
+{"tur":"command","girdi":{"member":"Seek","status":null,"micros":0,"argument":null},"sonuc":null}
+{"tur":"command","girdi":{"member":"Seek","status":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":false,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":null},"micros":0,"argument":null},"sonuc":{"name":"seek","path":null,"seconds":10}}
+{"tur":"method","girdi":{"member":"SetPosition"},"sonuc":true}
+{"tur":"command","girdi":{"member":"SetPosition","status":null,"micros":0,"argument":null},"sonuc":null}
+{"tur":"command","girdi":{"member":"SetPosition","status":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":false,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":null},"micros":0,"argument":null},"sonuc":null}
+{"tur":"method","girdi":{"member":"OpenUri"},"sonuc":true}
+{"tur":"command","girdi":{"member":"OpenUri","status":null,"micros":0,"argument":null},"sonuc":null}
+{"tur":"command","girdi":{"member":"OpenUri","status":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":false,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":null},"micros":0,"argument":null},"sonuc":null}
+{"tur":"method","girdi":{"member":"Raise"},"sonuc":false}
+{"tur":"command","girdi":{"member":"Raise","status":null,"micros":0,"argument":null},"sonuc":null}
+{"tur":"command","girdi":{"member":"Raise","status":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":false,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":null},"micros":0,"argument":null},"sonuc":null}
+{"tur":"method","girdi":{"member":"play"},"sonuc":false}
+{"tur":"command","girdi":{"member":"play","status":null,"micros":0,"argument":null},"sonuc":null}
+{"tur":"command","girdi":{"member":"play","status":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":false,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":null},"micros":0,"argument":null},"sonuc":null}
+{"tur":"command","girdi":{"member":"PlayPause","status":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":true,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":null},"micros":0,"argument":null},"sonuc":{"name":"pause","path":null,"seconds":null}}
+{"tur":"command","girdi":{"member":"Seek","status":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":true,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":null},"micros":2250000,"argument":null},"sonuc":{"name":"seek","path":null,"seconds":12.25}}
+{"tur":"command","girdi":{"member":"Seek","status":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":false,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":null},"micros":-30000000,"argument":null},"sonuc":{"name":"seek","path":null,"seconds":0}}
+{"tur":"command","girdi":{"member":"Seek","status":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":false,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":null},"micros":99000000,"argument":null},"sonuc":{"name":"seek","path":null,"seconds":60}}
+{"tur":"command","girdi":{"member":"Seek","status":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":false,"positionSeconds":10,"encoding":false,"durationSeconds":null,"title":null},"micros":99000000,"argument":null},"sonuc":{"name":"seek","path":null,"seconds":109}}
+{"tur":"command","girdi":{"member":"SetPosition","status":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":false,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":null},"micros":-1,"argument":"/org/mpris/MediaPlayer2/vidshrinkplayer/track/t4bb8dd9bcb246456"},"sonuc":null}
+{"tur":"command","girdi":{"member":"SetPosition","status":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":false,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":null},"micros":0,"argument":"/org/mpris/MediaPlayer2/vidshrinkplayer/track/t4bb8dd9bcb246456"},"sonuc":{"name":"seek","path":null,"seconds":0}}
+{"tur":"command","girdi":{"member":"SetPosition","status":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":false,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":null},"micros":42000000,"argument":"/org/mpris/MediaPlayer2/vidshrinkplayer/track/t4bb8dd9bcb246456"},"sonuc":{"name":"seek","path":null,"seconds":42}}
+{"tur":"command","girdi":{"member":"SetPosition","status":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":false,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":null},"micros":60000000,"argument":"/org/mpris/MediaPlayer2/vidshrinkplayer/track/t4bb8dd9bcb246456"},"sonuc":{"name":"seek","path":null,"seconds":60}}
+{"tur":"command","girdi":{"member":"SetPosition","status":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":false,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":null},"micros":60000001,"argument":"/org/mpris/MediaPlayer2/vidshrinkplayer/track/t4bb8dd9bcb246456"},"sonuc":null}
+{"tur":"command","girdi":{"member":"SetPosition","status":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":false,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":null},"micros":1000000,"argument":"/org/mpris/MediaPlayer2/vidshrinkplayer/track/td9298a10d1b07358"},"sonuc":null}
+{"tur":"command","girdi":{"member":"OpenUri","status":null,"micros":0,"argument":"https://ornek.test/a%20b.mp4?q=3"},"sonuc":{"name":"open","path":"https://ornek.test/a%20b.mp4?q=3","seconds":null}}
+{"tur":"command","girdi":{"member":"OpenUri","status":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":false,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":null},"micros":0,"argument":"mailto:someone@ornek.test"},"sonuc":null}
+{"tur":"change","girdi":{"before":null,"after":null,"elapsed":1},"sonuc":{"changed":[],"seeked":false}}
+{"tur":"change","girdi":{"before":null,"after":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":true,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":null},"elapsed":1},"sonuc":{"changed":["PlaybackStatus","Metadata"],"seeked":false}}
+{"tur":"change","girdi":{"before":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":false,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":null},"after":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":false,"positionSeconds":30,"encoding":false,"durationSeconds":60,"title":null},"elapsed":1},"sonuc":{"changed":[],"seeked":true}}
+{"tur":"change","girdi":{"before":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":true,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":null},"after":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":true,"positionSeconds":11,"encoding":false,"durationSeconds":60,"title":null},"elapsed":1},"sonuc":{"changed":[],"seeked":false}}
+{"tur":"change","girdi":{"before":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":true,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":null},"after":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":true,"positionSeconds":12.5,"encoding":false,"durationSeconds":60,"title":null},"elapsed":1},"sonuc":{"changed":[],"seeked":false}}
+{"tur":"change","girdi":{"before":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":true,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":null},"after":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":true,"positionSeconds":12.501,"encoding":false,"durationSeconds":60,"title":null},"elapsed":1},"sonuc":{"changed":[],"seeked":true}}
+{"tur":"change","girdi":{"before":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":false,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":null},"after":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":true,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":null},"elapsed":1},"sonuc":{"changed":["PlaybackStatus"],"seeked":false}}
+{"tur":"change","girdi":{"before":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":false,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":null},"after":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":false,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":"new"},"elapsed":1},"sonuc":{"changed":["Metadata"],"seeked":false}}
+{"tur":"change","girdi":{"before":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":true,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":null},"after":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/b.mp4","playing":true,"positionSeconds":1,"encoding":false,"durationSeconds":60,"title":null},"elapsed":1},"sonuc":{"changed":["Metadata"],"seeked":false}}
+{"tur":"change","girdi":{"before":{"recorder":"idle","lastRecordingPath":null,"playerPath":"https://ornek.test/a%20b.mp4?q=3","playing":false,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":null},"after":{"recorder":"idle","lastRecordingPath":null,"playerPath":null,"playing":true,"positionSeconds":10,"encoding":false,"durationSeconds":60,"title":null},"elapsed":1},"sonuc":{"changed":["PlaybackStatus","Metadata"],"seeked":false}}
