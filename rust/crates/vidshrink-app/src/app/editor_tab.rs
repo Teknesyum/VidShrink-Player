@@ -834,6 +834,9 @@ impl VidShrinkApp {
                 .items_center()
                 .gap(px(tema::SPACE_2))
                 .overflow_hidden()
+                .role(Role::Button)
+                .aria_label(SharedString::from(format!("#{}", i + 1)))
+                .aria_selected(selected)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.editor.selected_clip = i;
                     this.editor.seek_timeline(mid_t);

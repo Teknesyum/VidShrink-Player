@@ -42,7 +42,7 @@ impl VidShrinkApp {
     }
 
     pub(super) fn set_ui_scale(&mut self, scale: f32, cx: &mut Context<Self>) {
-        let clamped = scale.clamp(0.85, 1.50);
+        let clamped = scale.clamp(0.85, 2.00);
         self.settings.ui_scale = clamped;
         self.persist_settings();
         self.show_osd(crate::i18n::tr_fmt(
@@ -147,8 +147,12 @@ impl VidShrinkApp {
         } else if snap.busy {
             self.update_ui.cancel();
             self.show_osd(self.strings.t("main.update.cancelled"));
-        } else {
+        } else if snap.badge == Some(vidshrink_core::update::BadgeState::NewVersion) {
             self.update_ui.check_and_stage();
+            self.show_osd(self.strings.t("main.update.downloading"));
+        } else {
+            self.update_ui
+                .manual_check(self.app_version.clone(), self.settings_file.clone());
             self.show_osd(self.strings.t("main.update.checking"));
         }
         cx.notify();
@@ -345,6 +349,16 @@ impl VidShrinkApp {
                 },
                 false,
                 cx.listener(|this, _, _, cx| this.set_ui_scale(1.50, cx)),
+            ))
+            .child(action_button(
+                "scale-200",
+                if (self.settings.ui_scale - 2.00).abs() < 0.02 {
+                    "%200 ✓"
+                } else {
+                    "%200"
+                },
+                false,
+                cx.listener(|this, _, _, cx| this.set_ui_scale(2.00, cx)),
             ));
 
         let cur_pal = palette();
@@ -660,6 +674,7 @@ impl VidShrinkApp {
                     ))),
             )
             .child(update_section)
+            .child(self.render_support_section(cx))
             .child(self.render_performance_section(cx))
             .child(self.render_hotkeys_section(cx))
             .child(lang_section)
@@ -911,5 +926,178 @@ impl VidShrinkApp {
             _ => {}
         }
         body.into_any_element()
+    }
+
+    fn save_support_package_async(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(crate::i18n::tr("settings.diag.package").into()),
+        });
+        let settings_file = self.settings_file.clone();
+        let version = self.app_version.clone();
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(dir) = paths.into_iter().next()
+            {
+                let res = cx
+                    .background_executor()
+                    .spawn(async move {
+                        crate::core_bridges::save_support_package(&dir, &settings_file, &version)
+                    })
+                    .await;
+                let _ = this.update(cx, |app, cx| {
+                    app.support_status = Some(match res {
+                        Ok(path) => {
+                            crate::i18n::tr_fmt("settings.diag.saved", &[&path.to_string_lossy()])
+                        }
+                        Err(err) => crate::i18n::tr_fmt("settings.diag.failed", &[&err]),
+                    });
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn render_support_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let pal = palette();
+        let mut card = div()
+            .p(px(tema::SPACE_3))
+            .rounded(px(tema::RADIUS))
+            .bg(pal.panel.to_hsla())
+            .border_1()
+            .border_color(pal.border_default.to_hsla())
+            .flex()
+            .flex_col()
+            .gap(px(tema::SPACE_2))
+            .child(
+                div()
+                    .text_size(sp(tema::FONT_SIZE_2))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(pal.text_body.to_hsla())
+                    .child(crate::i18n::tr("settings.diag.title")),
+            )
+            .child(
+                div()
+                    .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                    .text_color(pal.text_muted.to_hsla())
+                    .child(crate::i18n::tr("settings.diag.hint")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(tema::SPACE_1))
+                    .child(action_button(
+                        "set-sup-log-toggle",
+                        if self.support_log_visible {
+                            crate::i18n::tr("rust.ui.support.hide_log")
+                        } else {
+                            crate::i18n::tr("settings.log.open")
+                        },
+                        self.support_log_visible,
+                        cx.listener(|this, _, _, cx| {
+                            this.support_log_visible = !this.support_log_visible;
+                            if this.support_log_visible {
+                                let text =
+                                    crate::core_bridges::read_diagnostic_log(&this.settings_file);
+                                this.support_log_text = if text.trim().is_empty() {
+                                    crate::i18n::tr("settings.log.empty")
+                                } else {
+                                    text
+                                };
+                            }
+                            cx.notify();
+                        }),
+                    ))
+                    .child(action_button(
+                        "set-sup-copy-log",
+                        crate::i18n::tr("settings.diag.copy"),
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            let text =
+                                crate::core_bridges::read_diagnostic_log(&this.settings_file);
+                            if text.trim().is_empty() {
+                                this.support_status = Some(crate::i18n::tr("settings.log.empty"));
+                            } else {
+                                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                                this.support_status = Some(crate::i18n::tr("settings.diag.copied"));
+                            }
+                            cx.notify();
+                        }),
+                    ))
+                    .child(action_button(
+                        "set-sup-copy-sys",
+                        crate::i18n::tr("rust.ui.support.copy_system"),
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            let summary = crate::core_bridges::current_system_summary(
+                                &this.app_version,
+                                &this.settings_file,
+                            );
+                            cx.write_to_clipboard(ClipboardItem::new_string(summary));
+                            this.support_status =
+                                Some(crate::i18n::tr("rust.ui.support.system_copied"));
+                            cx.notify();
+                        }),
+                    ))
+                    .child(action_button(
+                        "set-sup-save-pkg",
+                        crate::i18n::tr("settings.diag.package"),
+                        false,
+                        cx.listener(|this, _, _, cx| this.save_support_package_async(cx)),
+                    ))
+                    .child(action_button(
+                        "set-sup-notes",
+                        crate::i18n::tr("main.about.notes"),
+                        false,
+                        cx.listener(|this, _, _, _| {
+                            let (notes, _) = crate::core_bridges::build_support_urls(
+                                &this.app_version,
+                                &this.settings_file,
+                            );
+                            let _ = crate::core_bridges::open_url_in_browser(&notes);
+                        }),
+                    ))
+                    .child(action_button(
+                        "set-sup-issue",
+                        crate::i18n::tr("settings.log.report"),
+                        false,
+                        cx.listener(|this, _, _, _| {
+                            let (_, issue) = crate::core_bridges::build_support_urls(
+                                &this.app_version,
+                                &this.settings_file,
+                            );
+                            let _ = crate::core_bridges::open_url_in_browser(&issue);
+                        }),
+                    )),
+            );
+
+        if let Some(ref status) = self.support_status {
+            card = card.child(
+                div()
+                    .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                    .text_color(pal.renk_1.to_hsla())
+                    .child(SharedString::from(status.clone())),
+            );
+        }
+        if self.support_log_visible {
+            let preview: String = self.support_log_text.chars().take(4000).collect();
+            card = card.child(
+                div()
+                    .p(px(tema::SPACE_2))
+                    .rounded(px(tema::RADIUS))
+                    .bg(pal.surface.to_hsla())
+                    .border_1()
+                    .border_color(pal.border_default.to_hsla())
+                    .text_size(sp(tema::FONT_SIZE_1 - 3.0))
+                    .text_color(pal.text_body.to_hsla())
+                    .child(SharedString::from(preview)),
+            );
+        }
+        card.into_any_element()
     }
 }

@@ -11,6 +11,31 @@ use vidshrink_instance::control::{
 use vidshrink_instance::window::{self, WindowSession};
 
 use crate::storage::{QUEUE_FILE, SETTINGS_FILE};
+use vidshrink_core::setup::lists::SHRINK_FLAG;
+use vidshrink_core::shrink_request::{self, Problem as ShrinkProblem, ShrinkRequest};
+
+pub const QUICK_SHRINK_TARGETS: [i32; 6] = [8, 10, 16, 25, 50, 100];
+
+pub fn localize_shrink_request_problem(problem: ShrinkProblem) -> String {
+    let key = match problem {
+        ShrinkProblem::NoTarget => "rust.ui.shrink_request.no_target",
+        ShrinkProblem::TargetNotANumber => "rust.ui.shrink_request.not_number",
+        ShrinkProblem::TargetNotPositive => "rust.ui.shrink_request.not_positive",
+        ShrinkProblem::TargetNotInQuickList => "rust.ui.shrink_request.not_in_quick_list",
+        ShrinkProblem::NoPath => "rust.ui.shrink_request.no_path",
+    };
+    crate::i18n::tr(key)
+}
+
+pub fn parse_shell_shrink_request(args: &[String]) -> Option<Result<ShrinkRequest, String>> {
+    if !args.iter().any(|a| a == SHRINK_FLAG) {
+        return None;
+    }
+    Some(
+        shrink_request::resolve(args, &QUICK_SHRINK_TARGETS, |p| Path::new(p).is_file())
+            .map_err(localize_shrink_request_problem),
+    )
+}
 
 pub enum InstanceCommand {
     OpenPaths(Vec<String>),
@@ -62,6 +87,9 @@ pub enum StartupDecision {
 }
 
 pub fn collect_media_args(args: &[String]) -> Vec<String> {
+    if args.iter().any(|a| a == SHRINK_FLAG) {
+        return window::without(args.iter().skip(1).cloned().collect());
+    }
     let stripped = window::without(args.iter().skip(1).cloned().collect());
     stripped
         .into_iter()
@@ -296,5 +324,51 @@ mod tests {
         );
         assert!(reply.ok);
         assert_eq!(reply.status.expect("status").position_seconds, 12.5);
+    }
+
+    #[test]
+    fn shell_shrink_request_resolves_valid_and_explains_invalid() {
+        let dir = std::env::temp_dir().join(format!("vidshrink-shrink-req-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let clip = dir.join("demo clip.mp4");
+        std::fs::write(&clip, b"fake").expect("write");
+
+        let valid_args = vec![
+            "app".to_string(),
+            SHRINK_FLAG.to_string(),
+            "25".to_string(),
+            clip.to_string_lossy().into_owned(),
+        ];
+        let req = parse_shell_shrink_request(&valid_args)
+            .expect("some")
+            .expect("valid");
+        assert_eq!(req.target_megabytes, 25);
+        assert_eq!(PathBuf::from(&req.path), clip);
+
+        let bad_target = vec![
+            "app".to_string(),
+            SHRINK_FLAG.to_string(),
+            "999".to_string(),
+            clip.to_string_lossy().into_owned(),
+        ];
+        let err = parse_shell_shrink_request(&bad_target)
+            .expect("some")
+            .expect_err("must reject target outside quick list");
+        assert!(!err.is_empty());
+
+        let missing_file = vec![
+            "app".to_string(),
+            SHRINK_FLAG.to_string(),
+            "16".to_string(),
+            dir.join("missing.mp4").to_string_lossy().into_owned(),
+        ];
+        let err2 = parse_shell_shrink_request(&missing_file)
+            .expect("some")
+            .expect_err("must reject missing file");
+        assert!(!err2.is_empty());
+
+        assert!(parse_shell_shrink_request(&["app".into(), "a.mp4".into()]).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

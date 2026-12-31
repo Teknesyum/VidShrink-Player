@@ -543,5 +543,16 @@
   "rust.ui.remux.done": "Kap işlemi tamamlandı: {0}",
   "rust.ui.remux.canceled": "Kap işlemi iptal edildi.",
   "rust.ui.remux.cancel": "Kap işlemini iptal et",
-  "rust.ui.remux.clear_cover": "Kapağı kaldır"
+  "rust.ui.remux.clear_cover": "Kapağı kaldır",
+  "rust.ui.player.step_back": "Bir kare geri",
+  "rust.ui.player.step_fwd": "Bir kare ileri",
+  "rust.ui.player.vol_down": "Sesi azalt",
+  "rust.ui.support.copy_system": "Sistem özetini kopyala",
+  "rust.ui.support.system_copied": "Sistem özeti kopyalandı",
+  "rust.ui.support.hide_log": "Günlüğü gizle",
+  "rust.ui.shrink_request.no_target": "Küçültme isteğinde hedef boyut verilmedi.",
+  "rust.ui.shrink_request.not_number": "Küçültme hedefi geçerli bir sayı değil.",
+  "rust.ui.shrink_request.not_positive": "Küçültme hedefi sıfırdan büyük olmalı.",
+  "rust.ui.shrink_request.not_in_quick_list": "Küçültme hedefi hızlı hedefler listesinde değil.",
+  "rust.ui.shrink_request.no_path": "Küçültülecek dosya bulunamadı."
 }

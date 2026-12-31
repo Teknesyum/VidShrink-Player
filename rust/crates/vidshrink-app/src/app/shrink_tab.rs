@@ -268,11 +268,15 @@ impl VidShrinkApp {
             prev.cancel();
         }
         self.quality_measure_status = None;
+        let log_folder = Some(vidshrink_ffmpeg::diagnostic_log::folder(
+            &self.settings_file,
+        ));
         self.shrink_handle = Some(ShrinkBatchHandle::start_with_override(
             inputs,
             options,
             measured,
             ai_override,
+            log_folder,
         ));
         self.status_line = crate::i18n::tr_fmt("rust.ui.shrink_tab.t117", &[&count.to_string()]);
         cx.notify();
@@ -594,6 +598,9 @@ impl VidShrinkApp {
             target_row = target_row.child(
                 div()
                     .id(id)
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .aria_selected(active)
                     .cursor_pointer()
                     .px(px(tema::SPACE_3))
                     .py(px(tema::SPACE_1 + 2.0))
@@ -651,9 +658,13 @@ impl VidShrinkApp {
         for codec in ShrinkCodec::ALL {
             let active = self.shrink_options.codec == codec;
             let id = SharedString::from(format!("shrink-codec-{}", codec.label()));
+            let codec_label = codec.label();
             codec_row = codec_row.child(
                 div()
                     .id(id)
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(codec_label.clone()))
+                    .aria_selected(active)
                     .cursor_pointer()
                     .px(px(tema::SPACE_3))
                     .py(px(tema::SPACE_1 + 2.0))
@@ -1348,6 +1359,8 @@ impl VidShrinkApp {
                         .child(
                             div()
                                 .id(SharedString::from(format!("shrink-rm-{idx}")))
+                                .role(Role::Button)
+                                .aria_label(crate::i18n::tr("player.list.item.remove"))
                                 .cursor_pointer()
                                 .px(px(tema::SPACE_2))
                                 .text_color(pal.text_muted.to_hsla())
@@ -1837,6 +1850,18 @@ impl VidShrinkApp {
                     crate::i18n::tr("rust.ui.shrink_tab.t203"),
                     false,
                     cx.listener(|this, _, _, cx| this.cancel_shrink(cx)),
+                ))
+                .child(action_button(
+                    "btn-shrink-keep-dates",
+                    crate::i18n::tr("settings-tab.keep-dates.label"),
+                    self.shrink_options.keep_source_dates,
+                    cx.listener(|this, _, _, cx| {
+                        this.shrink_options.keep_source_dates =
+                            !this.shrink_options.keep_source_dates;
+                        this.settings.keep_source_dates = this.shrink_options.keep_source_dates;
+                        this.persist_settings();
+                        cx.notify();
+                    }),
                 )),
         );
 

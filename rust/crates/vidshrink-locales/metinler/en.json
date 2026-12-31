@@ -543,5 +543,16 @@
   "rust.ui.remux.done": "Container operation complete: {0}",
   "rust.ui.remux.canceled": "Container operation canceled.",
   "rust.ui.remux.cancel": "Cancel container op",
-  "rust.ui.remux.clear_cover": "Clear cover"
+  "rust.ui.remux.clear_cover": "Clear cover",
+  "rust.ui.player.step_back": "Step one frame back",
+  "rust.ui.player.step_fwd": "Step one frame forward",
+  "rust.ui.player.vol_down": "Decrease volume",
+  "rust.ui.support.copy_system": "Copy system summary",
+  "rust.ui.support.system_copied": "System summary copied",
+  "rust.ui.support.hide_log": "Hide log",
+  "rust.ui.shrink_request.no_target": "No target size was provided in the shrink request.",
+  "rust.ui.shrink_request.not_number": "The shrink target is not a valid number.",
+  "rust.ui.shrink_request.not_positive": "The shrink target must be greater than zero.",
+  "rust.ui.shrink_request.not_in_quick_list": "The shrink target is not in the quick targets list.",
+  "rust.ui.shrink_request.no_path": "The file to shrink could not be found."
 }

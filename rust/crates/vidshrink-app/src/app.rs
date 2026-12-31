@@ -315,6 +315,11 @@ pub struct VidShrinkApp {
     app_version: String,
     strings: UiStrings,
     update_ui: UpdateController,
+    applied_update_notice: Option<vidshrink_update::applied_notice::AppliedUpdateNotice>,
+    applied_notice_consumed: bool,
+    support_log_visible: bool,
+    support_log_text: String,
+    support_status: Option<String>,
     recorder_settings: RecorderSettings,
     recorder_worker: RecorderWorker,
     recorder_screens: Vec<vidshrink_recorder::ScreenBounds>,
@@ -399,11 +404,24 @@ impl VidShrinkApp {
             } else {
                 HardwareDecoding::No
             });
-        let pending_open = bench_config
-            .as_ref()
-            .map(|c| c.video_path.to_string_lossy().into_owned())
-            .or_else(|| initial_targets.into_iter().next());
-        let active_tab = AppTab::Player;
+        let shell_shrink = if is_bench {
+            None
+        } else {
+            crate::instance::parse_shell_shrink_request(&initial_targets)
+        };
+        let pending_open = if shell_shrink.is_some() {
+            None
+        } else {
+            bench_config
+                .as_ref()
+                .map(|c| c.video_path.to_string_lossy().into_owned())
+                .or_else(|| initial_targets.into_iter().next())
+        };
+        let active_tab = if shell_shrink.is_some() {
+            AppTab::Shrink
+        } else {
+            AppTab::Player
+        };
 
         let bench = bench_config.map(BenchRecorder::new);
         let reduced_motion = settings
@@ -431,6 +449,7 @@ impl VidShrinkApp {
             } else {
                 SpeedMode::Quality
             },
+            keep_source_dates: settings.keep_source_dates,
             ..ShrinkUiOptions::default()
         };
         let convert_queue = ConvertQueueManager::new(&storage_dir);
@@ -442,6 +461,14 @@ impl VidShrinkApp {
         let strings = UiStrings::load_for(settings.language.as_deref());
         crate::i18n::set_active(&strings);
         let update_ui = UpdateController::default();
+        let applied_update_notice = if is_bench {
+            None
+        } else {
+            std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(Path::to_path_buf))
+                .and_then(|dir| crate::update_ui::load_applied_update_notice(&dir))
+        };
         if bench.is_none() {
             let owns_updates = !instance_bridge
                 .as_ref()
@@ -596,6 +623,11 @@ impl VidShrinkApp {
             app_version,
             strings,
             update_ui,
+            applied_update_notice,
+            applied_notice_consumed: false,
+            support_log_visible: false,
+            support_log_text: String::new(),
+            support_status: None,
             recorder_settings,
             recorder_worker,
             recorder_screens,
@@ -624,6 +656,9 @@ impl VidShrinkApp {
         };
 
         app.apply_active_theme(window);
+        if let Some(req_res) = shell_shrink {
+            app.apply_shell_shrink_request(req_res, cx);
+        }
         app.init_engine_async(cx);
         Self::watch_recorder(cx);
         if app.instance_bridge.is_some() {
@@ -662,6 +697,10 @@ impl VidShrinkApp {
                     cx.defer(move |cx| {
                         let _ = handle.update(cx, |_, window, _| window.activate_window());
                     });
+                    if let Some(req_res) = crate::instance::parse_shell_shrink_request(&paths) {
+                        self.apply_shell_shrink_request(req_res, cx);
+                        continue;
+                    }
                     let mut iter = paths.into_iter().filter(|p| !p.trim().is_empty());
                     if let Some(first) = iter.next() {
                         let rest: Vec<PathBuf> = iter
@@ -682,6 +721,27 @@ impl VidShrinkApp {
                     });
                     let _ = reply.send(resp);
                 }
+            }
+        }
+    }
+
+    fn apply_shell_shrink_request(
+        &mut self,
+        req_res: Result<vidshrink_core::shrink_request::ShrinkRequest, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.active_tab = AppTab::Shrink;
+        match req_res {
+            Ok(req) => {
+                self.shrink_options.target_mb = f64::from(req.target_megabytes);
+                self.shrink_size_text = format!("{}", req.target_megabytes);
+                self.shrink_queue.clear();
+                self.add_shrink_files(vec![PathBuf::from(req.path)], cx);
+            }
+            Err(msg) => {
+                self.shrink_preview_error = Some(msg.clone());
+                self.show_osd(msg);
+                cx.notify();
             }
         }
     }
@@ -1793,6 +1853,7 @@ impl Render for VidShrinkApp {
         if needs_next_frame {
             window.request_animation_frame();
         }
+        window.set_rem_size(px(16.0 * self.settings.ui_scale.clamp(0.85, 2.00)));
 
         let floating_player = self.active_tab == AppTab::Player;
         let tab_label_owned = self.strings.tab_labels();
@@ -2107,6 +2168,60 @@ impl Render for VidShrinkApp {
             );
         }
 
+        if let Some(ref notice) = self.applied_update_notice
+            && let Some(ver) = notice.version().map(str::to_owned)
+        {
+            if !self.applied_notice_consumed {
+                self.applied_notice_consumed = true;
+                notice.shown();
+            }
+            let ver_notes = ver.clone();
+            root = root.child(
+                div()
+                    .id("applied-update-notice")
+                    .absolute()
+                    .top(px(44.0))
+                    .left(px(16.0))
+                    .p(px(tema::SPACE_2))
+                    .rounded(px(tema::RADIUS))
+                    .bg(pal.panel.to_hsla())
+                    .border_1()
+                    .border_color(pal.renk_1.to_hsla())
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(tema::SPACE_2))
+                    .child(
+                        div()
+                            .text_size(sp(tema::FONT_SIZE_1 - 1.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text_body.to_hsla())
+                            .child(SharedString::from(format!(
+                                "{} (v{ver})",
+                                crate::i18n::tr("main.update.applied")
+                            ))),
+                    )
+                    .child(action_button(
+                        "btn-applied-whats-new",
+                        crate::i18n::tr("main.update.whats-new"),
+                        false,
+                        cx.listener(move |_, _, _, _| {
+                            let url = vidshrink_core::support::release_notes(&ver_notes);
+                            let _ = crate::core_bridges::open_url_in_browser(&url);
+                        }),
+                    ))
+                    .child(action_button(
+                        "btn-applied-close",
+                        crate::i18n::tr("rust.ui.common.close"),
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.applied_update_notice = None;
+                            cx.notify();
+                        }),
+                    )),
+            );
+        }
+
         if self.is_editing_text() {
             let view = cx.entity();
             let focus_handle = self.focus_handle.clone();
@@ -2410,5 +2525,26 @@ mod tests {
         assert!(surface.retired_image.is_none());
         assert_eq!(surface.frames_uploaded, 10);
         assert_eq!(surface.redraws_uploaded, 2);
+    }
+
+    #[test]
+    fn rtl_arabic_german_and_light_dark_themes_switch_cleanly() {
+        let ar = UiStrings::load_for(Some("ar"));
+        assert!(ar.is_rtl());
+        assert!(ar.tab_labels().iter().all(|l| !l.trim().is_empty()));
+        assert!(ar.window_labels().iter().all(|l| !l.trim().is_empty()));
+
+        let de = UiStrings::load_for(Some("de"));
+        assert!(!de.is_rtl());
+        assert!(de.tab_labels().iter().all(|l| !l.trim().is_empty()));
+        assert!(de.window_labels().iter().all(|l| !l.trim().is_empty()));
+
+        let all = palettes();
+        let light = all.iter().find(|p| p.light).expect("light palette");
+        let dark = all.iter().find(|p| !p.light).expect("dark palette");
+        use_palette(light.name);
+        assert!(palette().light);
+        use_palette(dark.name);
+        assert!(!palette().light);
     }
 }
