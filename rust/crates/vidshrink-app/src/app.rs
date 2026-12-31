@@ -11,6 +11,11 @@ use crate::convert::{
     ConvertHandle, ConvertOutcome, ConvertProgressSnapshot, ConvertQueueManager, ConvertSourceInfo,
     ConvertUiOptions, load_conversion_presets,
 };
+use crate::core_bridges::{
+    AiPlanSession, PerformanceProbeHandle, PerformanceProbeStatus, QualityMeasureHandle,
+    QualityMeasureStatus, RemuxHandle, RemuxStatus, RemuxTrackRow, ShortPreviewHandle,
+    ShortPreviewStatus,
+};
 use crate::editor::EditorWorkspace;
 use crate::gestures::{
     HOLD_SPEED, LeftClickGesture, LeftClickOutcome, SleepBlocker, SleepOwner, parse_goto_time,
@@ -234,6 +239,20 @@ pub struct VidShrinkApp {
     manual_trim_cancel: Option<Cancel>,
     shrink_size_editing: bool,
     shrink_size_text: String,
+    short_preview_handle: Option<ShortPreviewHandle>,
+    short_preview_status: ShortPreviewStatus,
+    short_preview_start_sec: f64,
+    short_preview_clip: Option<Arc<vidshrink_ffmpeg::preview::PreviewClip>>,
+    quality_measure_handle: Option<QualityMeasureHandle>,
+    quality_measure_status: Option<QualityMeasureStatus>,
+    hardware_verdict: Option<vidshrink_core::engine::hardware_verdict::HardwareVerdict>,
+    perf_probe_handle: Option<PerformanceProbeHandle>,
+    perf_probe_status: Option<PerformanceProbeStatus>,
+    ai_plan_session: AiPlanSession,
+    remux_rows: Vec<RemuxTrackRow>,
+    remux_cover: Option<PathBuf>,
+    remux_handle: Option<RemuxHandle>,
+    remux_status: Option<RemuxStatus>,
     convert_input: Option<PathBuf>,
     convert_source: Option<ConvertSourceInfo>,
     convert_probe_error: Option<String>,
@@ -496,6 +515,20 @@ impl VidShrinkApp {
             manual_trim_cancel: None,
             shrink_size_editing: false,
             shrink_size_text: format!("{:.0}", settings.shrink_target_mb),
+            short_preview_handle: None,
+            short_preview_status: ShortPreviewStatus::Idle,
+            short_preview_start_sec: 0.0,
+            short_preview_clip: None,
+            quality_measure_handle: None,
+            quality_measure_status: None,
+            hardware_verdict: None,
+            perf_probe_handle: None,
+            perf_probe_status: None,
+            ai_plan_session: AiPlanSession::default(),
+            remux_rows: Vec::new(),
+            remux_cover: None,
+            remux_handle: None,
+            remux_status: None,
             convert_input: None,
             convert_source: None,
             convert_probe_error: None,
@@ -1349,6 +1382,18 @@ impl Drop for VidShrinkApp {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .should_close = true;
+        if let Some(h) = self.short_preview_handle.take() {
+            h.cancel();
+        }
+        if let Some(h) = self.quality_measure_handle.take() {
+            h.cancel();
+        }
+        if let Some(h) = self.perf_probe_handle.take() {
+            h.cancel();
+        }
+        if let Some(h) = self.remux_handle.take() {
+            h.cancel();
+        }
         self.recorder_worker.set_level_monitoring(false, None, None);
         self.recorder_worker.shutdown();
         self.editor.flush_autosave(&self.storage_dir);

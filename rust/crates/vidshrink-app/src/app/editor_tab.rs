@@ -65,6 +65,13 @@ impl VidShrinkApp {
                 match res {
                     Ok(loaded) => {
                         let source_str = loaded.source_str.clone();
+                        app.remux_rows =
+                            crate::core_bridges::remux_rows_from_info(&loaded.info, None);
+                        app.remux_cover = None;
+                        if let Some(prev) = app.remux_handle.take() {
+                            prev.cancel();
+                        }
+                        app.remux_status = None;
                         app.editor.source_path = Some(loaded.source_path);
                         app.editor.source_info = Some(loaded.info);
                         app.editor.sources = loaded.sources;
@@ -985,6 +992,360 @@ impl VidShrinkApp {
             .child(transport)
             .child(export_bar)
             .child(timeline_dock)
+            .when(!self.remux_rows.is_empty(), |col| {
+                col.child(self.render_remux_dock(cx))
+            })
             .into_any_element()
+    }
+
+    fn poll_remux_worker(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(120))
+                    .await;
+                let keep = this
+                    .update(cx, |app, cx| {
+                        let status = app.remux_handle.as_ref().map(|h| h.snapshot());
+                        if let Some(st) = status {
+                            let running = matches!(st, RemuxStatus::Running(_));
+                            app.remux_status = Some(st);
+                            if !running {
+                                app.remux_handle = None;
+                            }
+                            cx.notify();
+                            running
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn run_editor_remux(&mut self, cx: &mut Context<Self>) {
+        let (Some(src), Some(info)) = (&self.editor.source_path, &self.editor.source_info) else {
+            return;
+        };
+        let out = crate::core_bridges::default_remux_output_path(src);
+        let src_str = src.to_string_lossy().into_owned();
+        let out_str = out.to_string_lossy().into_owned();
+        let cover_str = self
+            .remux_cover
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned());
+        match crate::core_bridges::build_remux_request(
+            &src_str,
+            &out_str,
+            &self.remux_rows,
+            cover_str.as_deref(),
+        ) {
+            Ok(req) => {
+                if let Some(prev) = self.remux_handle.take() {
+                    prev.cancel();
+                }
+                self.remux_handle = Some(RemuxHandle::start_remux(req, info.duration_seconds));
+                self.remux_status = Some(RemuxStatus::Running(0.0));
+                self.poll_remux_worker(cx);
+            }
+            Err(err) => {
+                self.remux_status = Some(RemuxStatus::Failed(err));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn extract_editor_track(&mut self, idx: usize, cx: &mut Context<Self>) {
+        let (Some(src), Some(info), Some(row)) = (
+            &self.editor.source_path,
+            &self.editor.source_info,
+            self.remux_rows.get(idx),
+        ) else {
+            return;
+        };
+        let out = crate::core_bridges::default_extract_path(src, row);
+        let src_str = src.to_string_lossy().into_owned();
+        if let Some(prev) = self.remux_handle.take() {
+            prev.cancel();
+        }
+        self.remux_handle = Some(RemuxHandle::start_extract(
+            src_str,
+            row.track.clone(),
+            out,
+            info.duration_seconds,
+        ));
+        self.remux_status = Some(RemuxStatus::Running(0.0));
+        self.poll_remux_worker(cx);
+        cx.notify();
+    }
+
+    pub(super) fn add_external_remux_track(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(crate::i18n::tr("editor.remux.add-title").into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let probed = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let tools = Tools::locate(None).map_err(|e| e.to_string())?;
+                        let cancel = Cancel::default();
+                        let info = vidshrink_ffmpeg::probe_media(&tools, &path, false, &cancel)
+                            .map_err(|e| e.to_string())?;
+                        Ok::<_, String>((path, info))
+                    })
+                    .await;
+                let _ = this.update(cx, |app, cx| {
+                    match probed {
+                        Ok((p, info)) => {
+                            let ext_str = p.to_string_lossy().into_owned();
+                            let added =
+                                crate::core_bridges::remux_rows_from_info(&info, Some(ext_str));
+                            app.remux_rows.extend(added);
+                        }
+                        Err(err) => {
+                            app.remux_status = Some(RemuxStatus::Failed(err));
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn pick_remux_cover(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(crate::i18n::tr("editor.remux.cover-title").into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |app, cx| {
+                    app.remux_cover = Some(path);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn render_remux_dock(&self, cx: &mut Context<Self>) -> AnyElement {
+        let pal = palette();
+        let remux_running = matches!(self.remux_status, Some(RemuxStatus::Running(_)));
+        let mut tracks_col = div().flex().flex_col().gap(px(tema::SPACE_1));
+        for (idx, row) in self.remux_rows.iter().enumerate() {
+            let kind_str = crate::core_bridges::remux_kind_label(row.track.kind);
+            let rot_label = match row.track.rotation {
+                Some(deg) => format!("{deg}°"),
+                None => crate::i18n::tr("editor.remux.rotation.keep"),
+            };
+            let title = format!(
+                "#{} {} · {}{}",
+                row.track.index,
+                kind_str,
+                row.codec,
+                row.track
+                    .language
+                    .as_deref()
+                    .map(|l| format!(" ({l})"))
+                    .unwrap_or_default()
+            );
+            tracks_col = tracks_col.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(tema::SPACE_1))
+                    .child(
+                        div()
+                            .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                            .text_color(if row.include {
+                                pal.text_body.to_hsla()
+                            } else {
+                                pal.text_muted.to_hsla()
+                            })
+                            .child(SharedString::from(title)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap(px(tema::SPACE_1))
+                            .child(action_button(
+                                ("remux-inc", idx),
+                                crate::i18n::tr("editor.remux.include"),
+                                row.include,
+                                cx.listener(move |this, _, _, cx| {
+                                    if let Some(r) = this.remux_rows.get_mut(idx) {
+                                        r.include = !r.include;
+                                        cx.notify();
+                                    }
+                                }),
+                            ))
+                            .child(action_button(
+                                ("remux-def", idx),
+                                crate::i18n::tr("editor.remux.default"),
+                                row.track.is_default,
+                                cx.listener(move |this, _, _, cx| {
+                                    if let Some(r) = this.remux_rows.get_mut(idx) {
+                                        r.track.is_default = !r.track.is_default;
+                                        cx.notify();
+                                    }
+                                }),
+                            ))
+                            .when(
+                                row.track.kind == vidshrink_core::media::StreamKind::Video,
+                                |el| {
+                                    el.child(action_button(
+                                        ("remux-rot", idx),
+                                        rot_label,
+                                        row.track.rotation.is_some(),
+                                        cx.listener(move |this, _, _, cx| {
+                                            if let Some(r) = this.remux_rows.get_mut(idx) {
+                                                r.track.rotation = match r.track.rotation {
+                                                    None => Some(90),
+                                                    Some(90) => Some(180),
+                                                    Some(180) => Some(270),
+                                                    _ => None,
+                                                };
+                                                cx.notify();
+                                            }
+                                        }),
+                                    ))
+                                },
+                            )
+                            .child(action_button(
+                                ("remux-ext", idx),
+                                crate::i18n::tr("editor.remux.extract"),
+                                false,
+                                cx.listener(move |this, _, _, cx| {
+                                    if !remux_running {
+                                        this.extract_editor_track(idx, cx);
+                                    }
+                                }),
+                            )),
+                    ),
+            );
+        }
+
+        let mut dock = div()
+            .p(px(tema::SPACE_3))
+            .rounded(px(tema::RADIUS))
+            .bg(pal.panel.to_hsla())
+            .border_1()
+            .border_color(pal.border_default.to_hsla())
+            .flex()
+            .flex_col()
+            .gap(px(tema::SPACE_2))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(tema::SPACE_2))
+                    .child(
+                        div()
+                            .text_size(sp(tema::FONT_SIZE_1 - 1.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text_body.to_hsla())
+                            .child(crate::i18n::tr("rust.ui.remux.title")),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap(px(tema::SPACE_1))
+                            .child(action_button(
+                                "remux-add-track",
+                                crate::i18n::tr("editor.remux.add"),
+                                false,
+                                cx.listener(|this, _, _, cx| this.add_external_remux_track(cx)),
+                            ))
+                            .child(action_button(
+                                "remux-pick-cover",
+                                crate::i18n::tr("editor.remux.cover"),
+                                self.remux_cover.is_some(),
+                                cx.listener(|this, _, _, cx| this.pick_remux_cover(cx)),
+                            ))
+                            .when(self.remux_cover.is_some(), |row| {
+                                row.child(action_button(
+                                    "remux-clear-cover",
+                                    crate::i18n::tr("rust.ui.remux.clear_cover"),
+                                    false,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.remux_cover = None;
+                                        cx.notify();
+                                    }),
+                                ))
+                            })
+                            .child(if remux_running {
+                                action_button(
+                                    "remux-cancel",
+                                    crate::i18n::tr("rust.ui.remux.cancel"),
+                                    false,
+                                    cx.listener(|this, _, _, cx| {
+                                        if let Some(h) = this.remux_handle.take() {
+                                            h.cancel();
+                                        }
+                                        this.remux_status = Some(RemuxStatus::Canceled);
+                                        cx.notify();
+                                    }),
+                                )
+                            } else {
+                                action_button(
+                                    "remux-run",
+                                    crate::i18n::tr("editor.remux.run"),
+                                    true,
+                                    cx.listener(|this, _, _, cx| this.run_editor_remux(cx)),
+                                )
+                            }),
+                    ),
+            )
+            .child(tracks_col);
+
+        if let Some(ref st) = self.remux_status {
+            let msg = match st {
+                RemuxStatus::Running(f) => {
+                    crate::i18n::tr_fmt("rust.ui.remux.running", &[&format!("{:.0}", f * 100.0)])
+                }
+                RemuxStatus::Done(path) => crate::i18n::tr_fmt(
+                    "rust.ui.remux.done",
+                    &[path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("output")],
+                ),
+                RemuxStatus::Canceled => crate::i18n::tr("rust.ui.remux.canceled"),
+                RemuxStatus::Failed(err) => err.clone(),
+            };
+            dock = dock.child(
+                div()
+                    .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                    .text_color(pal.renk_1.to_hsla())
+                    .child(SharedString::from(msg)),
+            );
+        }
+        dock.into_any_element()
     }
 }

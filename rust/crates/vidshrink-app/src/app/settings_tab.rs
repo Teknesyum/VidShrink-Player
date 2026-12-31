@@ -660,6 +660,7 @@ impl VidShrinkApp {
                     ))),
             )
             .child(update_section)
+            .child(self.render_performance_section(cx))
             .child(self.render_hotkeys_section(cx))
             .child(lang_section)
             .child(controls)
@@ -771,5 +772,144 @@ impl VidShrinkApp {
                 )
             })
             .into_any_element()
+    }
+
+    pub(super) fn start_performance_probe(&mut self, cx: &mut Context<Self>) {
+        if let Some(prev) = self.perf_probe_handle.take() {
+            prev.cancel();
+        }
+        let scratch = self.storage_dir.join("perfcheck");
+        self.perf_probe_handle = Some(crate::core_bridges::PerformanceProbeHandle::start(scratch));
+        self.perf_probe_status = Some(crate::core_bridges::PerformanceProbeStatus::Running);
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(200))
+                    .await;
+                let keep = this
+                    .update(cx, |app, cx| {
+                        let status = app.perf_probe_handle.as_ref().map(|h| h.snapshot());
+                        if let Some(st) = status {
+                            let running =
+                                matches!(st, crate::core_bridges::PerformanceProbeStatus::Running);
+                            app.perf_probe_status = Some(st);
+                            if !running {
+                                app.perf_probe_handle = None;
+                            }
+                            cx.notify();
+                            running
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn render_performance_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let pal = palette();
+        let running = matches!(
+            self.perf_probe_status,
+            Some(crate::core_bridges::PerformanceProbeStatus::Running)
+        );
+        let mut body = div()
+            .p(px(tema::SPACE_3))
+            .rounded(px(tema::RADIUS))
+            .bg(pal.panel.to_hsla())
+            .border_1()
+            .border_color(pal.border_default.to_hsla())
+            .flex()
+            .flex_col()
+            .gap(px(tema::SPACE_2))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(tema::SPACE_2))
+                    .child(
+                        div()
+                            .text_size(sp(tema::FONT_SIZE_2))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text_body.to_hsla())
+                            .child(crate::i18n::tr("performance.title")),
+                    )
+                    .child(if running {
+                        action_button(
+                            "set-perf-cancel",
+                            crate::i18n::tr("main.action.cancel"),
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(h) = this.perf_probe_handle.take() {
+                                    h.cancel();
+                                }
+                                this.perf_probe_status =
+                                    Some(crate::core_bridges::PerformanceProbeStatus::Canceled);
+                                cx.notify();
+                            }),
+                        )
+                    } else {
+                        action_button(
+                            "set-perf-run",
+                            crate::i18n::tr("performance.run"),
+                            false,
+                            cx.listener(|this, _, _, cx| this.start_performance_probe(cx)),
+                        )
+                    }),
+            );
+
+        match &self.perf_probe_status {
+            Some(crate::core_bridges::PerformanceProbeStatus::Running) => {
+                body = body.child(
+                    div()
+                        .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                        .text_color(pal.text_muted.to_hsla())
+                        .child(crate::i18n::tr("performance.running")),
+                );
+            }
+            Some(crate::core_bridges::PerformanceProbeStatus::Done(res)) => {
+                body = body.child(
+                    div()
+                        .text_size(sp(tema::FONT_SIZE_1 - 1.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.renk_1.to_hsla())
+                        .child(SharedString::from(
+                            crate::core_bridges::localize_performance_headline(res),
+                        )),
+                );
+                for finding in &res.findings {
+                    body = body.child(
+                        div()
+                            .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                            .text_color(pal.text_body.to_hsla())
+                            .child(SharedString::from(format!(
+                                "• {}",
+                                crate::core_bridges::localize_performance_finding(finding)
+                            ))),
+                    );
+                }
+            }
+            Some(crate::core_bridges::PerformanceProbeStatus::Failed(err)) => {
+                body = body.child(
+                    div()
+                        .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                        .text_color(pal.renk_1.to_hsla())
+                        .child(SharedString::from(format!(
+                            "{}: {err}",
+                            crate::i18n::tr("performance.failed")
+                        ))),
+                );
+            }
+            _ => {}
+        }
+        body.into_any_element()
     }
 }

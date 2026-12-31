@@ -45,10 +45,17 @@ impl VidShrinkApp {
         if let Some(prev) = self.shrink_measure_handle.take() {
             prev.cancel();
         }
+        if let Some(prev) = self.short_preview_handle.take() {
+            prev.cancel();
+        }
+        self.short_preview_status = ShortPreviewStatus::Idle;
+        self.short_preview_start_sec = 0.0;
         self.shrink_measure_stage = Some(crate::i18n::tr("rust.ui.shrink_tab.probing_file"));
         self.shrink_measured = None;
         self.shrink_preview = None;
         self.shrink_preview_error = None;
+        let fp = self.shrink_ai_fingerprint(Some(&input));
+        self.ai_plan_session.invalidate_if_stale(&fp);
         let opts = self.shrink_options.clone();
         let task = cx
             .background_executor()
@@ -77,6 +84,12 @@ impl VidShrinkApp {
         if let Some(prev) = self.shrink_measure_handle.take() {
             prev.cancel();
         }
+        if let Some(prev) = self.short_preview_handle.take() {
+            prev.cancel();
+        }
+        self.short_preview_status = ShortPreviewStatus::Idle;
+        let fp = self.shrink_ai_fingerprint(self.shrink_queue.first().map(PathBuf::as_path));
+        self.ai_plan_session.invalidate_if_stale(&fp);
         self.shrink_measured = None;
         if let Some(ref cache) = self.shrink_probe_cache {
             self.shrink_measure_stage = Some(crate::i18n::tr("rust.ui.shrink_tab.t136"));
@@ -198,7 +211,17 @@ impl VidShrinkApp {
         self.shrink_last_progress = None;
         self.shrink_last_overshoot = None;
         self.shrink_last_items.clear();
-        self.shrink_handle = Some(ShrinkBatchHandle::start(inputs, options, measured));
+        if let Some(prev) = self.quality_measure_handle.take() {
+            prev.cancel();
+        }
+        self.quality_measure_status = None;
+        let ai_override = self.ai_plan_session.accepted_plan.clone();
+        self.shrink_handle = Some(ShrinkBatchHandle::start_with_override(
+            inputs,
+            options,
+            measured,
+            ai_override,
+        ));
         self.status_line = crate::i18n::tr_fmt("rust.ui.shrink_tab.t117", &[&count.to_string()]);
         cx.notify();
         true
@@ -330,8 +353,181 @@ impl VidShrinkApp {
         cx.notify();
     }
 
+    pub(super) fn shrink_ai_fingerprint(&self, input: Option<&Path>) -> String {
+        format!(
+            "{:?}|{:.2}|{:?}|{:?}|{:?}|{:?}",
+            input,
+            self.shrink_options.target_mb,
+            self.shrink_options.codec,
+            self.shrink_options.intent,
+            self.shrink_options.speed_mode,
+            self.shrink_options.encoder_path
+        )
+    }
+
+    pub(super) fn start_short_preview(&mut self, cx: &mut Context<Self>) {
+        let (Some(cache), Some(measured)) = (
+            self.shrink_probe_cache.clone(),
+            self.shrink_measured.clone(),
+        ) else {
+            return;
+        };
+        if let Some(prev) = self.short_preview_handle.take() {
+            prev.cancel();
+        }
+        let override_plan = self.ai_plan_session.accepted_plan.clone();
+        let start_sec =
+            crate::core_bridges::clamp_preview_start(&cache.info, self.short_preview_start_sec);
+        self.short_preview_start_sec = start_sec;
+        self.short_preview_handle = Some(ShortPreviewHandle::start(
+            cache,
+            measured,
+            override_plan,
+            start_sec,
+        ));
+        self.short_preview_status = ShortPreviewStatus::Running;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(120))
+                    .await;
+                let keep = this
+                    .update(cx, |app, cx| {
+                        let status = app.short_preview_handle.as_ref().map(|h| h.snapshot());
+                        if let Some(st) = status {
+                            let running = matches!(st, ShortPreviewStatus::Running);
+                            if let ShortPreviewStatus::Ready(ref ready) = st {
+                                let src = ready.clip.source().to_path_buf();
+                                let enc = ready.clip.encoded().to_path_buf();
+                                let in_mb = std::fs::metadata(&src)
+                                    .map(|m| vidshrink_core::engine::retry::megabytes(m.len()))
+                                    .unwrap_or(0.0);
+                                let out_mb = std::fs::metadata(&enc)
+                                    .map(|m| vidshrink_core::engine::retry::megabytes(m.len()))
+                                    .unwrap_or(0.0);
+                                app.short_preview_clip = Some(Arc::clone(&ready.clip));
+                                app.open_compare_panel(src, enc, in_mb, out_mb, cx);
+                            }
+                            app.short_preview_status = st;
+                            if !running {
+                                app.short_preview_handle = None;
+                            }
+                            cx.notify();
+                            running
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn start_output_quality_measure(
+        &mut self,
+        reference: PathBuf,
+        encoded: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(prev) = self.quality_measure_handle.take() {
+            prev.cancel();
+        }
+        self.quality_measure_handle = Some(QualityMeasureHandle::start(reference, encoded));
+        self.quality_measure_status = Some(QualityMeasureStatus::Running(0.0));
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(150))
+                    .await;
+                let keep = this
+                    .update(cx, |app, cx| {
+                        let status = app.quality_measure_handle.as_ref().map(|h| h.snapshot());
+                        if let Some(st) = status {
+                            let running = matches!(st, QualityMeasureStatus::Running(_));
+                            app.quality_measure_status = Some(st);
+                            if !running {
+                                app.quality_measure_handle = None;
+                            }
+                            cx.notify();
+                            running
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn copy_ai_plan_prompt(&mut self, cx: &mut Context<Self>) {
+        let (Some(cache), Some(measured)) = (&self.shrink_probe_cache, &self.shrink_measured)
+        else {
+            self.ai_plan_session.status_message = Some(crate::i18n::tr("main.ai.load-first"));
+            cx.notify();
+            return;
+        };
+        let opts = self
+            .shrink_options
+            .to_plan_options(cache.info.duration_seconds);
+        let text = AiPlanSession::build_prompt(&cache.info, &measured.decided.plan, &opts);
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.ai_plan_session.status_message = Some(crate::i18n::tr("main.ai.prompt-copied"));
+        cx.notify();
+    }
+
+    pub(super) fn paste_ai_plan_json(&mut self, cx: &mut Context<Self>) {
+        let (Some(cache), Some(measured)) = (
+            self.shrink_probe_cache.clone(),
+            self.shrink_measured.clone(),
+        ) else {
+            self.ai_plan_session.status_message = Some(crate::i18n::tr("main.ai.load-first"));
+            cx.notify();
+            return;
+        };
+        let Some(raw) = cx.read_from_clipboard().and_then(|c| c.text()) else {
+            self.ai_plan_session.status_message = Some(crate::i18n::tr("main.ai.clipboard-failed"));
+            cx.notify();
+            return;
+        };
+        let opts = self
+            .shrink_options
+            .to_plan_options(cache.info.duration_seconds);
+        let fp = self.shrink_ai_fingerprint(Some(&cache.input_path));
+        self.ai_plan_session
+            .evaluate_paste(&raw, &cache.info, &measured.decided.plan, &opts, fp);
+        cx.notify();
+    }
+
     pub(super) fn render_shrink_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let pal = palette();
+        if let (Some(cache), Some(measured)) = (&self.shrink_probe_cache, &self.shrink_measured)
+            && self.hardware_verdict.is_none()
+        {
+            let reprobe_env = std::env::var("VIDSHRINK_REPROBE_GPU").ok();
+            let (verdict, applied) = crate::core_bridges::probe_hardware_fast_gpu_from_caps(
+                &cache.capabilities,
+                measured.decided.plan.video_bitrate_k,
+                measured.decided.plan.width,
+                measured.decided.plan.height,
+                measured.decided.plan.fps,
+                &mut self.settings.fast_gpu,
+                reprobe_env.as_deref(),
+            );
+            if applied {
+                self.persist_settings();
+            }
+            self.hardware_verdict = Some(verdict);
+        }
         let (running, _active_idx, items, progress, outcome, overshoot) =
             if let Some(handle) = &self.shrink_handle {
                 let snap = handle.snapshot();
@@ -1345,11 +1541,17 @@ impl VidShrinkApp {
                     let src_path = res.input_path.clone();
                     let p_open = out_path.clone();
                     let p_cmp = out_path.clone();
+                    let p_qual_src = src_path.clone();
+                    let p_qual_out = out_path.clone();
                     let p_trim = out_path;
                     let target_mb = res.target_mb;
                     let show_trim = res.status == ShrinkStatus::CeilingExceeded;
                     let in_mb = res.input_mb;
                     let out_mb = res.output_mb;
+                    let qual_running = matches!(
+                        self.quality_measure_status,
+                        Some(QualityMeasureStatus::Running(_))
+                    );
                     let mut action_row = div()
                         .flex()
                         .flex_row()
@@ -1377,7 +1579,35 @@ impl VidShrinkApp {
                                     cx,
                                 );
                             }),
-                        ));
+                        ))
+                        .child(if qual_running {
+                            action_button(
+                                "btn-shrink-quality-cancel",
+                                crate::i18n::tr("rust.ui.quality.cancel"),
+                                false,
+                                cx.listener(|this, _, _, cx| {
+                                    if let Some(h) = this.quality_measure_handle.take() {
+                                        h.cancel();
+                                    }
+                                    this.quality_measure_status =
+                                        Some(QualityMeasureStatus::Canceled);
+                                    cx.notify();
+                                }),
+                            )
+                        } else {
+                            action_button(
+                                "btn-shrink-quality",
+                                crate::i18n::tr("rust.ui.quality.measure_btn"),
+                                false,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.start_output_quality_measure(
+                                        p_qual_src.clone(),
+                                        p_qual_out.clone(),
+                                        cx,
+                                    );
+                                }),
+                            )
+                        });
                     if show_trim {
                         if self.manual_trim_cancel.is_some() {
                             action_row = action_row.child(action_button(
@@ -1398,6 +1628,30 @@ impl VidShrinkApp {
                         }
                     }
                     box_el = box_el.child(action_row);
+                    if let Some(ref q_st) = self.quality_measure_status {
+                        let q_text = match q_st {
+                            QualityMeasureStatus::Running(frac) => crate::i18n::tr_fmt(
+                                "rust.ui.quality.measuring",
+                                &[&format!("{:.0}", frac * 100.0)],
+                            ),
+                            QualityMeasureStatus::Done(Some(q)) => {
+                                crate::core_bridges::format_output_quality(*q)
+                            }
+                            QualityMeasureStatus::Done(None) => {
+                                crate::i18n::tr("rust.ui.quality.unavailable")
+                            }
+                            QualityMeasureStatus::Canceled => {
+                                crate::i18n::tr("rust.ui.shrink.canceled_dot")
+                            }
+                            QualityMeasureStatus::Failed(err) => err.clone(),
+                        };
+                        box_el = box_el.child(
+                            div()
+                                .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                                .text_color(pal.renk_1.to_hsla())
+                                .child(SharedString::from(q_text)),
+                        );
+                    }
                 }
                 box_el
             });
@@ -1573,6 +1827,236 @@ impl VidShrinkApp {
         if let Some(block) = outcome_block {
             card = card.child(block);
         }
+
+        if self.shrink_measured.is_some() {
+            let preview_running = matches!(self.short_preview_status, ShortPreviewStatus::Running);
+            let mut preview_bar = div()
+                .p(px(tema::SPACE_2))
+                .rounded(px(tema::RADIUS))
+                .bg(pal.surface.to_hsla())
+                .border_1()
+                .border_color(pal.border_default.to_hsla())
+                .flex()
+                .flex_col()
+                .gap(px(tema::SPACE_1))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(tema::SPACE_2))
+                        .child(action_button(
+                            "btn-short-prev-dec",
+                            "-5s",
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                this.short_preview_start_sec =
+                                    (this.short_preview_start_sec - 5.0).max(0.0);
+                                cx.notify();
+                            }),
+                        ))
+                        .child(
+                            div()
+                                .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                                .text_color(pal.text_body.to_hsla())
+                                .child(SharedString::from(crate::i18n::tr_fmt(
+                                    "rust.ui.preview.short_at",
+                                    &[&format!("{:.0}", self.short_preview_start_sec)],
+                                ))),
+                        )
+                        .child(action_button(
+                            "btn-short-prev-inc",
+                            "+5s",
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                let max_s = this
+                                    .shrink_probe_cache
+                                    .as_ref()
+                                    .map(|c| c.info.duration_seconds)
+                                    .unwrap_or(0.0);
+                                this.short_preview_start_sec =
+                                    (this.short_preview_start_sec + 5.0).min(max_s.max(0.0));
+                                cx.notify();
+                            }),
+                        ))
+                        .child(if preview_running {
+                            action_button(
+                                "btn-short-prev-cancel",
+                                crate::i18n::tr("rust.ui.preview.short_cancel"),
+                                false,
+                                cx.listener(|this, _, _, cx| {
+                                    if let Some(h) = this.short_preview_handle.take() {
+                                        h.cancel();
+                                    }
+                                    this.short_preview_status = ShortPreviewStatus::Canceled;
+                                    cx.notify();
+                                }),
+                            )
+                        } else {
+                            action_button(
+                                "btn-short-prev-run",
+                                crate::i18n::tr("rust.ui.preview.short_run"),
+                                false,
+                                cx.listener(|this, _, _, cx| this.start_short_preview(cx)),
+                            )
+                        }),
+                );
+            match &self.short_preview_status {
+                ShortPreviewStatus::Running => {
+                    preview_bar = preview_bar.child(
+                        div()
+                            .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                            .text_color(pal.text_muted.to_hsla())
+                            .child(crate::i18n::tr("rust.ui.preview.short_running")),
+                    );
+                }
+                ShortPreviewStatus::Ready(ready) => {
+                    for note in &ready.notes {
+                        preview_bar = preview_bar.child(
+                            div()
+                                .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                                .text_color(pal.renk_1.to_hsla())
+                                .child(SharedString::from(note.clone())),
+                        );
+                    }
+                }
+                ShortPreviewStatus::Failed(err) => {
+                    preview_bar = preview_bar.child(
+                        div()
+                            .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                            .text_color(pal.renk_1.to_hsla())
+                            .child(SharedString::from(err.clone())),
+                    );
+                }
+                _ => {}
+            }
+            card = card.child(preview_bar);
+        }
+
+        if let Some(ref verdict) = self.hardware_verdict {
+            let gpu_on = self.settings.fast_gpu.unwrap_or(verdict.enable_fast_mode);
+            let summary = crate::core_bridges::hardware_verdict_summary(verdict, gpu_on);
+            card = card.child(
+                div()
+                    .p(px(tema::SPACE_2))
+                    .rounded(px(tema::RADIUS))
+                    .bg(pal.surface.to_hsla())
+                    .border_1()
+                    .border_color(pal.border_default.to_hsla())
+                    .flex()
+                    .flex_col()
+                    .gap(px(tema::SPACE_1))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(tema::SPACE_2))
+                            .child(action_button(
+                                "btn-fast-gpu-toggle",
+                                crate::i18n::tr("main.fast-gpu"),
+                                gpu_on,
+                                cx.listener(move |this, _, _, cx| {
+                                    let next = !this.settings.fast_gpu.unwrap_or(false);
+                                    this.settings.fast_gpu = Some(next);
+                                    this.shrink_options.encoder_path = if next {
+                                        EncoderPathOverride::Hardware
+                                    } else {
+                                        EncoderPathOverride::Software
+                                    };
+                                    this.persist_settings();
+                                    this.refresh_shrink_preview();
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                            .text_color(pal.text_muted.to_hsla())
+                            .child(SharedString::from(summary)),
+                    ),
+            );
+        }
+
+        let ai_has_valid = self
+            .ai_plan_session
+            .parsed
+            .as_ref()
+            .is_some_and(|p| p.plan.is_some());
+        let ai_accepted = self.ai_plan_session.accepted_plan.is_some();
+        let mut ai_card = div()
+            .p(px(tema::SPACE_2))
+            .rounded(px(tema::RADIUS))
+            .bg(pal.surface.to_hsla())
+            .border_1()
+            .border_color(if ai_accepted {
+                pal.renk_1.to_hsla()
+            } else {
+                pal.border_default.to_hsla()
+            })
+            .flex()
+            .flex_col()
+            .gap(px(tema::SPACE_1))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(tema::SPACE_2))
+                    .child(
+                        div()
+                            .text_size(sp(tema::FONT_SIZE_1 - 1.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text_body.to_hsla())
+                            .child(crate::i18n::tr("main.ai.title")),
+                    )
+                    .child(action_button(
+                        "btn-ai-copy",
+                        crate::i18n::tr("main.ai.copy-prompt"),
+                        false,
+                        cx.listener(|this, _, _, cx| this.copy_ai_plan_prompt(cx)),
+                    ))
+                    .child(action_button(
+                        "btn-ai-paste",
+                        crate::i18n::tr("main.ai.apply-json"),
+                        false,
+                        cx.listener(|this, _, _, cx| this.paste_ai_plan_json(cx)),
+                    ))
+                    .when(ai_has_valid && !ai_accepted, |row| {
+                        row.child(action_button(
+                            "btn-ai-accept",
+                            crate::i18n::tr("rust.ui.ai.accept"),
+                            true,
+                            cx.listener(|this, _, _, cx| {
+                                this.ai_plan_session.accept();
+                                cx.notify();
+                            }),
+                        ))
+                    })
+                    .when(ai_has_valid || ai_accepted, |row| {
+                        row.child(action_button(
+                            "btn-ai-revert",
+                            crate::i18n::tr("main.ai.revert"),
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                this.ai_plan_session.revert();
+                                cx.notify();
+                            }),
+                        ))
+                    }),
+            );
+        if let Some(ref msg) = self.ai_plan_session.status_message {
+            ai_card = ai_card.child(
+                div()
+                    .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                    .text_color(pal.text_muted.to_hsla())
+                    .child(SharedString::from(msg.clone())),
+            );
+        }
+        card = card.child(ai_card);
 
         if let Some(ref cmp) = self.compare {
             let pct_delta = if cmp.input_mb > 0.0 {

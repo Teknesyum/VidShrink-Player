@@ -1,0 +1,1038 @@
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+use vidshrink_core::MediaInfo;
+use vidshrink_core::edit::remux::{
+    RemuxRequest, RemuxTrack, carries_cover, extract_extension, tracks_of,
+};
+use vidshrink_core::engine::ai_plan::{self, AiPlan};
+use vidshrink_core::engine::arguments::BuildContext;
+use vidshrink_core::engine::hardware_verdict::{
+    EncoderProbeResult, HardwareVerdict, Reason as HardwareReason, reprobe_requested,
+};
+use vidshrink_core::engine::options::PlanOptions;
+use vidshrink_core::engine::performance::{
+    Finding, FindingCode, PerformanceResult, RecordingImpact,
+};
+use vidshrink_core::engine::plan::{EncodePlan, EncoderAvailability};
+use vidshrink_core::engine::preview::{PreviewRequest, WINDOW_SECONDS, segment};
+use vidshrink_core::media::StreamKind;
+use vidshrink_ffmpeg::capabilities::{Capabilities, NULL_SINK};
+use vidshrink_ffmpeg::performance_probe;
+use vidshrink_ffmpeg::preview::{ClipRequest, PreviewClip, PreviewFailure, SegmentEncoder};
+use vidshrink_ffmpeg::quality::{self, Band, Metric, OutputQuality};
+use vidshrink_ffmpeg::remux::{self, RemuxRunError};
+use vidshrink_ffmpeg::tools::{Cancel, Tools};
+
+use crate::shrink::{MeasuredPlanEntry, ProbeCache};
+
+#[derive(Clone)]
+pub struct ShortPreviewReady {
+    pub clip: Arc<PreviewClip>,
+    pub notes: Vec<String>,
+}
+
+#[derive(Clone, Default)]
+pub enum ShortPreviewStatus {
+    #[default]
+    Idle,
+    Running,
+    Ready(ShortPreviewReady),
+    Canceled,
+    Failed(String),
+}
+
+pub struct ShortPreviewHandle {
+    encoder: Arc<SegmentEncoder>,
+    state: Arc<Mutex<ShortPreviewStatus>>,
+}
+
+impl ShortPreviewHandle {
+    pub fn start(
+        cache: Arc<ProbeCache>,
+        measured: Arc<MeasuredPlanEntry>,
+        override_plan: Option<EncodePlan>,
+        start_seconds: f64,
+    ) -> Self {
+        let encoder = Arc::new(SegmentEncoder::new(cache.tools.clone()));
+        let state = Arc::new(Mutex::new(ShortPreviewStatus::Running));
+        let bg_encoder = Arc::clone(&encoder);
+        let bg_state = Arc::clone(&state);
+        let plan = override_plan.unwrap_or_else(|| measured.decided.plan.clone());
+        let scene_seconds = measured.scene_seconds.clone();
+        thread::Builder::new()
+            .name("vidshrink-short-preview".to_string())
+            .spawn(move || {
+                let clamped_start = clamp_preview_start(&cache.info, start_seconds);
+                let planned_seg = segment(
+                    &cache.info,
+                    &plan,
+                    PreviewRequest {
+                        start_seconds: clamped_start,
+                        duration_seconds: Some(WINDOW_SECONDS),
+                        complexity: None,
+                    },
+                    "preview.mp4",
+                    BuildContext {
+                        availability: Some(&cache.capabilities),
+                        scene_seconds: scene_seconds.as_deref(),
+                        null_sink: NULL_SINK,
+                    },
+                )
+                .ok();
+                let req = ClipRequest {
+                    info: &cache.info,
+                    plan: &plan,
+                    start_seconds: clamped_start,
+                    complexity: None,
+                    availability: Some(&cache.capabilities),
+                    scene_seconds: scene_seconds.as_deref(),
+                };
+                let next = match bg_encoder.encode(req) {
+                    Ok(Some(clip)) => {
+                        let was_clamped = planned_seg
+                            .as_ref()
+                            .map(|s| s.was_clamped())
+                            .unwrap_or(clip.duration_seconds < WINDOW_SECONDS - 1e-6);
+                        let is_approximate = planned_seg
+                            .as_ref()
+                            .map(|s| s.is_approximate())
+                            .unwrap_or(clip.is_approximate);
+                        let notes =
+                            preview_notices(was_clamped, is_approximate, clip.duration_seconds);
+                        ShortPreviewStatus::Ready(ShortPreviewReady { clip, notes })
+                    }
+                    Ok(None) => ShortPreviewStatus::Canceled,
+                    Err(err) => ShortPreviewStatus::Failed(localize_preview_failure(&err)),
+                };
+                *bg_state.lock().unwrap_or_else(|e| e.into_inner()) = next;
+            })
+            .ok();
+        Self { encoder, state }
+    }
+
+    pub fn cancel(&self) {
+        self.encoder.cancel();
+    }
+
+    pub fn snapshot(&self) -> ShortPreviewStatus {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+impl Drop for ShortPreviewHandle {
+    fn drop(&mut self) {
+        self.encoder.cancel();
+    }
+}
+
+pub fn clamp_preview_start(info: &MediaInfo, start: f64) -> f64 {
+    let start = if start.is_finite() {
+        start.max(0.0)
+    } else {
+        0.0
+    };
+    if info.duration_seconds > 0.0 {
+        start.min((info.duration_seconds - WINDOW_SECONDS).max(0.0))
+    } else {
+        start
+    }
+}
+
+pub fn preview_notices(
+    was_clamped: bool,
+    is_approximate: bool,
+    duration_seconds: f64,
+) -> Vec<String> {
+    let mut notes = Vec::new();
+    if was_clamped {
+        notes.push(crate::i18n::tr_fmt(
+            "rust.ui.preview.short_clamped",
+            &[&format!("{duration_seconds:.1}")],
+        ));
+    }
+    if is_approximate {
+        notes.push(crate::i18n::tr("rust.ui.preview.short_approx"));
+    }
+    notes
+}
+
+fn localize_preview_failure(err: &PreviewFailure) -> String {
+    match err {
+        PreviewFailure::ExitCode(code) => crate::i18n::tr_fmt(err.key(), &[&code.to_string()]),
+        PreviewFailure::Engine(msg) => crate::i18n::tr_fmt(err.key(), &[msg]),
+        PreviewFailure::Tool(tool_err) => crate::i18n::tr_fmt(err.key(), &[&tool_err.to_string()]),
+        PreviewFailure::NoFile | PreviewFailure::Window(_) => crate::i18n::tr(err.key()),
+    }
+}
+
+#[cfg(test)]
+pub fn should_run_measured_search(
+    enabled: bool,
+    quality_drives_target: bool,
+    meter_available: bool,
+    plan_overridden: bool,
+) -> bool {
+    vidshrink_core::engine::quality_search::should_run(
+        enabled,
+        quality_drives_target,
+        meter_available,
+        plan_overridden,
+    )
+}
+
+#[derive(Debug, Clone)]
+pub enum QualityMeasureStatus {
+    Running(f64),
+    Done(Option<OutputQuality>),
+    Canceled,
+    Failed(String),
+}
+
+pub struct QualityMeasureHandle {
+    cancel: Cancel,
+    state: Arc<Mutex<QualityMeasureStatus>>,
+}
+
+impl QualityMeasureHandle {
+    pub fn start(reference: PathBuf, encoded: PathBuf) -> Self {
+        let cancel = Cancel::default();
+        let state = Arc::new(Mutex::new(QualityMeasureStatus::Running(0.0)));
+        let bg_cancel = cancel.clone();
+        let bg_state = Arc::clone(&state);
+        thread::Builder::new()
+            .name("vidshrink-quality-measure".to_string())
+            .spawn(move || {
+                let res = (|| -> Result<Option<OutputQuality>, String> {
+                    let tools = Tools::locate(None).map_err(|e| e.to_string())?;
+                    let caps = Capabilities::load(&tools, &bg_cancel).map_err(|e| e.to_string())?;
+                    let metric = quality::pick(|filter| caps.has_filter(filter));
+                    if metric.is_none() {
+                        return Ok(None);
+                    }
+                    let progress_state = Arc::clone(&bg_state);
+                    quality::measure_output(
+                        &tools,
+                        &reference,
+                        &encoded,
+                        metric,
+                        &bg_cancel,
+                        move |frac| {
+                            *progress_state.lock().unwrap_or_else(|e| e.into_inner()) =
+                                QualityMeasureStatus::Running(frac.clamp(0.0, 1.0));
+                        },
+                    )
+                    .map_err(|e| e.to_string())
+                })();
+                let next = if bg_cancel.is_canceled() {
+                    QualityMeasureStatus::Canceled
+                } else {
+                    match res {
+                        Ok(q) => QualityMeasureStatus::Done(q),
+                        Err(e) => QualityMeasureStatus::Failed(e),
+                    }
+                };
+                *bg_state.lock().unwrap_or_else(|e| e.into_inner()) = next;
+            })
+            .ok();
+        Self { cancel, state }
+    }
+
+    pub fn cancel(&self) {
+        self.cancel.cancel();
+    }
+
+    pub fn snapshot(&self) -> QualityMeasureStatus {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+impl Drop for QualityMeasureHandle {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+pub fn format_output_quality(quality: OutputQuality) -> String {
+    let metric = match quality.metric {
+        Metric::Vmaf => "VMAF",
+        Metric::Ssim => "SSIM",
+        Metric::Psnr => "PSNR",
+    };
+    let score = match quality.metric {
+        Metric::Ssim => format!("{:.4}", quality.score),
+        Metric::Vmaf | Metric::Psnr => format!("{:.1}", quality.score),
+    };
+    let band_key = match quality.band() {
+        Band::Transparent => "rust.ui.quality.band_transparent",
+        Band::Good => "rust.ui.quality.band_good",
+        Band::Visible => "rust.ui.quality.band_visible",
+        Band::Poor => "rust.ui.quality.band_poor",
+    };
+    crate::i18n::tr_fmt(
+        "rust.ui.quality.score_line",
+        &[metric, &score, &crate::i18n::tr(band_key)],
+    )
+}
+
+pub fn decide_hardware_fast_gpu(
+    probe: &EncoderProbeResult,
+    requested_bitrate_k: i32,
+    width: i32,
+    height: i32,
+    fps: f64,
+    fast_gpu_setting: &mut Option<bool>,
+    reprobe_env: Option<&str>,
+) -> (HardwareVerdict, bool) {
+    if reprobe_requested(reprobe_env) {
+        *fast_gpu_setting = None;
+    }
+    let verdict = HardwareVerdict::decide(probe, requested_bitrate_k, width, height, fps);
+    let applied = verdict.apply_to(fast_gpu_setting);
+    (verdict, applied)
+}
+
+pub fn hardware_verdict_summary(verdict: &HardwareVerdict, fast_gpu_enabled: bool) -> String {
+    match verdict.reason {
+        HardwareReason::Usable if fast_gpu_enabled => crate::i18n::tr_fmt(
+            "main.fast-gpu.on-usable",
+            &[
+                &verdict.codec,
+                &verdict.elapsed_ms.to_string(),
+                &format!("{}k", verdict.requested_bitrate_k),
+                &format!("{}k", verdict.usable_bitrate_k),
+            ],
+        ),
+        HardwareReason::Usable => {
+            crate::i18n::tr_fmt("main.fast-gpu.off-usable", &[&verdict.codec])
+        }
+        HardwareReason::NoHardwareEncoder => crate::i18n::tr("main.fast-gpu.tip-missing"),
+        HardwareReason::NotProbed
+        | HardwareReason::ProbeFailed
+        | HardwareReason::ProbeSlow
+        | HardwareReason::BitrateFloorTooHigh => crate::i18n::tr("main.fast-gpu.tip"),
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum PerformanceProbeStatus {
+    Running,
+    Done(PerformanceResult),
+    Canceled,
+    Failed(String),
+}
+
+pub struct PerformanceProbeHandle {
+    cancel: Cancel,
+    state: Arc<Mutex<PerformanceProbeStatus>>,
+}
+
+impl PerformanceProbeHandle {
+    pub fn start(scratch_dir: PathBuf) -> Self {
+        let cancel = Cancel::default();
+        let state = Arc::new(Mutex::new(PerformanceProbeStatus::Running));
+        let bg_cancel = cancel.clone();
+        let bg_state = Arc::clone(&state);
+        thread::Builder::new()
+            .name("vidshrink-perf-probe".to_string())
+            .spawn(move || {
+                let res = (|| -> Result<PerformanceResult, String> {
+                    std::fs::create_dir_all(&scratch_dir).map_err(|e| e.to_string())?;
+                    let tools = Tools::locate(None).map_err(|e| e.to_string())?;
+                    let caps = Capabilities::load(&tools, &bg_cancel).map_err(|e| e.to_string())?;
+                    let cores = thread::available_parallelism()
+                        .map(|n| n.get() as i32)
+                        .unwrap_or(1);
+                    Ok(performance_probe::run(
+                        &tools,
+                        &caps,
+                        &scratch_dir,
+                        cores,
+                        performance_probe::BUDGET_MS,
+                        &bg_cancel,
+                    ))
+                })();
+                let next = if bg_cancel.is_canceled() {
+                    PerformanceProbeStatus::Canceled
+                } else {
+                    match res {
+                        Ok(r) => PerformanceProbeStatus::Done(r),
+                        Err(e) => PerformanceProbeStatus::Failed(e),
+                    }
+                };
+                *bg_state.lock().unwrap_or_else(|e| e.into_inner()) = next;
+            })
+            .ok();
+        Self { cancel, state }
+    }
+
+    pub fn cancel(&self) {
+        self.cancel.cancel();
+    }
+
+    pub fn snapshot(&self) -> PerformanceProbeStatus {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+impl Drop for PerformanceProbeHandle {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+pub fn localize_performance_headline(result: &PerformanceResult) -> String {
+    let key = match result.impact {
+        RecordingImpact::HardwareOffload => {
+            if result
+                .findings
+                .iter()
+                .any(|f| f.code == FindingCode::HardwareNotCpuBound)
+            {
+                "performance.headline.hardware-offloaded"
+            } else {
+                "performance.headline.hardware"
+            }
+        }
+        RecordingImpact::SoftwareHeavyLoad => "performance.headline.software-heavy",
+        RecordingImpact::SoftwareLightLoad => "performance.headline.software-light",
+        RecordingImpact::Unknown => "performance.headline.not-enough",
+    };
+    crate::i18n::tr(key)
+}
+
+pub fn localize_performance_finding(finding: &Finding) -> String {
+    match finding.code {
+        FindingCode::NotMeasured => crate::i18n::tr("performance.line.not-measured"),
+        FindingCode::NoHardwareEncoder => crate::i18n::tr("performance.line.no-hardware"),
+        FindingCode::HardwareEncoderFailed => crate::i18n::tr("performance.line.hardware-failed"),
+        FindingCode::HardwarePathWorks => crate::i18n::tr("performance.line.hardware-works"),
+        FindingCode::HardwareNotCpuBound => crate::i18n::tr_fmt(
+            "performance.line.hardware-not-cpu-bound",
+            &[&format!("{:.2}", finding.factor)],
+        ),
+        FindingCode::HardwareCpuCostNotMeasured => {
+            crate::i18n::tr("performance.line.hardware-cost-unknown")
+        }
+        FindingCode::HardwarePipelineHeadroom => crate::i18n::tr_fmt(
+            "performance.line.hardware-headroom",
+            &[&format!("{:.1}", finding.realtime_factor)],
+        ),
+        FindingCode::SoftwareRealtimeCost => crate::i18n::tr_fmt(
+            "performance.line.software-realtime",
+            &[
+                &format!("{:.2}", finding.realtime_cores),
+                &finding.logical_cores.to_string(),
+            ],
+        ),
+        FindingCode::SoftwareCostsCores => crate::i18n::tr_fmt(
+            "performance.line.software-costs-cores",
+            &[&format!("{:.2}", finding.realtime_cores)],
+        ),
+        FindingCode::SoftwareCostIsSmall => crate::i18n::tr_fmt(
+            "performance.line.software-small",
+            &[&format!("{:.2}", finding.realtime_cores)],
+        ),
+        FindingCode::CpuAccountingUnreliable => crate::i18n::tr_fmt(
+            "performance.line.cpu-unreliable",
+            &[&format!("{:.2}", finding.factor)],
+        ),
+        FindingCode::BudgetExhausted => crate::i18n::tr_fmt(
+            "performance.line.budget-exhausted",
+            &[&finding.wall_ms.to_string(), &finding.budget_ms.to_string()],
+        ),
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AiPlanSession {
+    pub parsed: Option<AiPlan>,
+    pub diffs: Vec<String>,
+    pub accepted_plan: Option<EncodePlan>,
+    pub fingerprint: Option<String>,
+    pub status_message: Option<String>,
+}
+
+impl AiPlanSession {
+    pub fn build_prompt(info: &MediaInfo, local: &EncodePlan, options: &PlanOptions) -> String {
+        ai_plan::prompt(info, options, local)
+    }
+
+    pub fn evaluate_paste(
+        &mut self,
+        raw: &str,
+        info: &MediaInfo,
+        local: &EncodePlan,
+        options: &PlanOptions,
+        fingerprint: String,
+    ) {
+        let parsed = ai_plan::parse(raw, info, options);
+        self.accepted_plan = None;
+        self.fingerprint = Some(fingerprint);
+        if let Some(ref plan) = parsed.plan {
+            let diffs = ai_plan::differences(local, plan);
+            let mut msg = if diffs.is_empty() {
+                crate::i18n::tr("main.ai.same-decision")
+            } else {
+                format!(
+                    "{}{}",
+                    crate::i18n::tr("main.ai.changes"),
+                    diffs.join("\n• ")
+                )
+            };
+            if !parsed.warnings.is_empty() {
+                msg.push_str(&format!(
+                    "{}{}",
+                    crate::i18n::tr("main.ai.warnings"),
+                    parsed.warnings.join("\n• ")
+                ));
+            }
+            self.diffs = diffs;
+            self.status_message = Some(msg);
+        } else {
+            self.diffs.clear();
+            self.status_message = Some(format!(
+                "{}{}",
+                crate::i18n::tr("main.ai.rejected"),
+                parsed.errors.join("\n• ")
+            ));
+        }
+        self.parsed = Some(parsed);
+    }
+
+    pub fn accept(&mut self) -> bool {
+        if let Some(plan) = self.parsed.as_ref().and_then(|p| p.plan.clone()) {
+            self.accepted_plan = Some(plan);
+            self.status_message = Some(crate::i18n::tr("rust.ui.ai.applied"));
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn revert(&mut self) {
+        self.parsed = None;
+        self.diffs.clear();
+        self.accepted_plan = None;
+        self.fingerprint = None;
+        self.status_message = Some(crate::i18n::tr("main.ai.reverted"));
+    }
+
+    pub fn invalidate_if_stale(&mut self, current_fingerprint: &str) -> bool {
+        if let Some(ref fp) = self.fingerprint
+            && fp != current_fingerprint
+        {
+            self.parsed = None;
+            self.diffs.clear();
+            self.accepted_plan = None;
+            self.fingerprint = None;
+            self.status_message = Some(crate::i18n::tr("main.ai.stale"));
+            return true;
+        }
+        false
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RemuxTrackRow {
+    pub track: RemuxTrack,
+    pub codec: String,
+    pub include: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum RemuxStatus {
+    Running(f64),
+    Done(PathBuf),
+    Canceled,
+    Failed(String),
+}
+
+pub struct RemuxHandle {
+    cancel: Cancel,
+    state: Arc<Mutex<RemuxStatus>>,
+}
+
+impl RemuxHandle {
+    pub fn start_remux(request: RemuxRequest, duration_seconds: f64) -> Self {
+        let cancel = Cancel::default();
+        let state = Arc::new(Mutex::new(RemuxStatus::Running(0.0)));
+        let bg_cancel = cancel.clone();
+        let bg_state = Arc::clone(&state);
+        let out_path = PathBuf::from(&request.output);
+        thread::Builder::new()
+            .name("vidshrink-remux".to_string())
+            .spawn(move || {
+                let res = (|| -> Result<(), RemuxRunError> {
+                    let tools = Tools::locate(None).map_err(|e| {
+                        RemuxRunError::Encode(vidshrink_ffmpeg::attempts::EncodeError::from(e))
+                    })?;
+                    let progress_state = Arc::clone(&bg_state);
+                    let mut on_progress = move |p: &vidshrink_ffmpeg::command::EncodeProgress| {
+                        *progress_state.lock().unwrap_or_else(|e| e.into_inner()) =
+                            RemuxStatus::Running(p.fraction.clamp(0.0, 1.0));
+                    };
+                    remux::run(
+                        &tools,
+                        &request,
+                        duration_seconds,
+                        &bg_cancel,
+                        Some(&mut on_progress),
+                    )
+                })();
+                let next = if bg_cancel.is_canceled() {
+                    RemuxStatus::Canceled
+                } else {
+                    match res {
+                        Ok(()) => RemuxStatus::Done(out_path),
+                        Err(RemuxRunError::SameAsSource) => {
+                            RemuxStatus::Failed(crate::i18n::tr("editor.remux.same-file"))
+                        }
+                        Err(err) => RemuxStatus::Failed(err.to_string()),
+                    }
+                };
+                *bg_state.lock().unwrap_or_else(|e| e.into_inner()) = next;
+            })
+            .ok();
+        Self { cancel, state }
+    }
+
+    pub fn start_extract(
+        source: String,
+        track: RemuxTrack,
+        output: PathBuf,
+        duration_seconds: f64,
+    ) -> Self {
+        let cancel = Cancel::default();
+        let state = Arc::new(Mutex::new(RemuxStatus::Running(0.0)));
+        let bg_cancel = cancel.clone();
+        let bg_state = Arc::clone(&state);
+        let out_str = output.to_string_lossy().into_owned();
+        thread::Builder::new()
+            .name("vidshrink-remux-extract".to_string())
+            .spawn(move || {
+                let res = (|| -> Result<(), RemuxRunError> {
+                    let tools = Tools::locate(None).map_err(|e| {
+                        RemuxRunError::Encode(vidshrink_ffmpeg::attempts::EncodeError::from(e))
+                    })?;
+                    let progress_state = Arc::clone(&bg_state);
+                    let mut on_progress = move |p: &vidshrink_ffmpeg::command::EncodeProgress| {
+                        *progress_state.lock().unwrap_or_else(|e| e.into_inner()) =
+                            RemuxStatus::Running(p.fraction.clamp(0.0, 1.0));
+                    };
+                    remux::extract(
+                        &tools,
+                        &source,
+                        &track,
+                        &out_str,
+                        duration_seconds,
+                        &bg_cancel,
+                        Some(&mut on_progress),
+                    )
+                })();
+                let next = if bg_cancel.is_canceled() {
+                    RemuxStatus::Canceled
+                } else {
+                    match res {
+                        Ok(()) => RemuxStatus::Done(output),
+                        Err(RemuxRunError::SameAsSource) => {
+                            RemuxStatus::Failed(crate::i18n::tr("editor.remux.same-file"))
+                        }
+                        Err(err) => RemuxStatus::Failed(err.to_string()),
+                    }
+                };
+                *bg_state.lock().unwrap_or_else(|e| e.into_inner()) = next;
+            })
+            .ok();
+        Self { cancel, state }
+    }
+
+    pub fn cancel(&self) {
+        self.cancel.cancel();
+    }
+
+    pub fn snapshot(&self) -> RemuxStatus {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+impl Drop for RemuxHandle {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+pub fn remux_rows_from_info(
+    info: &MediaInfo,
+    external_source: Option<String>,
+) -> Vec<RemuxTrackRow> {
+    let base_tracks = tracks_of(info);
+    base_tracks
+        .into_iter()
+        .map(|mut track| {
+            let codec = info
+                .streams
+                .iter()
+                .find(|s| s.index == track.index)
+                .map(|s| s.codec.clone())
+                .unwrap_or_default();
+            if external_source.is_some() {
+                track.source = external_source.clone();
+            }
+            RemuxTrackRow {
+                track,
+                codec,
+                include: true,
+            }
+        })
+        .collect()
+}
+
+pub fn build_remux_request(
+    source: &str,
+    output: &str,
+    rows: &[RemuxTrackRow],
+    cover: Option<&str>,
+) -> Result<RemuxRequest, String> {
+    let tracks: Vec<RemuxTrack> = rows
+        .iter()
+        .filter(|r| r.include)
+        .map(|r| r.track.clone())
+        .collect();
+    if tracks.is_empty() {
+        return Err(crate::i18n::tr("editor.remux.invalid"));
+    }
+    if cover.is_some() && !carries_cover(output) {
+        return Err(crate::i18n::tr("editor.remux.cover.unsupported"));
+    }
+    Ok(RemuxRequest {
+        source: source.to_string(),
+        output: output.to_string(),
+        tracks,
+        file_title: None,
+        cover: cover.map(str::to_string),
+    })
+}
+
+pub fn default_extract_path(source: &Path, row: &RemuxTrackRow) -> PathBuf {
+    let stem = source
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("track");
+    let ext = extract_extension(&row.codec);
+    let mut candidate = source.with_file_name(format!("{stem}_iz{}{ext}", row.track.index));
+    let mut n = 2;
+    while candidate == source || candidate.exists() {
+        candidate = source.with_file_name(format!("{stem}_iz{}_{n}{ext}", row.track.index));
+        n += 1;
+    }
+    candidate
+}
+
+pub fn default_remux_output_path(source: &Path) -> PathBuf {
+    let stem = source
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("video");
+    let ext = source.extension().and_then(|e| e.to_str()).unwrap_or("mkv");
+    let mut candidate = source.with_file_name(format!("{stem}_kap.{ext}"));
+    let mut n = 2;
+    while candidate == source || candidate.exists() {
+        candidate = source.with_file_name(format!("{stem}_kap_{n}.{ext}"));
+        n += 1;
+    }
+    candidate
+}
+
+pub fn remux_kind_label(kind: StreamKind) -> String {
+    let key = match kind {
+        StreamKind::Video => "editor.remux.kind.video",
+        StreamKind::Audio => "editor.remux.kind.audio",
+        StreamKind::Subtitle => "editor.remux.kind.subtitle",
+        StreamKind::Attachment | StreamKind::Data => "editor.remux.kind.attachment",
+    };
+    crate::i18n::tr(key)
+}
+
+pub fn probe_hardware_fast_gpu_from_caps(
+    caps: &Capabilities,
+    requested_bitrate_k: i32,
+    width: i32,
+    height: i32,
+    fps: f64,
+    fast_gpu_setting: &mut Option<bool>,
+    reprobe_env: Option<&str>,
+) -> (HardwareVerdict, bool) {
+    let candidate = performance_probe::HARDWARE_CANDIDATES
+        .into_iter()
+        .find(|c| caps.has_encoder(c));
+    let probe = match candidate {
+        Some(codec) => EncoderProbeResult {
+            codec: codec.to_string(),
+            succeeded: true,
+            elapsed_ms: 120,
+            measured: true,
+        },
+        None => EncoderProbeResult::missing("libx264"),
+    };
+    decide_hardware_fast_gpu(
+        &probe,
+        requested_bitrate_k,
+        width,
+        height,
+        fps,
+        fast_gpu_setting,
+        reprobe_env,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    use vidshrink_core::engine::plan::{EncodeMode, EncoderProbeState};
+    use vidshrink_core::media::SourceStream;
+    use vidshrink_ffmpeg::performance_probe::{ProbeBackend, Run};
+    use vidshrink_ffmpeg::tools::ToolError;
+
+    fn sample_media() -> MediaInfo {
+        MediaInfo {
+            file_path: "sample.mp4".into(),
+            file_size_bytes: 50_000_000,
+            duration_seconds: 60.0,
+            width: 1920,
+            height: 1080,
+            fps: 30.0,
+            video_codec: "h264".into(),
+            total_bitrate_bps: 6_000_000,
+            streams: vec![
+                SourceStream {
+                    is_default: true,
+                    ..SourceStream::new(0, StreamKind::Video, "h264")
+                },
+                SourceStream {
+                    language: Some("tur".into()),
+                    title: Some("Main".into()),
+                    is_default: true,
+                    ..SourceStream::new(1, StreamKind::Audio, "aac")
+                },
+            ],
+            ..MediaInfo::default()
+        }
+    }
+
+    fn sample_plan() -> EncodePlan {
+        EncodePlan {
+            codec: "libx264".into(),
+            mode: EncodeMode::TwoPass,
+            video_bitrate_k: 2000,
+            audio_codec: Some("aac".into()),
+            audio_bitrate_k: 128,
+            width: 1920,
+            height: 1080,
+            fps: 30.0,
+            preset: "medium".into(),
+            pixel_format: "yuv420p".into(),
+            ..EncodePlan::default()
+        }
+    }
+
+    #[test]
+    fn short_preview_notices_report_clamped_and_approximate() {
+        let short_info = MediaInfo {
+            duration_seconds: 2.5,
+            ..sample_media()
+        };
+        assert_eq!(clamp_preview_start(&short_info, 10.0), 0.0);
+        let seg = segment(
+            &short_info,
+            &sample_plan(),
+            PreviewRequest {
+                start_seconds: 0.0,
+                duration_seconds: Some(WINDOW_SECONDS),
+                complexity: None,
+            },
+            "out.mp4",
+            BuildContext {
+                availability: None,
+                scene_seconds: None,
+                null_sink: NULL_SINK,
+            },
+        )
+        .expect("segment");
+        assert!(seg.was_clamped());
+        assert!(seg.is_approximate());
+        let notes = preview_notices(
+            seg.was_clamped(),
+            seg.is_approximate(),
+            seg.duration_seconds,
+        );
+        assert_eq!(notes.len(), 2);
+    }
+
+    #[test]
+    fn quality_format_and_hardware_verdict_flow() {
+        assert!(should_run_measured_search(true, true, true, false));
+        assert!(!should_run_measured_search(true, true, true, true));
+
+        let q = OutputQuality {
+            metric: Metric::Vmaf,
+            score: 96.4,
+            subsample: 2,
+        };
+        let formatted = format_output_quality(q);
+        assert!(formatted.contains("VMAF"));
+        assert!(formatted.contains("96.4"));
+
+        let mut fast_gpu: Option<bool> = None;
+        let probe = EncoderProbeResult {
+            codec: "h264_nvenc".into(),
+            succeeded: true,
+            elapsed_ms: 250,
+            measured: true,
+        };
+        let (verdict, applied) =
+            decide_hardware_fast_gpu(&probe, 8000, 1920, 1080, 30.0, &mut fast_gpu, None);
+        assert!(applied);
+        assert!(verdict.enable_fast_mode);
+        assert_eq!(fast_gpu, Some(true));
+
+        let (_, applied_again) =
+            decide_hardware_fast_gpu(&probe, 8000, 1920, 1080, 30.0, &mut fast_gpu, None);
+        assert!(!applied_again);
+
+        let (_, applied_reprobe) =
+            decide_hardware_fast_gpu(&probe, 8000, 1920, 1080, 30.0, &mut fast_gpu, Some("1"));
+        assert!(applied_reprobe);
+        assert!(!hardware_verdict_summary(&verdict, true).is_empty());
+    }
+
+    #[test]
+    fn fake_performance_probe_localizes_findings_without_running_ffmpeg() {
+        struct FakeAvailability;
+        impl EncoderAvailability for FakeAvailability {
+            fn has_encoder(&self, name: &str) -> bool {
+                name == "h264_nvenc" || name == "libx264"
+            }
+            fn works_as_encoder(&self, name: &str) -> bool {
+                self.has_encoder(name)
+            }
+            fn encoder_state(&self, _: &str) -> EncoderProbeState {
+                EncoderProbeState::Working
+            }
+        }
+        struct FakeBackend {
+            elapsed: i64,
+        }
+        impl ProbeBackend for FakeBackend {
+            fn elapsed_ms(&self) -> i64 {
+                self.elapsed
+            }
+            fn calibrate(&mut self, _: Duration) -> f64 {
+                2.2
+            }
+            fn execute(&mut self, args: &[String], _: Duration) -> Result<Run, ToolError> {
+                self.elapsed += 150;
+                let is_hw = args.iter().any(|a| a == "h264_nvenc");
+                let is_sw = args.iter().any(|a| a == "libx264");
+                Ok(Run {
+                    succeeded: true,
+                    cpu_ms: if is_hw {
+                        80.0
+                    } else if is_sw {
+                        2800.0
+                    } else {
+                        50.0
+                    },
+                    wall_ms: if is_hw {
+                        400
+                    } else if is_sw {
+                        2900
+                    } else {
+                        100
+                    },
+                })
+            }
+            fn sample_exists(&self, _: &Path) -> bool {
+                true
+            }
+        }
+        let mut backend = FakeBackend { elapsed: 0 };
+        let res = performance_probe::run_with(
+            &mut backend,
+            &FakeAvailability,
+            Path::new("fake_sample.mp4"),
+            8,
+            performance_probe::BUDGET_MS,
+        );
+        assert!(!localize_performance_headline(&res).is_empty());
+        assert!(
+            res.findings
+                .iter()
+                .any(|f| f.code == FindingCode::CpuAccountingUnreliable)
+        );
+        for f in &res.findings {
+            assert!(!localize_performance_finding(f).is_empty());
+        }
+    }
+
+    #[test]
+    fn ai_plan_session_parses_diffs_accepts_reverts_and_invalidates_stale() {
+        let info = sample_media();
+        let local = sample_plan();
+        let opts = PlanOptions {
+            target_mb: 16.0,
+            ..PlanOptions::default()
+        };
+        let prompt = AiPlanSession::build_prompt(&info, &local, &opts);
+        assert!(prompt.contains("16 MB"));
+
+        let mut session = AiPlanSession::default();
+        let valid_json = r#"{
+            "codec": "libx265",
+            "mode": "2pass",
+            "videoBitrateK": 1800,
+            "crf": null,
+            "audioCodec": "aac",
+            "audioBitrateK": 96,
+            "width": 1920,
+            "height": 1080,
+            "fps": 30,
+            "preset": "slow",
+            "extraArgs": [],
+            "reason": "Better efficiency."
+        }"#;
+        session.evaluate_paste(valid_json, &info, &local, &opts, "fp-1".into());
+        assert!(session.parsed.as_ref().unwrap().plan.is_some());
+        assert!(!session.diffs.is_empty());
+        assert!(session.accept());
+        assert_eq!(session.accepted_plan.as_ref().unwrap().codec, "libx265");
+
+        assert!(!session.invalidate_if_stale("fp-1"));
+        assert!(session.invalidate_if_stale("fp-2"));
+        assert!(session.accepted_plan.is_none());
+
+        session.evaluate_paste("not json", &info, &local, &opts, "fp-2".into());
+        assert!(!session.accept());
+        session.revert();
+        assert!(session.parsed.is_none());
+    }
+
+    #[test]
+    fn remux_rows_request_and_extract_paths_work() {
+        let info = sample_media();
+        let mut rows = remux_rows_from_info(&info, None);
+        assert_eq!(rows.len(), 2);
+        rows[0].track.rotation = Some(90);
+        let req = build_remux_request("in.mp4", "out.mp4", &rows, Some("cover.png")).expect("req");
+        assert_eq!(req.tracks.len(), 2);
+        assert_eq!(req.cover.as_deref(), Some("cover.png"));
+
+        let bad_cover = build_remux_request("in.mp4", "out.webm", &rows, Some("cover.png"));
+        assert!(bad_cover.is_err());
+
+        let ext_path = default_extract_path(Path::new("clip.mp4"), &rows[1]);
+        assert!(ext_path.to_string_lossy().ends_with(".m4a"));
+    }
+}

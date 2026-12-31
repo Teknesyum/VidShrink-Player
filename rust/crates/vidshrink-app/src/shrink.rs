@@ -538,10 +538,11 @@ pub type BatchSnapshot = (
 );
 
 impl ShrinkBatchHandle {
-    pub fn start(
+    pub fn start_with_override(
         paths: Vec<PathBuf>,
         options: ShrinkUiOptions,
         cached: Option<Arc<MeasuredPlanEntry>>,
+        ai_override: Option<vidshrink_core::engine::plan::EncodePlan>,
     ) -> Self {
         let cancel = Cancel::default();
         let items: Vec<ShrinkQueueItem> = paths.into_iter().map(ShrinkQueueItem::new).collect();
@@ -595,6 +596,7 @@ impl ShrinkBatchHandle {
                         &input_path,
                         &options,
                         cached.as_deref(),
+                        if idx == 0 { ai_override.as_ref() } else { None },
                         &bg_cancel,
                         &bg_state,
                         Some(&bg_cv),
@@ -728,13 +730,14 @@ pub fn run_shrink(
     cancel: &Cancel,
     state: &Arc<Mutex<ShrinkJobState>>,
 ) -> ShrinkOutcome {
-    run_shrink_with_cache(input_path, options, None, cancel, state, None)
+    run_shrink_with_cache(input_path, options, None, None, cancel, state, None)
 }
 
 pub fn run_shrink_with_cache(
     input_path: &Path,
     options: &ShrinkUiOptions,
     cached: Option<&MeasuredPlanEntry>,
+    ai_override: Option<&vidshrink_core::engine::plan::EncodePlan>,
     cancel: &Cancel,
     state: &Arc<Mutex<ShrinkJobState>>,
     decision_cv: Option<&Arc<Condvar>>,
@@ -778,7 +781,7 @@ pub fn run_shrink_with_cache(
         Ok(c) => c,
         Err(err) => return fail(err.to_string()),
     };
-    let (decided, scene_secs) =
+    let (mut decided, scene_secs) =
         match cached.filter(|c| c.input_path == input && &c.ui_options == options) {
             Some(hit) => (hit.decided.clone(), hit.scene_seconds.clone()),
             None => {
@@ -804,6 +807,9 @@ pub fn run_shrink_with_cache(
                 }
             }
         };
+    if let Some(plan) = ai_override {
+        decided.plan = plan.clone();
+    }
     let plan_options = options.to_plan_options(info.duration_seconds);
     let container = decided
         .plan

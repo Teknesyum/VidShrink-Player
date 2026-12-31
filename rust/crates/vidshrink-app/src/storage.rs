@@ -21,12 +21,11 @@ pub fn now_unix_ms() -> u64 {
         .unwrap_or(0)
 }
 
-pub fn app_data_dir() -> PathBuf {
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-        && dir.join("portable.flag").is_file()
+pub fn resolve_app_data_dir(app_folder: Option<&Path>) -> PathBuf {
+    if let Some(dir) = app_folder
+        && vidshrink_update::paths::is_portable(dir)
     {
-        return dir.join("userdata");
+        return dir.join(vidshrink_update::paths::PORTABLE_FOLDER);
     }
     #[cfg(target_os = "windows")]
     {
@@ -55,6 +54,13 @@ pub fn app_data_dir() -> PathBuf {
     std::env::current_dir()
         .unwrap_or_else(|_| PathBuf::from("."))
         .join("vidshrink-data")
+}
+
+pub fn app_data_dir() -> PathBuf {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    resolve_app_data_dir(exe_dir.as_deref())
 }
 
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -123,6 +129,7 @@ pub struct AppSettings {
     pub theme_follow_system: bool,
     pub language: Option<String>,
     pub auto_update: bool,
+    pub fast_gpu: Option<bool>,
 }
 
 impl Default for AppSettings {
@@ -149,6 +156,7 @@ impl Default for AppSettings {
                 vidshrink_core::engine::codec::HostPlatform::current(),
             )
             .auto_update,
+            fast_gpu: None,
         }
     }
 }
@@ -583,6 +591,7 @@ mod tests {
             theme_follow_system: false,
             language: Some("tr".to_string()),
             auto_update: false,
+            fast_gpu: Some(true),
         };
         s.save_to(&dir).expect("save");
         let loaded = AppSettings::load_from(&dir);
@@ -682,5 +691,32 @@ mod tests {
         assert_eq!(h.recent_entries("istanbul", 10).len(), 1);
         assert_eq!(h.recent_entries("ıstanbul_çay", 10).len(), 1);
         assert_eq!(fold_search_tr("Iİıi"), "iiii");
+    }
+
+    #[test]
+    fn portable_mode_uses_vidshrink_portable_marker_not_portable_flag() {
+        let dir = std::env::temp_dir().join(format!(
+            "vidshrink-portable-test-{}-{}",
+            std::process::id(),
+            now_unix_ms()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+
+        fs::write(dir.join("portable.flag"), b"").expect("write legacy flag");
+        assert_ne!(
+            resolve_app_data_dir(Some(&dir)),
+            dir.join(vidshrink_update::paths::PORTABLE_FOLDER)
+        );
+        assert_ne!(resolve_app_data_dir(Some(&dir)), dir.join("userdata"));
+
+        fs::write(dir.join(vidshrink_update::paths::PORTABLE_MARKER), b"")
+            .expect("write portable marker");
+        assert_eq!(
+            resolve_app_data_dir(Some(&dir)),
+            dir.join(vidshrink_update::paths::PORTABLE_FOLDER)
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
