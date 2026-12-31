@@ -8,7 +8,7 @@ use vidshrink_core::sayi::{bicim, yuvarla};
 
 use crate::exit;
 
-const MODES: [&str; 6] = ["hizli", "akilli", "tam", "fast", "smart", "full"];
+pub(crate) const MODES: [&str; 6] = ["hizli", "akilli", "tam", "fast", "smart", "full"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct EditRequest {

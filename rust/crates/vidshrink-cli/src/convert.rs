@@ -10,11 +10,11 @@ use vidshrink_core::engine::custom_arguments::{self, CustomArgumentProblem};
 use vidshrink_core::engine::intermediate;
 use vidshrink_core::engine::ticks::Ticks;
 
-const CONTAINERS: [&str; 20] = [
+pub(crate) const CONTAINERS: [&str; 20] = [
     "mp4", "mkv", "webm", "mov", "avi", "gif", "mp3", "m4a", "wav", "flac", "webp", "avif", "mxf",
     "png", "jpg", "opus", "ogg", "aiff", "ac3", "apng",
 ];
-const VIDEO_CODECS: [&str; 14] = [
+pub(crate) const VIDEO_CODECS: [&str; 14] = [
     "libx264",
     "libx265",
     "libvpx-vp9",
@@ -30,7 +30,7 @@ const VIDEO_CODECS: [&str; 14] = [
     "hevc_amf",
     "av1_amf",
 ];
-const AUDIO_CODECS: [&str; 8] = [
+pub(crate) const AUDIO_CODECS: [&str; 8] = [
     "aac",
     "libopus",
     "libmp3lame",

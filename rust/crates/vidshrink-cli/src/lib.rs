@@ -6,6 +6,7 @@ use vidshrink_core::engine::strategy::SpeedMode;
 use vidshrink_core::engine::streams::{OutputContainer, container_of, extension_of};
 use vidshrink_ffmpeg::attempts::EncodeResult;
 
+pub mod completion;
 pub mod convert;
 pub mod edit;
 pub mod external;
@@ -23,6 +24,7 @@ Kullanım:
   vidshrink izle <klasör> --cikti <klasör> --hedef <MB> [seçenekler]
   vidshrink donustur <dosya> [seçenekler]
   vidshrink teslim <proje> [seçenekler]
+  vidshrink tamamlama <bash|zsh|fish|powershell>
   vidshrink --gunluk
   vidshrink --surum
 

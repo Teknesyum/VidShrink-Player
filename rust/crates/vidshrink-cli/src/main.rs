@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf, absolute};
 use std::process::ExitCode;
 use std::time::Instant;
 
+use vidshrink_cli::completion;
 use vidshrink_cli::convert::{self, ConvertRequest};
 use vidshrink_cli::edit::{self, EditRequest};
 use vidshrink_cli::external;
@@ -51,6 +52,7 @@ enum Job {
     Edit(EditRequest),
     Watch(WatchRequest),
     Profiles(ProfilesRequest),
+    Completion(completion::Shell),
     Log,
 }
 
@@ -70,6 +72,7 @@ fn read(args: &[String]) -> Result<Job, String> {
         Some("profiller" | "presets" | "--profiller" | "--presets") => {
             profiles::parse(&args[1..]).map(Job::Profiles)
         }
+        Some("tamamlama" | "completion") => completion::parse(&args[1..]).map(Job::Completion),
         Some("izle" | "watch") => watch::parse(&args[1..]).map(Job::Watch),
         _ => parse(args).map(Job::Shrink),
     }
@@ -110,6 +113,10 @@ fn main() -> ExitCode {
         Job::Edit(request) => deliver(request, &cancel),
         Job::Watch(request) => watch_folder(request, &cancel),
         Job::Profiles(request) => show_profiles(request),
+        Job::Completion(shell) => {
+            print!("{}", completion::script(*shell));
+            Ok(exit::IN_BAND)
+        }
         Job::Log => Ok(show_log()),
     };
     let code = outcome.unwrap_or_else(|message| {
