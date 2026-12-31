@@ -14,6 +14,9 @@ on:
       - "tools/rust-paket/*.sh"
       - "install-vidshrink.sh"
       - "macos-app-bundle.sh"
+      - "rust/crates/vidshrink-update/src/bundle.rs"
+      - "rust/crates/vidshrink-update/src/mac.rs"
+      - "rust/crates/vidshrink-update/tests/paket.rs"
 
 concurrency:
   group: ${{ github.workflow }}-unix-${{ github.ref }}
@@ -56,6 +59,10 @@ jobs:
           rustup toolchain install --profile minimal
           rustup target add ${{ matrix.hedef }}
           cargo build --release --locked --target ${{ matrix.hedef }} -p vidshrink-app -p vidshrink-cli
+      - name: Kendini guncelleme testleri
+        if: matrix.rid == 'osx-arm64'
+        working-directory: rust
+        run: cargo test --locked -p vidshrink-update
       - name: Paketle
         run: bash tools/rust-paket/Paketle.sh "$SURUM" ${{ matrix.rid }} rust/target/${{ matrix.hedef }}/release "$RUNNER_TEMP/cikti" "$GITHUB_SHA"
       - uses: actions/upload-artifact@v4

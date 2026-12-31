@@ -1,3 +1,4 @@
+pub mod bundle;
 pub mod files;
 #[cfg(windows)]
 pub mod gate;
@@ -8,6 +9,8 @@ pub mod install;
 pub mod launch;
 pub mod leftovers;
 pub mod lock;
+#[cfg(target_os = "macos")]
+pub mod mac;
 #[cfg(windows)]
 mod mutex;
 pub mod paths;

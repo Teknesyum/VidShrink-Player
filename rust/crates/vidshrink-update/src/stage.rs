@@ -176,7 +176,15 @@ fn prepare(
     };
     let mut seal = HashCache::open(&staged.folder.join(STAGE_HASHES));
     if staged.first_mismatch(&mut seal)?.is_some() {
-        let package = fetch_package(&mut request, &staged.folder, report)?;
+        let package = fetch_package(
+            request.source,
+            &names::package(request.rid),
+            &names::checksums(request.rid),
+            &staged.folder,
+            request.throttle.as_mut(),
+            request.cancel,
+            report,
+        )?;
         let unpacked = unpack(&package, &staged, &mut seal, request.cancel, report);
         let _ = seal.save();
         unpacked?;
@@ -241,26 +249,27 @@ pub fn parse_checksums(text: &str) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn fetch_package(
-    request: &mut Request<'_>,
+pub(crate) fn fetch_package(
+    source: &Source,
+    name: &str,
+    checksums: &str,
     folder: &Path,
+    mut throttle: Option<&mut Throttle>,
+    cancel: &AtomicBool,
     report: &mut dyn FnMut(Progress),
 ) -> Result<PathBuf, StageError> {
-    let name = names::package(request.rid);
-    let expected = request
-        .source
-        .text(&names::checksums(request.rid))?
-        .and_then(|text| parse_checksums(&text).remove(&name))
-        .ok_or_else(|| StageError::NoPackage(name.clone()))?;
+    let expected = source
+        .text(checksums)?
+        .and_then(|text| parse_checksums(&text).remove(name))
+        .ok_or_else(|| StageError::NoPackage(name.to_owned()))?;
     let path = folder.join(format!("{name}.download"));
     if hash_file(&path).is_ok_and(|hash| hash == expected) {
         return Ok(path);
     }
     let have = fs::metadata(&path).map_or(0, |info| info.len());
-    let mut download = request
-        .source
-        .open(&name, have)?
-        .ok_or_else(|| StageError::NoPackage(name.clone()))?;
+    let mut download = source
+        .open(name, have)?
+        .ok_or_else(|| StageError::NoPackage(name.to_owned()))?;
     let mut output = if download.start > 0 {
         File::options().append(true).open(&path)?
     } else {
@@ -273,7 +282,7 @@ fn fetch_package(
             received,
             length: download.length,
         });
-        if request.cancel.load(Ordering::Relaxed) {
+        if cancel.load(Ordering::Relaxed) {
             return Err(StageError::Cancelled);
         }
         let count = match download.reader.read(&mut buffer) {
@@ -284,8 +293,8 @@ fn fetch_package(
         };
         output.write_all(&buffer[..count])?;
         received += count as u64;
-        if let Some(throttle) = &mut request.throttle {
-            throttle.pace(count as u64, request.cancel);
+        if let Some(throttle) = throttle.as_mut() {
+            throttle.pace(count as u64, cancel);
         }
     }
     drop(output);
@@ -294,7 +303,7 @@ fn fetch_package(
     }
     if hash_file(&path)? != expected {
         fs::remove_file(&path)?;
-        return Err(StageError::PackageHash(name));
+        return Err(StageError::PackageHash(name.to_owned()));
     }
     Ok(path)
 }
