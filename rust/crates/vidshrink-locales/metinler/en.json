@@ -554,5 +554,11 @@
   "rust.ui.shrink_request.not_number": "The shrink target is not a valid number.",
   "rust.ui.shrink_request.not_positive": "The shrink target must be greater than zero.",
   "rust.ui.shrink_request.not_in_quick_list": "The shrink target is not in the quick targets list.",
-  "rust.ui.shrink_request.no_path": "The file to shrink could not be found."
+  "rust.ui.shrink_request.no_path": "The file to shrink could not be found.",
+  "rust.ui.qsearch.run": "Measured quality search",
+  "rust.ui.qsearch.cancel": "Cancel search",
+  "rust.ui.qsearch.running": "Round {0}: measuring {1} MB...",
+  "rust.ui.qsearch.done": "Target found: {0} MB (VMAF {1})",
+  "rust.ui.qsearch.skipped": "Measured quality search is not needed for this clip or VMAF is unavailable.",
+  "rust.ui.share.selected": "Selected target: {0} · Limit: {1} · {2}"
 }

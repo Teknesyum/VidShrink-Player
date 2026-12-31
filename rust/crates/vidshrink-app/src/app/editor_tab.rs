@@ -995,10 +995,178 @@ impl VidShrinkApp {
             .child(transport)
             .child(export_bar)
             .child(timeline_dock)
+            .when(!self.editor.timeline.clips().is_empty(), |col| {
+                col.child(self.render_color_match_bar(cx))
+            })
             .when(!self.remux_rows.is_empty(), |col| {
                 col.child(self.render_remux_dock(cx))
             })
             .into_any_element()
+    }
+
+    fn poll_color_match_worker(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(120))
+                    .await;
+                let keep = this
+                    .update(cx, |app, cx| {
+                        let status = app.color_match_handle.as_ref().map(|h| h.snapshot());
+                        if let Some(st) = status {
+                            let running = matches!(st, ColorMatchStatus::Running);
+                            match st {
+                                ColorMatchStatus::Running => {}
+                                ColorMatchStatus::Done(res) => match *res {
+                                    ColorMatchResult::Reference { clip_index, stats } => {
+                                        app.color_match_reference = Some((stats, clip_index + 1));
+                                        app.color_match_status = Some(crate::i18n::tr_fmt(
+                                            "editor.clip.match.ready",
+                                            &[&(clip_index + 1).to_string()],
+                                        ));
+                                    }
+                                    ColorMatchResult::Matched {
+                                        clip_index,
+                                        effects,
+                                    } => {
+                                        let ref_num =
+                                            app.color_match_reference.map_or(1, |(_, n)| n);
+                                        if app
+                                            .editor
+                                            .timeline
+                                            .set_effects(&[clip_index], |_| (*effects).clone())
+                                            .unwrap_or(false)
+                                        {
+                                            app.editor.mark_dirty();
+                                            let _ = app.editor.rebuild_preview(false);
+                                            app.color_match_status = Some(crate::i18n::tr_fmt(
+                                                "editor.clip.match.done",
+                                                &["1", &ref_num.to_string()],
+                                            ));
+                                        }
+                                    }
+                                },
+                                ColorMatchStatus::Failed => {
+                                    app.color_match_status =
+                                        Some(crate::i18n::tr("editor.clip.match.failed"));
+                                }
+                                ColorMatchStatus::Canceled => {}
+                            }
+                            if !running {
+                                app.color_match_handle = None;
+                            }
+                            cx.notify();
+                            running
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn render_color_match_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let pal = palette();
+        let busy = self.color_match_handle.is_some();
+        let has_ref = self.color_match_reference.is_some();
+        let has_match = self
+            .editor
+            .timeline
+            .clips()
+            .get(self.editor.selected_clip)
+            .is_some_and(|c| c.effects.has_match());
+
+        let mut bar = div()
+            .p(px(tema::SPACE_2))
+            .rounded(px(tema::RADIUS))
+            .bg(pal.panel.to_hsla())
+            .border_1()
+            .border_color(pal.border_default.to_hsla())
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(tema::SPACE_2))
+            .child(action_button(
+                "ed-match-ref",
+                crate::i18n::tr("editor.clip.match.reference"),
+                has_ref,
+                cx.listener(|this, _, _, cx| {
+                    let idx = this.editor.selected_clip;
+                    if let Some(clip) = this.editor.timeline.clips().get(idx).cloned() {
+                        if let Some(prev) = this.color_match_handle.take() {
+                            prev.cancel();
+                        }
+                        this.color_match_handle = Some(ColorMatchHandle::start_reference(
+                            this.editor.sources.clone(),
+                            clip,
+                            idx,
+                        ));
+                        this.poll_color_match_worker(cx);
+                        cx.notify();
+                    }
+                }),
+            ))
+            .when(has_ref && !busy, |row| {
+                row.child(action_button(
+                    "ed-match-apply",
+                    crate::i18n::tr("editor.clip.match.apply"),
+                    true,
+                    cx.listener(|this, _, _, cx| {
+                        let idx = this.editor.selected_clip;
+                        if let (Some(clip), Some((reference, _))) = (
+                            this.editor.timeline.clips().get(idx).cloned(),
+                            this.color_match_reference,
+                        ) {
+                            if let Some(prev) = this.color_match_handle.take() {
+                                prev.cancel();
+                            }
+                            this.color_match_handle = Some(ColorMatchHandle::start_match(
+                                this.editor.sources.clone(),
+                                clip,
+                                idx,
+                                reference,
+                            ));
+                            this.poll_color_match_worker(cx);
+                            cx.notify();
+                        }
+                    }),
+                ))
+            })
+            .when(has_match, |row| {
+                row.child(action_button(
+                    "ed-match-clear",
+                    crate::i18n::tr("editor.clip.match.clear"),
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        let idx = this.editor.selected_clip;
+                        if this
+                            .editor
+                            .timeline
+                            .set_effects(&[idx], |e| e.without_match())
+                            .unwrap_or(false)
+                        {
+                            this.editor.mark_dirty();
+                            let _ = this.editor.rebuild_preview(false);
+                            cx.notify();
+                        }
+                    }),
+                ))
+            });
+        if let Some(ref msg) = self.color_match_status {
+            bar = bar.child(
+                div()
+                    .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                    .text_color(pal.text_muted.to_hsla())
+                    .child(SharedString::from(msg.clone())),
+            );
+        }
+        bar.into_any_element()
     }
 
     fn poll_remux_worker(&mut self, cx: &mut Context<Self>) {

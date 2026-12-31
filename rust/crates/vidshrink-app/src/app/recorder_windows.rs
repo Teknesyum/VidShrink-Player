@@ -1,7 +1,21 @@
 use super::*;
 use gpui::{WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, size};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
+
+static SHARED_UI_SCALE_BITS: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
+
+pub(super) fn set_shared_ui_scale(scale: f32) {
+    SHARED_UI_SCALE_BITS.store(scale.clamp(0.85, 2.00).to_bits(), Ordering::Release);
+}
+
+pub(super) fn shared_ui_scale() -> f32 {
+    f32::from_bits(SHARED_UI_SCALE_BITS.load(Ordering::Acquire)).clamp(0.85, 2.00)
+}
+
+fn apply_window_ui_scale(window: &mut Window) {
+    window.set_rem_size(px(16.0 * shared_ui_scale()));
+}
 use vidshrink_recorder::input::{Button, Point as RecPoint};
 use vidshrink_recorder::region::{self, Grip, snap};
 use vidshrink_recorder::{RecorderRegion, ScreenBounds};
@@ -88,6 +102,7 @@ impl RecorderMiniWindow {
 
 impl Render for RecorderMiniWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        apply_window_ui_scale(window);
         if !self.initialized {
             self.initialized = true;
             set_window_topmost(window, false);
@@ -359,6 +374,7 @@ impl RecorderPrompterWindow {
 
 impl Render for RecorderPrompterWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        apply_window_ui_scale(window);
         if !self.initialized {
             self.initialized = true;
             set_window_topmost(window, false);
@@ -678,6 +694,7 @@ impl InputOverlayWindow {
 
 impl Render for InputOverlayWindow {
     fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        apply_window_ui_scale(window);
         if !self.initialized {
             self.initialized = true;
             set_window_topmost(window, true);
@@ -1177,6 +1194,7 @@ impl RegionEditorWindow {
 
 impl Render for RegionEditorWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        apply_window_ui_scale(window);
         let pal = palette();
         let scale = window.scale_factor().max(0.5);
         let to_local_x = |px_val: i32| (px_val - self.screen.x) as f32 / scale;
@@ -1594,6 +1612,7 @@ impl SketchOverlayWindow {
 
 impl Render for SketchOverlayWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        apply_window_ui_scale(window);
         let snap = self
             .shared
             .lock()
@@ -1912,6 +1931,7 @@ impl SketchToolbarWindow {
 
 impl Render for SketchToolbarWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        apply_window_ui_scale(window);
         if !self.initialized {
             self.initialized = true;
             self.capture_excluded = exclude_gpui_window_from_capture(window);
@@ -2183,6 +2203,7 @@ impl MagnifierWindow {
 
 impl Render for MagnifierWindow {
     fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        apply_window_ui_scale(window);
         if !self.initialized {
             self.initialized = true;
             set_window_topmost(window, true);
@@ -2313,5 +2334,16 @@ mod tests {
         assert!(!st.open);
         assert!(!st.draw_active);
         assert!(st.should_close);
+    }
+
+    #[test]
+    fn shared_ui_scale_clamps_to_supported_range() {
+        set_shared_ui_scale(2.5);
+        assert!((shared_ui_scale() - 2.0).abs() < 1e-4);
+        set_shared_ui_scale(0.5);
+        assert!((shared_ui_scale() - 0.85).abs() < 1e-4);
+        set_shared_ui_scale(1.5);
+        assert!((shared_ui_scale() - 1.5).abs() < 1e-4);
+        set_shared_ui_scale(1.0);
     }
 }
