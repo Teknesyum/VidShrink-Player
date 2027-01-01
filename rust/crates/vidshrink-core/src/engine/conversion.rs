@@ -303,7 +303,7 @@ pub fn default_audio_codec(container: &str) -> Option<&'static str> {
     })
 }
 
-fn audio_only_container(container: &str) -> bool {
+pub fn audio_only_container(container: &str) -> bool {
     matches!(
         container,
         "mp3" | "m4a" | "wav" | "flac" | "opus" | "ogg" | "aiff" | "ac3"

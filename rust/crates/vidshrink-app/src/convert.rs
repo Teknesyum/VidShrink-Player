@@ -11,11 +11,14 @@ use vidshrink_core::engine::codec::crf_range;
 use vidshrink_core::engine::conversion::{
     self, ConversionPlan, ConversionQualityMode, default_audio_codec,
 };
+use vidshrink_core::engine::filters::BURN_FILTER_NAME;
 use vidshrink_core::engine::intermediate;
 use vidshrink_core::engine::presets::{CONVERSION_USER_FILE, ConversionPreset, NO_AUDIO};
 use vidshrink_core::engine::queue::{JournalJob, clamp_parallel};
 use vidshrink_core::engine::retry::megabytes;
+use vidshrink_core::engine::streams::{is_image_subtitle, is_text_subtitle};
 use vidshrink_core::json::Json;
+use vidshrink_core::media::StreamKind;
 use vidshrink_ffmpeg::attempts::EncodeError;
 use vidshrink_ffmpeg::capabilities::Capabilities;
 use vidshrink_ffmpeg::command::EncodeProgress;
@@ -64,6 +67,48 @@ pub const CONVERT_AUDIO_CODECS: [(Option<&str>, &str); 7] = [
     (None, "rust.ui.common.no_audio"),
 ];
 
+pub const BURN_SIZES: [i32; 8] = [12, 16, 20, 24, 28, 32, 40, 48];
+
+pub const BURN_COLORS: [(&str, &str); 4] = [
+    ("FFFFFF", "main.subtitles.style.color.white"),
+    ("FFFF00", "main.subtitles.style.color.yellow"),
+    ("00FFFF", "main.subtitles.style.color.cyan"),
+    ("00FF00", "main.subtitles.style.color.green"),
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubtitleChoice {
+    pub ordinal: i32,
+    pub label: String,
+    pub text: bool,
+    pub burnable: bool,
+}
+
+pub fn subtitle_choices(info: &MediaInfo, text_burn: bool) -> Vec<SubtitleChoice> {
+    info.streams
+        .iter()
+        .filter(|s| s.kind == StreamKind::Subtitle)
+        .zip(0..)
+        .map(|(s, ordinal)| {
+            let text = is_text_subtitle(&s.codec);
+            let number = ordinal + 1;
+            SubtitleChoice {
+                ordinal,
+                label: match s.title.as_ref().or(s.language.as_ref()) {
+                    Some(name) => format!("#{number} {name}"),
+                    None => format!("#{number}"),
+                },
+                text,
+                burnable: if text {
+                    text_burn
+                } else {
+                    is_image_subtitle(&s.codec)
+                },
+            }
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ConvertUiOptions {
@@ -74,6 +119,12 @@ pub struct ConvertUiOptions {
     pub crf: i32,
     pub video_bitrate_k: i32,
     pub audio_bitrate_k: i32,
+    pub subtitle_tracks: Option<Vec<i32>>,
+    pub burn_subtitle: Option<i32>,
+    pub burn_font: Option<String>,
+    pub burn_font_size: Option<i32>,
+    pub burn_color: Option<String>,
+    pub burn_box: bool,
 }
 
 impl Default for ConvertUiOptions {
@@ -86,11 +137,54 @@ impl Default for ConvertUiOptions {
             crf: 23,
             video_bitrate_k: 2500,
             audio_bitrate_k: 128,
+            subtitle_tracks: None,
+            burn_subtitle: None,
+            burn_font: None,
+            burn_font_size: None,
+            burn_color: None,
+            burn_box: false,
         }
     }
 }
 
 impl ConvertUiOptions {
+    pub fn without_source_choices(&self) -> Self {
+        Self {
+            subtitle_tracks: None,
+            burn_subtitle: None,
+            burn_font: None,
+            burn_font_size: None,
+            burn_color: None,
+            burn_box: false,
+            ..self.clone()
+        }
+    }
+
+    pub fn apply_preset(&mut self, preset: &ConversionPreset) {
+        *self = Self {
+            subtitle_tracks: self.subtitle_tracks.take(),
+            burn_subtitle: self.burn_subtitle,
+            burn_font: self.burn_font.take(),
+            burn_font_size: self.burn_font_size,
+            burn_color: self.burn_color.take(),
+            burn_box: self.burn_box,
+            ..Self::from_preset(preset)
+        };
+    }
+
+    pub fn carries_subtitle(&self, ordinal: i32) -> bool {
+        self.subtitle_tracks
+            .as_ref()
+            .is_none_or(|tracks| tracks.contains(&ordinal))
+    }
+
+    pub fn toggle_subtitle(&mut self, ordinal: i32, count: i32) {
+        let kept: Vec<i32> = (0..count)
+            .filter(|i| self.carries_subtitle(*i) != (*i == ordinal))
+            .collect();
+        self.subtitle_tracks = (kept.len() as i32 != count).then_some(kept);
+    }
+
     pub fn select_container(&mut self, container: &str) {
         self.container = container.to_string();
         if let Some(fixed) = default_audio_codec(container) {
@@ -154,6 +248,14 @@ impl ConvertUiOptions {
             video_bitrate_k: self.video_bitrate_k,
             audio_codec,
             audio_bitrate_k: self.audio_bitrate_k,
+            subtitle_tracks: self.subtitle_tracks.clone(),
+            burn_subtitle: self
+                .burn_subtitle
+                .filter(|_| !conversion::audio_only_container(&self.container)),
+            burn_font: self.burn_font.clone(),
+            burn_font_size: self.burn_font_size,
+            burn_color: self.burn_color.clone(),
+            burn_box: self.burn_box,
             ..ConversionPlan::default()
         }
     }
@@ -180,6 +282,7 @@ impl ConvertUiOptions {
                 2500
             },
             audio_bitrate_k: preset.audio_bitrate_k.max(32),
+            ..Self::default()
         };
         opts.clamp_crf();
         opts
@@ -211,6 +314,7 @@ pub struct ConvertSourceInfo {
     pub path: PathBuf,
     pub info: MediaInfo,
     pub size_mb: f64,
+    pub text_burn: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -588,10 +692,17 @@ pub fn probe_convert_source(input_path: &Path) -> Result<ConvertSourceInfo, Stri
     let size_mb = std::fs::metadata(&input)
         .map(|m| megabytes(m.len()))
         .unwrap_or(0.0);
+    let has_text = info
+        .streams
+        .iter()
+        .any(|s| s.kind == StreamKind::Subtitle && is_text_subtitle(&s.codec));
+    let text_burn = !has_text
+        || Capabilities::load(&tools, &cancel).map_or(true, |c| c.has_filter(BURN_FILTER_NAME));
     Ok(ConvertSourceInfo {
         path: input,
         info,
         size_mb,
+        text_burn,
     })
 }
 
@@ -962,6 +1073,100 @@ mod tests {
             source_len
         );
         assert!(!has_partial_files(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preset_keeps_source_choices_and_other_files_drop_them() {
+        let mut opts = ConvertUiOptions {
+            burn_subtitle: Some(1),
+            burn_color: Some("FFFF00".to_string()),
+            burn_box: true,
+            ..ConvertUiOptions::default()
+        };
+        opts.toggle_subtitle(0, 2);
+        assert_eq!(opts.subtitle_tracks, Some(vec![1]));
+        let mut preset = opts.to_preset("x".to_string(), "x".to_string());
+        preset.container = "mkv".to_string();
+        opts.apply_preset(&preset);
+        assert_eq!(opts.container, "mkv");
+        assert_eq!(opts.burn_subtitle, Some(1));
+        assert_eq!(opts.subtitle_tracks, Some(vec![1]));
+        let plan = opts.to_plan();
+        assert_eq!(plan.burn_subtitle, Some(1));
+        assert_eq!(plan.burn_color.as_deref(), Some("FFFF00"));
+        assert!(plan.burn_box);
+
+        let other = opts.without_source_choices();
+        assert_eq!(other.container, "mkv");
+        assert_eq!(other.subtitle_tracks, None);
+        assert_eq!(other.to_plan().burn_subtitle, None);
+
+        opts.toggle_subtitle(0, 2);
+        assert_eq!(opts.subtitle_tracks, None);
+        opts.select_container("mp3");
+        assert_eq!(opts.to_plan().burn_subtitle, None);
+    }
+
+    fn brightest_pixel(ffmpeg: &Path, video: &Path) -> u8 {
+        let out = ProcessCommand::new(ffmpeg)
+            .args(["-v", "error", "-ss", "1", "-i"])
+            .arg(video)
+            .args(["-frames:v", "1", "-pix_fmt", "gray", "-f", "rawvideo", "-"])
+            .output()
+            .expect("kare okunur");
+        out.stdout.into_iter().max().expect("kare boş değil")
+    }
+
+    #[test]
+    fn burned_subtitle_reaches_the_picture() {
+        let Ok(tools) = Tools::locate(None) else {
+            eprintln!("SKIPPED: ffmpeg/ffprobe bulunamadı");
+            return;
+        };
+        let dir = temp_dir("burn");
+        let srt = dir.join("yazi.srt");
+        std::fs::write(&srt, "1\n00:00:00,000 --> 00:00:03,000\nMERHABA\n").expect("srt");
+        let input = dir.join("kara.mkv");
+        let made = ProcessCommand::new(&tools.ffmpeg)
+            .args(["-y", "-v", "error", "-f", "lavfi", "-i"])
+            .arg("color=black:size=320x180:rate=10:duration=3")
+            .arg("-i")
+            .arg(&srt)
+            .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:s", "srt"])
+            .arg(&input)
+            .status()
+            .is_ok_and(|s| s.success());
+        let source = probe_convert_source(&input);
+        if !made || !source.as_ref().is_ok_and(|s| s.text_burn) {
+            eprintln!("SKIPPED: altyazılı örnek üretilemedi ya da subtitles süzgeci yok");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        let source = source.expect("kaynak");
+        let choices = subtitle_choices(&source.info, source.text_burn);
+        assert_eq!(choices.len(), 1);
+        assert!(choices[0].text && choices[0].burnable);
+        assert!(!subtitle_choices(&source.info, false)[0].burnable);
+
+        let cancel = Cancel::default();
+        let run = |burn: Option<i32>| {
+            let state = Arc::new(Mutex::new(ConvertJobState::default()));
+            let opts = ConvertUiOptions {
+                burn_subtitle: burn,
+                ..ConvertUiOptions::default()
+            };
+            let outcome = run_convert(&input, &opts, &cancel, &state);
+            assert_eq!(
+                outcome.status,
+                ConvertStatus::Completed,
+                "{:?}",
+                outcome.message
+            );
+            brightest_pixel(&tools.ffmpeg, &outcome.output_path.expect("çıktı"))
+        };
+        assert!(run(None) < 60);
+        assert!(run(Some(0)) > 180);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

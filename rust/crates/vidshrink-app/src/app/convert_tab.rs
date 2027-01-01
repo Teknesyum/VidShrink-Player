@@ -1,9 +1,11 @@
 use super::*;
 use crate::convert::{
-    CONVERT_AUDIO_CODECS, CONVERT_CONTAINERS, CONVERT_VIDEO_CODECS, ConvertHandle, ConvertStatus,
-    ConvertUiOptions, delete_conversion_preset, probe_convert_source, save_conversion_preset,
+    BURN_COLORS, BURN_SIZES, CONVERT_AUDIO_CODECS, CONVERT_CONTAINERS, CONVERT_VIDEO_CODECS,
+    ConvertHandle, ConvertStatus, ConvertUiOptions, delete_conversion_preset, probe_convert_source,
+    save_conversion_preset, subtitle_choices,
 };
 use vidshrink_core::engine::conversion::{self, default_audio_codec};
+use vidshrink_core::engine::filters::BURN_FONT_CHOICES;
 
 impl VidShrinkApp {
     pub(super) fn open_convert_dialog(&mut self, cx: &mut Context<Self>) {
@@ -23,8 +25,9 @@ impl VidShrinkApp {
                             app.set_convert_source(first, cx);
                         }
                     } else {
+                        let options = app.convert_options.without_source_choices();
                         for p in paths {
-                            app.convert_queue.enqueue(p, app.convert_options.clone());
+                            app.convert_queue.enqueue(p, options.clone());
                         }
                         app.status_line = crate::i18n::tr("rust.ui.convert_tab.t222");
                         cx.notify();
@@ -95,6 +98,7 @@ impl VidShrinkApp {
             cx.notify();
             return;
         }
+        self.convert_options = self.convert_options.without_source_choices();
         self.convert_input = Some(path.clone());
         self.convert_source = None;
         self.convert_probe_error = None;
@@ -163,6 +167,150 @@ impl VidShrinkApp {
             self.status_line = crate::i18n::tr("rust.ui.convert_tab.t230");
             cx.notify();
         }
+    }
+
+    fn render_convert_subtitles(
+        &self,
+        plan: &conversion::ConversionPlan,
+        running: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let source = self.convert_source.as_ref()?;
+        let choices = subtitle_choices(&source.info, source.text_burn);
+        if choices.is_empty() {
+            return None;
+        }
+        let pal = palette();
+        let count = choices.len() as i32;
+        let options = &self.convert_options;
+        let heading = |key: &str| {
+            div()
+                .text_size(sp(tema::FONT_SIZE_1 - 1.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(pal.text_muted.to_hsla())
+                .child(crate::i18n::tr(key))
+        };
+        let row = || div().flex().flex_row().flex_wrap().gap(px(tema::SPACE_1));
+        let group = |key: &str, content: gpui::Div| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(tema::SPACE_1))
+                .child(heading(key))
+                .child(content)
+        };
+        let app = cx.entity();
+        let set = |change: Box<dyn Fn(&mut ConvertUiOptions)>| {
+            let app = app.clone();
+            move |_: &ClickEvent, _: &mut Window, cx: &mut gpui::App| {
+                if !running {
+                    app.update(cx, |this, cx| {
+                        change(&mut this.convert_options);
+                        cx.notify();
+                    });
+                }
+            }
+        };
+
+        let mut section = div().flex().flex_col().gap(px(tema::SPACE_2));
+        if conversion::subtitle_container(plan).is_some() {
+            let mut tracks = row();
+            for choice in &choices {
+                let ordinal = choice.ordinal;
+                tracks = tracks.child(action_button(
+                    ("conv-sub-track", ordinal as usize),
+                    choice.label.clone(),
+                    options.carries_subtitle(ordinal),
+                    set(Box::new(move |o| o.toggle_subtitle(ordinal, count))),
+                ));
+            }
+            section = section.child(group("main.convert.subtitles", tracks));
+        }
+
+        let mut burn = row().child(action_button(
+            "conv-burn-off",
+            crate::i18n::tr("main.subtitles.burn.off"),
+            options.burn_subtitle.is_none(),
+            set(Box::new(|o| o.burn_subtitle = None)),
+        ));
+        for choice in choices.iter().filter(|c| c.burnable) {
+            let (ordinal, text) = (choice.ordinal, choice.text);
+            burn = burn.child(action_button(
+                ("conv-burn", ordinal as usize),
+                choice.label.clone(),
+                options.burn_subtitle == Some(ordinal),
+                set(Box::new(move |o| {
+                    o.burn_subtitle = Some(ordinal);
+                    if !text {
+                        o.burn_font = None;
+                        o.burn_font_size = None;
+                        o.burn_color = None;
+                        o.burn_box = false;
+                    }
+                })),
+            ));
+        }
+        section = section.child(group("main.subtitles.burn", burn));
+
+        let burns_text = choices
+            .iter()
+            .any(|c| c.text && options.burn_subtitle == Some(c.ordinal));
+        if burns_text {
+            let default = || crate::i18n::tr("main.subtitles.style.default");
+            let mut fonts = row().child(action_button(
+                "conv-burn-font-default",
+                default(),
+                options.burn_font.is_none(),
+                set(Box::new(|o| o.burn_font = None)),
+            ));
+            for (idx, font) in BURN_FONT_CHOICES.into_iter().enumerate() {
+                fonts = fonts.child(action_button(
+                    ("conv-burn-font", idx),
+                    font,
+                    options.burn_font.as_deref() == Some(font),
+                    set(Box::new(move |o| o.burn_font = Some(font.to_string()))),
+                ));
+            }
+            let mut sizes = row().child(action_button(
+                "conv-burn-size-default",
+                default(),
+                options.burn_font_size.is_none(),
+                set(Box::new(|o| o.burn_font_size = None)),
+            ));
+            for (idx, size) in BURN_SIZES.into_iter().enumerate() {
+                sizes = sizes.child(action_button(
+                    ("conv-burn-size", idx),
+                    size.to_string(),
+                    options.burn_font_size == Some(size),
+                    set(Box::new(move |o| o.burn_font_size = Some(size))),
+                ));
+            }
+            let mut colors = row().child(action_button(
+                "conv-burn-color-default",
+                default(),
+                options.burn_color.is_none(),
+                set(Box::new(|o| o.burn_color = None)),
+            ));
+            for (idx, (color, key)) in BURN_COLORS.into_iter().enumerate() {
+                colors = colors.child(action_button(
+                    ("conv-burn-color", idx),
+                    crate::i18n::tr(key),
+                    options.burn_color.as_deref() == Some(color),
+                    set(Box::new(move |o| o.burn_color = Some(color.to_string()))),
+                ));
+            }
+            section = section
+                .child(group("main.subtitles.style.font", fonts))
+                .child(group("main.subtitles.style.size", sizes))
+                .child(group("main.subtitles.style.color", colors))
+                .child(row().child(action_button(
+                    "conv-burn-box",
+                    crate::i18n::tr("main.subtitles.style.box"),
+                    options.burn_box,
+                    set(Box::new(|o| o.burn_box = !o.burn_box)),
+                )));
+        }
+        Some(section.into_any_element())
     }
 
     pub(super) fn render_convert_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -371,7 +519,7 @@ impl VidShrinkApp {
                             .text_color(pal.text_body.to_hsla())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if !running {
-                                    this.convert_options = ConvertUiOptions::from_preset(&p_apply);
+                                    this.convert_options.apply_preset(&p_apply);
                                     this.status_line = crate::i18n::tr_fmt(
                                         "rust.ui.convert_tab.t218",
                                         &[p_apply.name.as_deref().unwrap_or(&p_apply.container)],
@@ -611,6 +759,12 @@ impl VidShrinkApp {
                     )
                     .child(audio_codec_row),
             );
+        }
+
+        if !plan.audio_only()
+            && let Some(section) = self.render_convert_subtitles(&plan, running, cx)
+        {
+            card = card.child(section);
         }
 
         if !validation_errors.is_empty() {
@@ -1007,8 +1161,9 @@ impl VidShrinkApp {
                         this.set_convert_source(first, cx);
                     }
                 } else if !dropped.is_empty() {
+                    let options = this.convert_options.without_source_choices();
                     for p in dropped {
-                        this.convert_queue.enqueue(p, this.convert_options.clone());
+                        this.convert_queue.enqueue(p, options.clone());
                     }
                     this.status_line = crate::i18n::tr("rust.ui.convert_tab.t258");
                     cx.notify();
