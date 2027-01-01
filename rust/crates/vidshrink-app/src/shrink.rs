@@ -14,6 +14,10 @@ use vidshrink_core::engine::plan::{
     AudioChannelOverride, CodecPreference, EncodeMode, EncodePriority, EncoderPathOverride,
     HdrPolicy, Intent,
 };
+use vidshrink_core::engine::presets::{
+    self, NoteOutcome, NoteReason, PresetError, PresetFileError, PresetKind, PresetProfile,
+    Translation, USER_FILE,
+};
 use vidshrink_core::engine::retry::{TrimPlan, TrimSide, megabytes};
 use vidshrink_core::engine::scenes::Scene;
 use vidshrink_core::engine::strategy::{CompressionRegime, SpeedMode};
@@ -25,11 +29,13 @@ use vidshrink_ffmpeg::capabilities::Capabilities;
 use vidshrink_ffmpeg::command::EncodeProgress;
 use vidshrink_ffmpeg::disk;
 use vidshrink_ffmpeg::measure::{MeasureStage, Meter, scene_seconds};
+use vidshrink_ffmpeg::preset_files::{self, PresetStoreError};
 use vidshrink_ffmpeg::probe_media;
 use vidshrink_ffmpeg::probes::resolve_filters;
 use vidshrink_ffmpeg::runner::{RunOptions, Runner};
 use vidshrink_ffmpeg::tools::{Cancel, Tools};
 use vidshrink_ffmpeg::trimmer;
+use vidshrink_ffmpeg::watch::{QueueWatch, SHORT_PATH_LENGTH, mark_own, shorten};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ShrinkCodec {
@@ -667,6 +673,315 @@ impl ShrinkBatchHandle {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WatchNotice {
+    Found(PathBuf),
+    Lost(PathBuf),
+}
+
+pub struct ShrinkWatchHandle {
+    folder: PathBuf,
+    cancel: Cancel,
+    rx: std::sync::mpsc::Receiver<WatchNotice>,
+}
+
+impl ShrinkWatchHandle {
+    pub fn start(folder: PathBuf) -> Result<Self, String> {
+        if !folder.is_dir() {
+            return Err(crate::i18n::tr_fmt(
+                "rust.ui.watch.error",
+                &[&folder.to_string_lossy()],
+            ));
+        }
+        let watcher = QueueWatch::new(&folder).map_err(|e| e.to_string())?;
+        Ok(Self::spawn(watcher))
+    }
+
+    #[cfg(test)]
+    pub fn start_with_interval(folder: PathBuf, interval_ticks: i64) -> Result<Self, String> {
+        if !folder.is_dir() {
+            return Err(crate::i18n::tr_fmt(
+                "rust.ui.watch.error",
+                &[&folder.to_string_lossy()],
+            ));
+        }
+        let watcher =
+            QueueWatch::with_interval(&folder, interval_ticks).map_err(|e| e.to_string())?;
+        Ok(Self::spawn(watcher))
+    }
+
+    fn spawn(watcher: QueueWatch) -> Self {
+        let folder = PathBuf::from(watcher.folder());
+        let cancel = Cancel::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let bg_cancel = cancel.clone();
+        let lost_folder = folder.clone();
+        let tx_lost = tx.clone();
+        thread::Builder::new()
+            .name("vidshrink-queue-watch".to_string())
+            .spawn(move || {
+                watcher.run(
+                    &bg_cancel,
+                    |path| {
+                        let _ = tx.send(WatchNotice::Found(path));
+                    },
+                    move || {
+                        let _ = tx_lost.send(WatchNotice::Lost(lost_folder));
+                    },
+                );
+            })
+            .ok();
+        Self { folder, cancel, rx }
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    pub fn short_folder(&self) -> String {
+        shorten(&self.folder.to_string_lossy(), SHORT_PATH_LENGTH)
+    }
+
+    pub fn stop(&self) {
+        self.cancel.cancel();
+    }
+
+    pub fn drain(&self) -> Vec<WatchNotice> {
+        let mut out = Vec::new();
+        while let Ok(notice) = self.rx.try_recv() {
+            out.push(notice);
+        }
+        out
+    }
+}
+
+impl Drop for ShrinkWatchHandle {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+pub fn shorten_watch_folder(path: &Path) -> String {
+    shorten(&path.to_string_lossy(), SHORT_PATH_LENGTH)
+}
+
+pub fn preset_from_options(name: &str, opts: &ShrinkUiOptions) -> PresetProfile {
+    let trimmed = name.trim().to_string();
+    PresetProfile {
+        id: trimmed.clone(),
+        name: Some(trimmed),
+        kind: PresetKind::User,
+        target_mb: Some(opts.target_mb),
+        size_capped: true,
+        intent: opts.intent,
+        codec: match opts.codec {
+            ShrinkCodec::H264 => CodecPreference::Compatible,
+            ShrinkCodec::Av1 => CodecPreference::MaxCompression,
+            _ => CodecPreference::Auto,
+        },
+        fill: opts.fill_policy,
+        container: opts.container,
+        locked_codec: match opts.codec {
+            ShrinkCodec::Hevc => Some("libx265".into()),
+            ShrinkCodec::Vp9 => Some("libvpx-vp9".into()),
+            _ => None,
+        },
+        drop_metadata: opts.drop_metadata,
+        ..PresetProfile::default()
+    }
+}
+
+pub fn apply_preset_to_options(preset: &PresetProfile, opts: &mut ShrinkUiOptions) {
+    if let Some(mb) = preset.target_mb {
+        opts.target_mb = mb.clamp(1.0, 4096.0);
+    }
+    opts.intent = preset.intent;
+    opts.fill_policy = preset.fill;
+    opts.container = preset.container;
+    opts.drop_metadata = preset.drop_metadata;
+    opts.codec = match preset.locked_codec.as_deref() {
+        Some(c) if c.eq_ignore_ascii_case("libx265") || c.eq_ignore_ascii_case("hevc") => {
+            ShrinkCodec::Hevc
+        }
+        Some(c) if c.eq_ignore_ascii_case("libvpx-vp9") || c.eq_ignore_ascii_case("vp9") => {
+            ShrinkCodec::Vp9
+        }
+        _ => match preset.codec {
+            CodecPreference::Compatible => ShrinkCodec::H264,
+            CodecPreference::MaxCompression => ShrinkCodec::Av1,
+            _ => ShrinkCodec::Auto,
+        },
+    };
+}
+
+pub fn localize_preset_error(err: &PresetError) -> String {
+    crate::i18n::tr_fmt(err.locale_key(), &[&err.detail])
+}
+
+pub fn localize_preset_store_error(err: &PresetStoreError) -> String {
+    match err {
+        PresetStoreError::Preset(p) => localize_preset_error(p),
+        PresetStoreError::Io(io_err) => io_err.to_string(),
+    }
+}
+
+pub fn load_user_presets(storage_dir: &Path) -> Result<Vec<PresetProfile>, String> {
+    preset_files::load_user(storage_dir).map_err(|e| localize_preset_store_error(&e))
+}
+
+pub fn save_user_preset_in_dir(
+    storage_dir: &Path,
+    profile: PresetProfile,
+) -> Result<Vec<PresetProfile>, String> {
+    preset_files::save_user(storage_dir, profile).map_err(|e| localize_preset_store_error(&e))
+}
+
+pub fn delete_preset_in_dir(
+    storage_dir: &Path,
+    current: &[PresetProfile],
+    id: &str,
+) -> Result<Vec<PresetProfile>, String> {
+    let remaining: Vec<PresetProfile> = current
+        .iter()
+        .filter(|p| !p.id.eq_ignore_ascii_case(id))
+        .cloned()
+        .collect();
+    preset_files::export(&storage_dir.join(USER_FILE), &remaining).map_err(|e| e.to_string())?;
+    Ok(remaining)
+}
+
+pub fn export_presets_to_file(path: &Path, current: &[PresetProfile]) -> Result<usize, String> {
+    if current.is_empty() {
+        return Err(crate::i18n::tr("main.preset.export-empty"));
+    }
+    preset_files::export(path, current).map_err(|e| e.to_string())?;
+    Ok(current.len())
+}
+
+pub fn unique_preset_profile(profile: PresetProfile, stored: &[PresetProfile]) -> PresetProfile {
+    let taken = |candidate: &str| {
+        presets::find(presets::built_in(), candidate).is_some()
+            || stored.iter().any(|p| p.id.eq_ignore_ascii_case(candidate))
+    };
+    if !taken(&profile.id) {
+        return profile;
+    }
+    let mut n = 2usize;
+    while taken(&format!("{}-{n}", profile.id)) {
+        n += 1;
+    }
+    let base_name = profile.name.clone().unwrap_or_else(|| profile.id.clone());
+    PresetProfile {
+        id: format!("{}-{n}", profile.id),
+        name: Some(format!("{base_name} ({n})")),
+        ..profile
+    }
+}
+
+pub fn format_handbrake_notes(translations: &[Translation]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for t in translations {
+        let fields: Vec<_> = t
+            .notes
+            .iter()
+            .filter(|n| n.reason != NoteReason::Structural)
+            .collect();
+        let carried = fields
+            .iter()
+            .filter(|n| n.outcome == NoteOutcome::Carried)
+            .count();
+        let approximated: Vec<_> = fields
+            .iter()
+            .filter(|n| n.outcome == NoteOutcome::Approximated)
+            .copied()
+            .collect();
+        let dropped: Vec<_> = fields
+            .iter()
+            .filter(|n| n.outcome == NoteOutcome::Dropped)
+            .copied()
+            .collect();
+        lines.push(crate::i18n::tr_fmt(
+            "main.preset.import.summary",
+            &[
+                &t.preset_name,
+                &carried.to_string(),
+                &approximated.len().to_string(),
+                &dropped.len().to_string(),
+            ],
+        ));
+        for note in approximated {
+            lines.push(format!(
+                "{}: {}",
+                note.field,
+                crate::i18n::tr(&note.locale_key())
+            ));
+        }
+        if !dropped.is_empty() {
+            const MAX_DROPPED_SHOWN: usize = 6;
+            let mut shown: Vec<String> = dropped
+                .iter()
+                .take(MAX_DROPPED_SHOWN)
+                .map(|n| n.field.clone())
+                .collect();
+            if dropped.len() > MAX_DROPPED_SHOWN {
+                let extra = dropped.len() - MAX_DROPPED_SHOWN;
+                shown.push(crate::i18n::tr_fmt(
+                    "rust.ui.preset.handbrake_more",
+                    &[&extra.to_string()],
+                ));
+            }
+            lines.push(crate::i18n::tr_fmt(
+                "rust.ui.preset.handbrake_dropped",
+                &[&shown.join(", ")],
+            ));
+        }
+    }
+    lines
+}
+
+#[derive(Debug, Clone)]
+pub struct PresetImportReport {
+    pub stored: Vec<PresetProfile>,
+    pub imported_count: usize,
+    pub lines: Vec<String>,
+}
+
+pub fn import_presets_into_dir(
+    path: &Path,
+    storage_dir: &Path,
+    current: &[PresetProfile],
+) -> Result<PresetImportReport, String> {
+    let mut detail_lines = Vec::new();
+    let incoming = match preset_files::import(path) {
+        Ok(list) => list,
+        Err(PresetStoreError::Preset(err)) if err.error == PresetFileError::HandBrakeFile => {
+            let translations =
+                preset_files::translate(path).map_err(|e| localize_preset_store_error(&e))?;
+            detail_lines = format_handbrake_notes(&translations);
+            translations.into_iter().map(|t| t.profile).collect()
+        }
+        Err(err) => return Err(localize_preset_store_error(&err)),
+    };
+    let mut stored = current.to_vec();
+    let imported_count = incoming.len();
+    for profile in incoming {
+        let unique = unique_preset_profile(profile, &stored);
+        stored = presets::save(stored, unique).map_err(|e| localize_preset_error(&e))?;
+    }
+    preset_files::export(&storage_dir.join(USER_FILE), &stored).map_err(|e| e.to_string())?;
+    let mut lines = Vec::with_capacity(1 + detail_lines.len());
+    lines.push(crate::i18n::tr_fmt(
+        "main.preset.imported",
+        &[&imported_count.to_string()],
+    ));
+    lines.extend(detail_lines);
+    Ok(PresetImportReport {
+        stored,
+        imported_count,
+        lines,
+    })
+}
+
 pub fn parse_size_mb(text: &str) -> Option<f64> {
     let lower = text.trim().to_ascii_lowercase();
     let (number, factor) = if let Some(n) = lower.strip_suffix("gb") {
@@ -721,6 +1036,7 @@ pub fn trim_output_manual(
     let tools = Tools::locate(None).map_err(|e| e.to_string())?;
     let ext = input.extension().and_then(|e| e.to_str()).unwrap_or("mp4");
     let output = unique_output_path_in(input, input.parent(), ext);
+    mark_own(&output);
     let target_bytes = (target_mb * 1024.0 * 1024.0).max(1.0) as u64;
     match trimmer::trim(&tools, input, &output, target_bytes, side, cancel) {
         Ok(Some((_plan, bytes))) => Ok((output, megabytes(bytes))),
@@ -838,6 +1154,7 @@ pub fn run_shrink_with_cache(
         options.output_dir.as_deref(),
         extension_of(container),
     );
+    mark_own(&output);
     let same = matches!(
         (input.canonicalize(), output.canonicalize()),
         (Ok(a), Ok(b)) if a == b
@@ -1299,5 +1616,169 @@ mod tests {
             crate::i18n::UiStrings::load_for(Some(language)).t("rust.ui.shrink.trim_canceled")
         });
         assert!(expected.contains(&err), "{err}");
+    }
+
+    #[test]
+    fn queue_watch_finds_new_file_skips_own_output_and_reports_lost_folder() {
+        let dir = std::env::temp_dir().join(format!(
+            "vidshrink-watch-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+
+        let pre_existing = dir.join("old.mp4");
+        std::fs::write(&pre_existing, b"existing").expect("write old");
+
+        let handle =
+            ShrinkWatchHandle::start_with_interval(dir.clone(), 500_000).expect("start watch");
+
+        let own_out = dir.join("video_kucult.mp4");
+        mark_own(&own_out);
+        std::fs::write(&own_out, b"own-output").expect("write own");
+
+        let fresh = dir.join("incoming.mp4");
+        std::fs::write(&fresh, b"fresh-clip").expect("write fresh");
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let mut found = Vec::new();
+        while std::time::Instant::now() < deadline {
+            for notice in handle.drain() {
+                if let WatchNotice::Found(p) = notice {
+                    found.push(p);
+                }
+            }
+            if !found.is_empty() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(30));
+        }
+
+        assert!(
+            found
+                .iter()
+                .any(|p| p.file_name().and_then(|n| n.to_str()) == Some("incoming.mp4")),
+            "fresh file should be discovered: {found:?}"
+        );
+        assert!(
+            !found
+                .iter()
+                .any(|p| p.file_name().and_then(|n| n.to_str()) == Some("old.mp4")),
+            "pre-existing file must not be re-queued"
+        );
+        assert!(
+            !found
+                .iter()
+                .any(|p| p.file_name().and_then(|n| n.to_str()) == Some("video_kucult.mp4")),
+            "own output must not be re-queued"
+        );
+
+        std::fs::remove_dir_all(&dir).expect("remove watched dir");
+        let lost_deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let mut lost = false;
+        while std::time::Instant::now() < lost_deadline {
+            for notice in handle.drain() {
+                if matches!(notice, WatchNotice::Lost(_)) {
+                    lost = true;
+                }
+            }
+            if lost {
+                break;
+            }
+            thread::sleep(Duration::from_millis(30));
+        }
+        assert!(
+            lost,
+            "disappearing watched folder must emit WatchNotice::Lost"
+        );
+    }
+
+    #[test]
+    fn user_presets_save_apply_export_import_handbrake_and_preserve_on_corrupt() {
+        let dir = std::env::temp_dir().join(format!(
+            "vidshrink-preset-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+
+        let opts = ShrinkUiOptions {
+            target_mb: 14.0,
+            codec: ShrinkCodec::Hevc,
+            intent: Intent::Archive,
+            fill_policy: FillPolicy::QualityCeiling,
+            container: Some(OutputContainer::Mkv),
+            drop_metadata: true,
+            ..ShrinkUiOptions::default()
+        };
+        let profile = preset_from_options("Klip Profilim", &opts);
+        let saved = save_user_preset_in_dir(&dir, profile).expect("save user preset");
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].id, "Klip Profilim");
+
+        let mut applied = ShrinkUiOptions::default();
+        apply_preset_to_options(&saved[0], &mut applied);
+        assert!((applied.target_mb - 14.0).abs() < 0.01);
+        assert_eq!(applied.codec, ShrinkCodec::Hevc);
+        assert_eq!(applied.intent, Intent::Archive);
+        assert_eq!(applied.fill_policy, FillPolicy::QualityCeiling);
+        assert_eq!(applied.container, Some(OutputContainer::Mkv));
+        assert!(applied.drop_metadata);
+
+        let export_path = dir.join("exported.json");
+        assert_eq!(
+            export_presets_to_file(&export_path, &saved).expect("export"),
+            1
+        );
+
+        let corrupt_path = dir.join("corrupt.json");
+        std::fs::write(&corrupt_path, "{ not valid json").expect("write corrupt");
+        assert!(
+            import_presets_into_dir(&corrupt_path, &dir, &saved).is_err(),
+            "corrupt file must fail"
+        );
+        let still_there = load_user_presets(&dir).expect("reload after corrupt");
+        assert_eq!(still_there.len(), 1);
+        assert_eq!(still_there[0].id, "Klip Profilim");
+
+        let hb_path = dir.join("handbrake.json");
+        std::fs::write(
+            &hb_path,
+            r#"{
+                "PresetList": [{
+                    "PresetName": "Discord 10 MB H264",
+                    "FileFormat": "av_mp4",
+                    "VideoEncoder": "x264",
+                    "VideoQualitySlider": 22.0,
+                    "PictureDeblock": 5
+                }]
+            }"#,
+        )
+        .expect("write hb");
+        let report = import_presets_into_dir(&hb_path, &dir, &still_there).expect("import hb");
+        assert_eq!(report.imported_count, 1);
+        assert_eq!(report.stored.len(), 2);
+        let joined = report.lines.join("\n");
+        assert!(
+            joined.contains("Discord") && joined.contains("H264"),
+            "{joined}"
+        );
+        assert!(joined.contains("VideoEncoder"), "{joined}");
+        assert!(joined.contains("VideoQualitySlider"), "{joined}");
+        assert!(joined.contains("PictureDeblock"), "{joined}");
+
+        let after_del = delete_preset_in_dir(&dir, &report.stored, "Klip Profilim").expect("del");
+        assert_eq!(after_del.len(), 1);
+        assert_eq!(load_user_presets(&dir).expect("reload").len(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

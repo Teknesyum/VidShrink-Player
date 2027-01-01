@@ -562,5 +562,21 @@
   "rust.ui.qsearch.skipped": "Measured quality search is not needed for this clip or VMAF is unavailable.",
   "rust.ui.share.selected": "Selected target: {0} · Limit: {1} · {2}",
   "rust.ui.update.manual_download": "Automatic update is unavailable in this location — update from the download page",
-  "rust.ui.update.open_download_page": "Open download page"
+  "rust.ui.update.open_download_page": "Open download page",
+  "rust.ui.watch.pick": "Watch Folder",
+  "rust.ui.watch.start": "Start Watching",
+  "rust.ui.watch.stop": "Stop Watching",
+  "rust.ui.watch.change": "Choose Folder",
+  "rust.ui.watch.prompt": "Select folder to watch",
+  "rust.ui.watch.active": "Watching: {0}",
+  "rust.ui.watch.stopped": "Watching stopped: {0}",
+  "rust.ui.watch.lost": "Watched folder disappeared, watching stopped: {0}",
+  "rust.ui.watch.error": "Could not watch folder: {0}",
+  "rust.ui.watch.queued": "Added {0} new file(s) from watched folder.",
+  "rust.ui.preset.section": "Saved Presets",
+  "rust.ui.preset.save_placeholder": "Preset name...",
+  "rust.ui.preset.saved": "Preset {0} saved.",
+  "rust.ui.preset.applied": "Applied preset {0}.",
+  "rust.ui.preset.handbrake_dropped": "Dropped fields: {0}",
+  "rust.ui.preset.handbrake_more": "+{0} more"
 }

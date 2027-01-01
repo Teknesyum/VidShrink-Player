@@ -562,5 +562,21 @@
   "rust.ui.qsearch.skipped": "Bu klip için ölçerek kalite arama gerekli değil veya VMAF yok.",
   "rust.ui.share.selected": "Seçili hedef: {0} · Tavan: {1} · {2}",
   "rust.ui.update.manual_download": "Otomatik güncelleme bu konumda kullanılamıyor — indirme sayfasından güncelleyin",
-  "rust.ui.update.open_download_page": "İndirme sayfasını aç"
+  "rust.ui.update.open_download_page": "İndirme sayfasını aç",
+  "rust.ui.watch.pick": "Klasör İzle",
+  "rust.ui.watch.start": "İzlemeyi Başlat",
+  "rust.ui.watch.stop": "İzlemeyi Durdur",
+  "rust.ui.watch.change": "Klasör Seç",
+  "rust.ui.watch.prompt": "İzlenecek klasörü seç",
+  "rust.ui.watch.active": "İzleniyor: {0}",
+  "rust.ui.watch.stopped": "İzleme durduruldu: {0}",
+  "rust.ui.watch.lost": "İzlenen klasör kayboldu, izleme durduruldu: {0}",
+  "rust.ui.watch.error": "Klasör izlenemedi: {0}",
+  "rust.ui.watch.queued": "İzlenen klasörden {0} yeni dosya kuyruğa eklendi.",
+  "rust.ui.preset.section": "Kayıtlı Ön Ayarlar",
+  "rust.ui.preset.save_placeholder": "Ön ayar adı...",
+  "rust.ui.preset.saved": "{0} ön ayarı kaydedildi.",
+  "rust.ui.preset.applied": "{0} ön ayarı uygulandı.",
+  "rust.ui.preset.handbrake_dropped": "Düşen alanlar: {0}",
+  "rust.ui.preset.handbrake_more": "+{0} alan daha"
 }

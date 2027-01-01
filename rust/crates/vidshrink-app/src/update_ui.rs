@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use std::process::Command;
+#[cfg(target_os = "macos")]
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -60,6 +62,38 @@ pub fn decide_mac_manual_stage(
         return MacUpdateDecision::ManualDownload;
     }
     MacUpdateDecision::SelfUpdate
+}
+
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub const MAC_RELAUNCH_SCRIPT: &str = "i=0; while kill -0 \"$1\" 2>/dev/null && [ \"$i\" -lt 100 ]; do sleep 0.1; i=$((i+1)); done; exec /usr/bin/open -n \"$2\"";
+
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MacRelaunchPlan {
+    pub program: String,
+    pub args: Vec<String>,
+}
+
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub fn decide_mac_relaunch(
+    relaunch: bool,
+    commit_ok: bool,
+    bundle_path: &Path,
+    current_pid: u32,
+) -> Option<MacRelaunchPlan> {
+    if !relaunch || !commit_ok || bundle_path.as_os_str().is_empty() {
+        return None;
+    }
+    Some(MacRelaunchPlan {
+        program: "/bin/sh".to_string(),
+        args: vec![
+            "-c".to_string(),
+            MAC_RELAUNCH_SCRIPT.to_string(),
+            "_".to_string(),
+            current_pid.to_string(),
+            bundle_path.to_string_lossy().into_owned(),
+        ],
+    })
 }
 
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
@@ -707,6 +741,11 @@ impl UpdateController {
                 s.busy = false;
                 match result {
                     Ok(()) => {
+                        if let Some(plan) =
+                            decide_mac_relaunch(true, true, state.bundle.path(), std::process::id())
+                        {
+                            let _ = spawn_mac_relaunch(&plan);
+                        }
                         *shared.mac_staged.lock().unwrap_or_else(|e| e.into_inner()) = None;
                         s.ready = false;
                         s.install_on_exit = false;
@@ -847,6 +886,17 @@ fn commit_mac_staged(state: &MacStagedState) -> Result<(), String> {
     };
     vidshrink_update::mac::commit(&lock, &state.bundle, &state.health_file)
         .map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "macos")]
+fn spawn_mac_relaunch(plan: &MacRelaunchPlan) -> bool {
+    Command::new(&plan.program)
+        .args(&plan.args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .is_ok()
 }
 
 fn apply_staged_once(staged: &Staged, relaunch: bool) -> Result<String, String> {
@@ -1287,5 +1337,32 @@ mod tests {
             canceled,
             Err(vidshrink_update::manual_check::FetchError::Canceled)
         ));
+    }
+
+    #[test]
+    fn macos_relaunch_decision_opens_bundle_after_pid_exit_only_for_apply_now() {
+        let bundle = Path::new("/Applications/VidShrink Player.app");
+        let plan = decide_mac_relaunch(true, true, bundle, 4242)
+            .expect("apply_now after successful commit must relaunch");
+        assert_eq!(plan.program, "/bin/sh");
+        assert_eq!(plan.args[0], "-c");
+        assert!(plan.args[1].contains("kill -0 \"$1\""));
+        assert!(plan.args[1].contains("/usr/bin/open -n \"$2\""));
+        assert_eq!(plan.args[2], "_");
+        assert_eq!(plan.args[3], "4242");
+        assert_eq!(plan.args[4], "/Applications/VidShrink Player.app");
+
+        assert!(
+            decide_mac_relaunch(false, true, bundle, 4242).is_none(),
+            "install_on_exit must not relaunch"
+        );
+        assert!(
+            decide_mac_relaunch(true, false, bundle, 4242).is_none(),
+            "failed commit must not relaunch"
+        );
+        assert!(
+            decide_mac_relaunch(true, true, Path::new(""), 4242).is_none(),
+            "empty bundle path must not relaunch"
+        );
     }
 }

@@ -33,7 +33,10 @@ use crate::recorder_targets::{enumerate_screens, enumerate_window_titles};
 use crate::shrink::{
     MeasuredPlanEntry, PendingOvershoot, PreviewMeasureHandle, ProbeCache, ShrinkBatchHandle,
     ShrinkCodec, ShrinkCropMode, ShrinkOutcome, ShrinkPreview, ShrinkProgressSnapshot,
-    ShrinkQueueItem, ShrinkStatus, ShrinkUiOptions, parse_size_mb, trim_output_manual,
+    ShrinkQueueItem, ShrinkStatus, ShrinkUiOptions, ShrinkWatchHandle, WatchNotice,
+    apply_preset_to_options, delete_preset_in_dir, export_presets_to_file, import_presets_into_dir,
+    load_user_presets, parse_size_mb, preset_from_options, save_user_preset_in_dir,
+    shorten_watch_folder, trim_output_manual,
 };
 use crate::storage::{
     AppSettings, PlaybackHistory, PlayerQueueStore, SETTINGS_FILE, app_data_dir, now_unix_ms,
@@ -243,6 +246,15 @@ pub struct VidShrinkApp {
     manual_trim_cancel: Option<Cancel>,
     shrink_size_editing: bool,
     shrink_size_text: String,
+    shrink_watch_folder: Option<PathBuf>,
+    shrink_watch_handle: Option<ShrinkWatchHandle>,
+    shrink_watch_notice: Option<String>,
+    user_presets: Vec<vidshrink_core::engine::presets::PresetProfile>,
+    shrink_preset_name_editing: bool,
+    shrink_preset_name_text: String,
+    shrink_preset_overwrite_asked: Option<String>,
+    shrink_deleted_preset: Option<vidshrink_core::engine::presets::PresetProfile>,
+    shrink_preset_notice: Option<String>,
     short_preview_handle: Option<ShortPreviewHandle>,
     short_preview_status: ShortPreviewStatus,
     short_preview_start_sec: f64,
@@ -548,6 +560,11 @@ impl VidShrinkApp {
         }));
         let now = Instant::now();
 
+        let (user_presets, shrink_preset_notice) = match load_user_presets(&storage_dir) {
+            Ok(list) => (list, None),
+            Err(err) => (Vec::new(), Some(err)),
+        };
+
         let mut app = Self {
             focus_handle,
             active_tab,
@@ -592,6 +609,15 @@ impl VidShrinkApp {
             manual_trim_cancel: None,
             shrink_size_editing: false,
             shrink_size_text: format!("{:.0}", settings.shrink_target_mb),
+            shrink_watch_folder: None,
+            shrink_watch_handle: None,
+            shrink_watch_notice: None,
+            user_presets,
+            shrink_preset_name_editing: false,
+            shrink_preset_name_text: String::new(),
+            shrink_preset_overwrite_asked: None,
+            shrink_deleted_preset: None,
+            shrink_preset_notice,
             short_preview_handle: None,
             short_preview_status: ShortPreviewStatus::Idle,
             short_preview_start_sec: 0.0,
@@ -905,6 +931,7 @@ impl VidShrinkApp {
         if tab != AppTab::Shrink {
             self.pause_compare_internal();
             self.shrink_size_editing = false;
+            self.shrink_preset_name_editing = false;
         }
         if tab != AppTab::Editor {
             self.pause_editor_internal();
@@ -964,7 +991,8 @@ impl VidShrinkApp {
     }
 
     fn is_editing_text(&self) -> bool {
-        (self.active_tab == AppTab::Shrink && self.shrink_size_editing)
+        (self.active_tab == AppTab::Shrink
+            && (self.shrink_size_editing || self.shrink_preset_name_editing))
             || (self.active_tab == AppTab::Recorder && self.recorder_schedule_time_editing)
             || self.player_prompt.is_some()
             || self.history_filter_editing
@@ -973,6 +1001,9 @@ impl VidShrinkApp {
     fn active_text_mut(&mut self) -> Option<(&mut String, usize)> {
         if self.active_tab == AppTab::Shrink && self.shrink_size_editing {
             return Some((&mut self.shrink_size_text, 12));
+        }
+        if self.active_tab == AppTab::Shrink && self.shrink_preset_name_editing {
+            return Some((&mut self.shrink_preset_name_text, 64));
         }
         if self.active_tab == AppTab::Recorder && self.recorder_schedule_time_editing {
             return Some((&mut self.recorder_settings.schedule_time, 5));
@@ -990,6 +1021,9 @@ impl VidShrinkApp {
     fn active_text_ref(&self) -> Option<&str> {
         if self.active_tab == AppTab::Shrink && self.shrink_size_editing {
             return Some(&self.shrink_size_text);
+        }
+        if self.active_tab == AppTab::Shrink && self.shrink_preset_name_editing {
+            return Some(&self.shrink_preset_name_text);
         }
         if self.active_tab == AppTab::Recorder && self.recorder_schedule_time_editing {
             return Some(&self.recorder_settings.schedule_time);
@@ -1103,6 +1137,28 @@ impl VidShrinkApp {
                 }
                 "backspace" => {
                     self.shrink_size_text.pop();
+                }
+                _ => {}
+            }
+            cx.notify();
+            return;
+        }
+
+        if self.active_tab == AppTab::Shrink && self.shrink_preset_name_editing {
+            match key {
+                "enter" => {
+                    self.marked_ime_text = None;
+                    let name = self.shrink_preset_name_text.clone();
+                    self.save_shrink_user_preset(&name, cx);
+                }
+                "escape" => {
+                    self.shrink_preset_name_editing = false;
+                    self.shrink_preset_overwrite_asked = None;
+                    self.marked_ime_text = None;
+                }
+                "backspace" => {
+                    self.shrink_preset_name_text.pop();
+                    self.shrink_preset_overwrite_asked = None;
                 }
                 _ => {}
             }
@@ -1559,6 +1615,9 @@ impl Drop for VidShrinkApp {
         if let Some(h) = self.quality_measure_handle.take() {
             h.cancel();
         }
+        if let Some(h) = self.shrink_watch_handle.take() {
+            h.stop();
+        }
         if let Some(h) = self.quality_search_handle.take() {
             h.cancel();
         }
@@ -1989,6 +2048,7 @@ impl Render for VidShrinkApp {
         ];
         let update_snap = self.update_ui.snapshot();
         if update_snap.should_quit {
+            self.instance_bridge = None;
             cx.quit();
         }
         let update_badge_owned = match update_snap.phase {

@@ -50,6 +50,7 @@ impl VidShrinkApp {
     }
 
     pub(super) fn add_shrink_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let is_running = self.shrink_handle.as_ref().is_some_and(|h| h.snapshot().0);
         let mut added = 0usize;
         for p in paths {
             if !self.shrink_queue.contains(&p) {
@@ -58,16 +59,274 @@ impl VidShrinkApp {
             }
         }
         if added > 0 {
+            if !is_running {
+                self.shrink_handle = None;
+                self.shrink_last_items.clear();
+            }
             self.shrink_last_outcome = None;
             self.status_line = crate::i18n::tr_fmt(
                 "rust.ui.shrink_tab.t114",
                 &[&format!("{added}"), &format!("{}", self.shrink_queue.len())],
             );
-            if let Some(first) = self.shrink_queue.first().cloned() {
+            if !is_running && let Some(first) = self.shrink_queue.first().cloned() {
                 self.probe_shrink_preview(first, cx);
             }
         }
         cx.notify();
+    }
+
+    pub(super) fn pick_shrink_watch_folder(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(crate::i18n::tr("rust.ui.watch.prompt").into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(dir) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |app, cx| {
+                    app.start_shrink_watch(dir, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn start_shrink_watch(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        if let Some(prev) = self.shrink_watch_handle.take() {
+            prev.stop();
+        }
+        match ShrinkWatchHandle::start(folder.clone()) {
+            Ok(handle) => {
+                let short = handle.short_folder();
+                self.shrink_watch_folder = Some(handle.folder().to_path_buf());
+                self.shrink_watch_handle = Some(handle);
+                self.shrink_watch_notice = None;
+                self.status_line = crate::i18n::tr_fmt("rust.ui.watch.active", &[&short]);
+                cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(250))
+                            .await;
+                        let keep_going = this
+                            .update(cx, |app, cx| {
+                                app.poll_shrink_watch(cx);
+                                app.shrink_watch_handle.is_some()
+                            })
+                            .unwrap_or(false);
+                        if !keep_going {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+            }
+            Err(err) => {
+                self.shrink_watch_folder = Some(folder);
+                self.shrink_watch_notice =
+                    Some(crate::i18n::tr_fmt("rust.ui.watch.error", &[&err]));
+                self.status_line = self.shrink_watch_notice.clone().unwrap_or_default();
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn stop_shrink_watch(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.shrink_watch_handle.take() {
+            let short = handle.short_folder();
+            handle.stop();
+            self.status_line = crate::i18n::tr_fmt("rust.ui.watch.stopped", &[&short]);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn poll_shrink_watch(&mut self, cx: &mut Context<Self>) {
+        let notices = match &self.shrink_watch_handle {
+            Some(handle) => handle.drain(),
+            None => return,
+        };
+        if notices.is_empty() {
+            return;
+        }
+        let mut found_paths = Vec::new();
+        let mut lost_folder = None;
+        for notice in notices {
+            match notice {
+                WatchNotice::Found(path) => found_paths.push(path),
+                WatchNotice::Lost(dir) => lost_folder = Some(dir),
+            }
+        }
+        if !found_paths.is_empty() {
+            let count = found_paths.len();
+            self.add_shrink_files(found_paths, cx);
+            self.status_line = crate::i18n::tr_fmt("rust.ui.watch.queued", &[&count.to_string()]);
+        }
+        if let Some(dir) = lost_folder {
+            if let Some(handle) = self.shrink_watch_handle.take() {
+                handle.stop();
+            }
+            let short = shorten_watch_folder(&dir);
+            let msg = crate::i18n::tr_fmt("rust.ui.watch.lost", &[&short]);
+            self.shrink_watch_notice = Some(msg.clone());
+            self.status_line = msg;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn save_shrink_user_preset(&mut self, name: &str, cx: &mut Context<Self>) {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            self.shrink_preset_notice = Some(crate::i18n::tr("main.preset.name-empty"));
+            cx.notify();
+            return;
+        }
+        let exists = self
+            .user_presets
+            .iter()
+            .any(|p| p.id.eq_ignore_ascii_case(trimmed));
+        let confirmed = self
+            .shrink_preset_overwrite_asked
+            .as_deref()
+            .is_some_and(|asked| asked.eq_ignore_ascii_case(trimmed));
+        if exists && !confirmed {
+            self.shrink_preset_overwrite_asked = Some(trimmed.to_string());
+            self.shrink_preset_notice =
+                Some(crate::i18n::tr_fmt("main.preset.overwrite", &[trimmed]));
+            cx.notify();
+            return;
+        }
+        let profile = preset_from_options(trimmed, &self.shrink_options);
+        match save_user_preset_in_dir(&self.storage_dir, profile) {
+            Ok(list) => {
+                self.user_presets = list;
+                self.shrink_preset_overwrite_asked = None;
+                self.shrink_preset_name_text.clear();
+                self.shrink_preset_name_editing = false;
+                let msg = crate::i18n::tr_fmt("rust.ui.preset.saved", &[trimmed]);
+                self.shrink_preset_notice = Some(msg.clone());
+                self.status_line = msg;
+            }
+            Err(err) => {
+                self.shrink_preset_notice = Some(err);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn apply_shrink_user_preset(
+        &mut self,
+        preset: vidshrink_core::engine::presets::PresetProfile,
+        cx: &mut Context<Self>,
+    ) {
+        let label = preset.name.clone().unwrap_or_else(|| preset.id.clone());
+        apply_preset_to_options(&preset, &mut self.shrink_options);
+        self.settings.shrink_target_mb = self.shrink_options.target_mb;
+        self.shrink_size_text = format!("{:.0}", self.shrink_options.target_mb);
+        self.persist_settings();
+        self.refresh_shrink_preview();
+        self.status_line = crate::i18n::tr_fmt("rust.ui.preset.applied", &[&label]);
+        cx.notify();
+    }
+
+    pub(super) fn delete_shrink_user_preset(
+        &mut self,
+        preset: vidshrink_core::engine::presets::PresetProfile,
+        cx: &mut Context<Self>,
+    ) {
+        let label = preset.name.clone().unwrap_or_else(|| preset.id.clone());
+        match delete_preset_in_dir(&self.storage_dir, &self.user_presets, &preset.id) {
+            Ok(remaining) => {
+                self.user_presets = remaining;
+                self.shrink_deleted_preset = Some(preset);
+                self.shrink_preset_notice =
+                    Some(crate::i18n::tr_fmt("main.preset.deleted", &[&label]));
+            }
+            Err(err) => {
+                self.shrink_preset_notice = Some(err);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn undo_delete_shrink_user_preset(&mut self, cx: &mut Context<Self>) {
+        let Some(preset) = self.shrink_deleted_preset.take() else {
+            return;
+        };
+        let label = preset.name.clone().unwrap_or_else(|| preset.id.clone());
+        match save_user_preset_in_dir(&self.storage_dir, preset) {
+            Ok(list) => {
+                self.user_presets = list;
+                self.shrink_preset_notice =
+                    Some(crate::i18n::tr_fmt("rust.ui.preset.saved", &[&label]));
+            }
+            Err(err) => {
+                self.shrink_preset_notice = Some(err);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn pick_import_user_presets(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(crate::i18n::tr("main.preset.import").into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |app, cx| {
+                    match import_presets_into_dir(&path, &app.storage_dir, &app.user_presets) {
+                        Ok(report) => {
+                            app.user_presets = report.stored;
+                            let notice = report.lines.join("\n");
+                            app.shrink_preset_notice = Some(notice);
+                            app.status_line = crate::i18n::tr_fmt(
+                                "main.preset.imported",
+                                &[&report.imported_count.to_string()],
+                            );
+                        }
+                        Err(err) => {
+                            app.shrink_preset_notice = Some(err);
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn pick_export_user_presets(&mut self, cx: &mut Context<Self>) {
+        if self.user_presets.is_empty() {
+            self.shrink_preset_notice = Some(crate::i18n::tr("main.preset.export-empty"));
+            cx.notify();
+            return;
+        }
+        let rx = cx.prompt_for_new_path(&self.storage_dir, Some("vidshrink-presets.json"));
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(path))) = rx.await {
+                let _ = this.update(cx, |app, cx| {
+                    match export_presets_to_file(&path, &app.user_presets) {
+                        Ok(count) => {
+                            let msg =
+                                crate::i18n::tr_fmt("main.preset.exported", &[&count.to_string()]);
+                            app.shrink_preset_notice = Some(msg.clone());
+                            app.status_line = msg;
+                        }
+                        Err(err) => {
+                            app.shrink_preset_notice = Some(err);
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     pub(super) fn probe_shrink_preview(&mut self, input: PathBuf, cx: &mut Context<Self>) {
@@ -1837,6 +2096,296 @@ impl VidShrinkApp {
                 box_el
             });
 
+        let watch_block = (self.shrink_watch_handle.is_some()
+            || self.shrink_watch_folder.is_some()
+            || self.shrink_watch_notice.is_some())
+        .then(|| {
+            let watching = self.shrink_watch_handle.is_some();
+            let folder_text = if let Some(ref handle) = self.shrink_watch_handle {
+                crate::i18n::tr_fmt("rust.ui.watch.active", &[&handle.short_folder()])
+            } else if let Some(ref dir) = self.shrink_watch_folder {
+                crate::i18n::tr_fmt("rust.ui.watch.stopped", &[&shorten_watch_folder(dir)])
+            } else {
+                String::new()
+            };
+            let restart_dir = self.shrink_watch_folder.clone();
+            let mut box_el = div()
+                .p(px(tema::SPACE_2))
+                .rounded(px(tema::RADIUS))
+                .bg(pal.surface.to_hsla())
+                .border_1()
+                .border_color(if watching {
+                    pal.renk_1.to_hsla()
+                } else {
+                    pal.border_decorative.to_hsla()
+                })
+                .flex()
+                .flex_col()
+                .gap(px(tema::SPACE_1));
+            if !folder_text.is_empty() {
+                let mut bar = div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .justify_between()
+                    .items_center()
+                    .gap(px(tema::SPACE_2))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                            .text_color(if watching {
+                                pal.renk_1.to_hsla()
+                            } else {
+                                pal.text_muted.to_hsla()
+                            })
+                            .child(SharedString::from(folder_text)),
+                    );
+                let mut btns = div().flex().flex_row().gap(px(tema::SPACE_1));
+                if watching {
+                    btns = btns.child(action_button(
+                        "btn-watch-stop-bar",
+                        crate::i18n::tr("rust.ui.watch.stop"),
+                        true,
+                        cx.listener(|this, _, _, cx| this.stop_shrink_watch(cx)),
+                    ));
+                } else if let Some(dir) = restart_dir {
+                    btns = btns.child(action_button(
+                        "btn-watch-start-bar",
+                        crate::i18n::tr("rust.ui.watch.start"),
+                        false,
+                        cx.listener(move |this, _, _, cx| {
+                            this.start_shrink_watch(dir.clone(), cx);
+                        }),
+                    ));
+                }
+                btns = btns.child(action_button(
+                    "btn-watch-change-bar",
+                    crate::i18n::tr("rust.ui.watch.change"),
+                    false,
+                    cx.listener(|this, _, _, cx| this.pick_shrink_watch_folder(cx)),
+                ));
+                bar = bar.child(btns);
+                box_el = box_el.child(bar);
+            }
+            if let Some(ref notice) = self.shrink_watch_notice {
+                box_el = box_el.child(
+                    div()
+                        .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                        .text_color(pal.text_body.to_hsla())
+                        .child(SharedString::from(notice.clone())),
+                );
+            }
+            box_el
+        });
+
+        let mut user_chips_row = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(tema::SPACE_1));
+        for (idx, preset) in self.user_presets.iter().enumerate() {
+            let label = preset.name.clone().unwrap_or_else(|| preset.id.clone());
+            let preset_apply = preset.clone();
+            let preset_del = preset.clone();
+            let apply_id = SharedString::from(format!("shrink-user-preset-{idx}"));
+            let del_id = SharedString::from(format!("shrink-user-preset-del-{idx}"));
+            user_chips_row = user_chips_row.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .rounded(px(tema::RADIUS))
+                    .bg(pal.surface.to_hsla())
+                    .border_1()
+                    .border_color(pal.border_decorative.to_hsla())
+                    .child(
+                        div()
+                            .id(apply_id)
+                            .role(Role::Button)
+                            .aria_label(SharedString::from(label.clone()))
+                            .cursor_pointer()
+                            .px(px(tema::SPACE_2))
+                            .py(px(tema::SPACE_1 * 0.5))
+                            .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                            .text_color(pal.text_body.to_hsla())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !running {
+                                    this.apply_shrink_user_preset(preset_apply.clone(), cx);
+                                }
+                            }))
+                            .child(SharedString::from(label.clone())),
+                    )
+                    .child(
+                        div()
+                            .id(del_id)
+                            .role(Role::Button)
+                            .aria_label(SharedString::from(crate::i18n::tr_fmt(
+                                "main.preset.delete.name",
+                                &[&label],
+                            )))
+                            .cursor_pointer()
+                            .px(px(tema::SPACE_1 + 2.0))
+                            .py(px(tema::SPACE_1 * 0.5))
+                            .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                            .text_color(pal.text_muted.to_hsla())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !running {
+                                    this.delete_shrink_user_preset(preset_del.clone(), cx);
+                                }
+                            }))
+                            .child("×"),
+                    ),
+            );
+        }
+
+        let mut presets_block = div().flex().flex_col().gap(px(tema::SPACE_1)).child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(tema::SPACE_2))
+                .child(
+                    div()
+                        .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text_label.to_hsla())
+                        .child(crate::i18n::tr("rust.ui.preset.section")),
+                )
+                .child(
+                    div()
+                        .id("shrink-preset-name-input")
+                        .role(Role::TextInput)
+                        .aria_label(crate::i18n::tr("main.preset.name.label"))
+                        .cursor_pointer()
+                        .min_w(px(140.0))
+                        .px(px(tema::SPACE_2))
+                        .py(px(tema::SPACE_1 * 0.5))
+                        .rounded(px(tema::RADIUS))
+                        .bg(pal.surface.to_hsla())
+                        .border_1()
+                        .border_color(if self.shrink_preset_name_editing {
+                            pal.renk_1.to_hsla()
+                        } else {
+                            pal.border_decorative.to_hsla()
+                        })
+                        .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                        .text_color(
+                            if self.shrink_preset_name_text.is_empty()
+                                && !self.shrink_preset_name_editing
+                            {
+                                pal.text_muted.to_hsla()
+                            } else {
+                                pal.text_body.to_hsla()
+                            },
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.shrink_size_editing = false;
+                            this.shrink_preset_name_editing = true;
+                            cx.notify();
+                        }))
+                        .child(SharedString::from(if self.shrink_preset_name_editing {
+                            format!("{}|", self.shrink_preset_name_text)
+                        } else if !self.shrink_preset_name_text.is_empty() {
+                            self.shrink_preset_name_text.clone()
+                        } else {
+                            crate::i18n::tr("rust.ui.preset.save_placeholder")
+                        })),
+                )
+                .child(action_button(
+                    "btn-preset-save",
+                    crate::i18n::tr("main.preset.save"),
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        let name = this.shrink_preset_name_text.clone();
+                        this.save_shrink_user_preset(&name, cx);
+                    }),
+                ))
+                .child(action_button(
+                    "btn-preset-import",
+                    crate::i18n::tr("main.preset.import"),
+                    false,
+                    cx.listener(|this, _, _, cx| this.pick_import_user_presets(cx)),
+                ))
+                .child(action_button(
+                    "btn-preset-export",
+                    crate::i18n::tr("main.preset.export"),
+                    false,
+                    cx.listener(|this, _, _, cx| this.pick_export_user_presets(cx)),
+                )),
+        );
+
+        if !self.user_presets.is_empty() {
+            presets_block = presets_block.child(user_chips_row);
+        }
+
+        if let Some(ref deleted) = self.shrink_deleted_preset {
+            let del_name = deleted.name.clone().unwrap_or_else(|| deleted.id.clone());
+            presets_block = presets_block.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(tema::SPACE_2))
+                    .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                    .text_color(pal.text_muted.to_hsla())
+                    .child(SharedString::from(crate::i18n::tr_fmt(
+                        "main.preset.deleted",
+                        &[&del_name],
+                    )))
+                    .child(action_button(
+                        "btn-preset-undo",
+                        crate::i18n::tr("main.preset.undo"),
+                        false,
+                        cx.listener(|this, _, _, cx| this.undo_delete_shrink_user_preset(cx)),
+                    )),
+            );
+        }
+
+        if let Some(ref notice) = self.shrink_preset_notice {
+            presets_block = presets_block.child(
+                div()
+                    .p(px(tema::SPACE_2))
+                    .rounded(px(tema::RADIUS))
+                    .bg(pal.surface.to_hsla())
+                    .border_1()
+                    .border_color(pal.border_decorative.to_hsla())
+                    .flex()
+                    .flex_row()
+                    .justify_between()
+                    .items_start()
+                    .gap(px(tema::SPACE_2))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                            .text_color(pal.text_body.to_hsla())
+                            .child(SharedString::from(notice.clone())),
+                    )
+                    .child(
+                        div()
+                            .id("btn-preset-notice-dismiss")
+                            .role(Role::Button)
+                            .aria_label(crate::i18n::tr("rust.ui.recorder.dismiss"))
+                            .cursor_pointer()
+                            .px(px(tema::SPACE_1))
+                            .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                            .text_color(pal.text_muted.to_hsla())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.shrink_preset_notice = None;
+                                cx.notify();
+                            }))
+                            .child("×"),
+                    ),
+            );
+        }
+
         let mut card = div()
             .w_full()
             .max_w(px(860.0))
@@ -1852,8 +2401,10 @@ impl VidShrinkApp {
                 div()
                     .flex()
                     .flex_row()
+                    .flex_wrap()
                     .justify_between()
                     .items_center()
+                    .gap(px(tema::SPACE_2))
                     .child(
                         div()
                             .text_size(sp(tema::FONT_SIZE_3))
@@ -1865,6 +2416,7 @@ impl VidShrinkApp {
                         div()
                             .flex()
                             .flex_row()
+                            .flex_wrap()
                             .gap(px(tema::SPACE_2))
                             .child(action_button(
                                 "btn-shrink-pick",
@@ -1874,6 +2426,22 @@ impl VidShrinkApp {
                                     if !this.shrink_handle.as_ref().is_some_and(|h| h.snapshot().0)
                                     {
                                         this.open_shrink_dialog(cx);
+                                    }
+                                }),
+                            ))
+                            .child(action_button(
+                                "btn-shrink-watch",
+                                if self.shrink_watch_handle.is_some() {
+                                    crate::i18n::tr("rust.ui.watch.stop")
+                                } else {
+                                    crate::i18n::tr("rust.ui.watch.pick")
+                                },
+                                self.shrink_watch_handle.is_some(),
+                                cx.listener(|this, _, _, cx| {
+                                    if this.shrink_watch_handle.is_some() {
+                                        this.stop_shrink_watch(cx);
+                                    } else {
+                                        this.pick_shrink_watch_folder(cx);
                                     }
                                 }),
                             ))
@@ -1898,6 +2466,7 @@ impl VidShrinkApp {
                             )),
                     ),
             )
+            .when_some(watch_block, |el, block| el.child(block))
             .child(queue_block)
             .child(
                 div()
@@ -1939,6 +2508,7 @@ impl VidShrinkApp {
                                     .text_size(sp(tema::FONT_SIZE_1 - 2.0))
                                     .text_color(pal.text_body.to_hsla())
                                     .on_click(cx.listener(|this, _, _, cx| {
+                                        this.shrink_preset_name_editing = false;
                                         this.shrink_size_editing = true;
                                         this.shrink_size_text =
                                             format!("{:.0}", this.shrink_options.target_mb);
@@ -1951,7 +2521,8 @@ impl VidShrinkApp {
                                     })),
                             ),
                     )
-                    .child(target_row),
+                    .child(target_row)
+                    .child(presets_block),
             )
             .child(codec_row)
             .child(opts_row)
