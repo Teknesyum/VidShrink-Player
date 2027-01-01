@@ -711,6 +711,7 @@ impl VidShrinkApp {
             .child(self.render_userdata_section(cx))
             .child(self.render_support_section(cx))
             .child(self.render_performance_section(cx))
+            .child(crate::shortcuts_ui::render_shortcuts_section(self, cx))
             .child(self.render_hotkeys_section(cx))
             .child(lang_section)
             .child(controls)

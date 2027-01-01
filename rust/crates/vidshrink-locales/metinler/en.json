@@ -643,5 +643,11 @@
   "rust.ui.subtitles.extract_canceled": "Subtitle extraction canceled.",
   "rust.ui.subtitles.search_btn": "Search Subtitles",
   "rust.ui.subtitles.download_btn": "Download & Load",
-  "rust.ui.subtitles.languages_label": "Search languages (e.g. tr,en)"
+  "rust.ui.subtitles.languages_label": "Search languages (e.g. tr,en)",
+  "rust.ui.shortcuts.title": "Keyboard Shortcuts",
+  "rust.ui.shortcuts.map_shell": "App",
+  "rust.ui.shortcuts.unbind": "Unbind",
+  "rust.ui.shortcuts.reset_done": "Shortcuts reset to defaults.",
+  "rust.ui.shortcuts.save_err": "Could not save shortcuts: {0}",
+  "rust.ui.subtitles.track_select": "Select embedded subtitle track"
 }

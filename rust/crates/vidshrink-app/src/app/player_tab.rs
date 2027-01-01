@@ -186,6 +186,10 @@ impl VidShrinkApp {
         self.active_tab = AppTab::Player;
         self.current_media_path = Some(path.clone());
         self.current_media_name = Some(display_name.clone());
+        self.embedded_subtitles.clear();
+        self.selected_subtitle_ordinal = 0;
+        self.subtitle_extract_notice = None;
+        self.refresh_embedded_subtitles(cx);
         self.ab_loop_a = None;
         self.ab_loop_b = None;
         self.status_line = crate::i18n::tr_fmt("rust.ui.player.t009", &[&display_name.to_string()]);
@@ -2825,6 +2829,34 @@ impl VidShrinkApp {
         card.into_any_element()
     }
 
+    fn refresh_embedded_subtitles(&mut self, cx: &mut Context<Self>) {
+        let Some(expected) = self.current_media_path.clone() else {
+            return;
+        };
+        let probe_path = expected.clone();
+        let task = cx.background_executor().spawn(async move {
+            let cancel = Cancel::default();
+            crate::subtitles_ui::list_embedded_subtitles(&probe_path, &cancel).unwrap_or_default()
+        });
+        cx.spawn(async move |this, cx| {
+            let tracks = task.await;
+            let _ = this.update(cx, |app, cx| {
+                if app.current_media_path.as_deref() != Some(expected.as_path()) {
+                    return;
+                }
+                app.embedded_subtitles = tracks;
+                app.selected_subtitle_ordinal = app
+                    .embedded_subtitles
+                    .iter()
+                    .find(|t| t.extractable)
+                    .map(|t| t.ordinal)
+                    .unwrap_or(0);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn start_subtitle_extract(&mut self, cx: &mut Context<Self>) {
         if self.subtitle_extract_handle.is_some() {
             return;
@@ -2834,8 +2866,11 @@ impl VidShrinkApp {
             cx.notify();
             return;
         };
-        let handle = crate::subtitles_ui::SubtitleExtractHandle::start(media, 0);
+        let ordinal = self.selected_subtitle_ordinal;
+        let expected_media = media.clone();
+        let handle = crate::subtitles_ui::SubtitleExtractHandle::start(media, ordinal);
         self.subtitle_extract_handle = Some(handle);
+        self.subtitle_extract_media = Some(expected_media.clone());
         self.subtitle_extract_notice = Some(crate::i18n::tr("rust.ui.subtitles.extracting"));
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -2852,6 +2887,12 @@ impl VidShrinkApp {
                             crate::subtitles_ui::ExtractStatus::Running => true,
                             crate::subtitles_ui::ExtractStatus::Done(path) => {
                                 app.subtitle_extract_handle = None;
+                                app.subtitle_extract_media = None;
+                                if app.current_media_path.as_deref()
+                                    != Some(expected_media.as_path())
+                                {
+                                    return false;
+                                }
                                 let name = path
                                     .file_name()
                                     .map(|s| s.to_string_lossy().into_owned())
@@ -2865,6 +2906,12 @@ impl VidShrinkApp {
                             }
                             crate::subtitles_ui::ExtractStatus::Canceled => {
                                 app.subtitle_extract_handle = None;
+                                app.subtitle_extract_media = None;
+                                if app.current_media_path.as_deref()
+                                    != Some(expected_media.as_path())
+                                {
+                                    return false;
+                                }
                                 let msg = crate::i18n::tr("rust.ui.subtitles.extract_canceled");
                                 app.subtitle_extract_notice = Some(msg.clone());
                                 app.show_osd(msg);
@@ -2873,6 +2920,12 @@ impl VidShrinkApp {
                             }
                             crate::subtitles_ui::ExtractStatus::Failed(err) => {
                                 app.subtitle_extract_handle = None;
+                                app.subtitle_extract_media = None;
+                                if app.current_media_path.as_deref()
+                                    != Some(expected_media.as_path())
+                                {
+                                    return false;
+                                }
                                 app.subtitle_extract_notice = Some(err.clone());
                                 app.show_osd(err);
                                 cx.notify();
@@ -2916,28 +2969,50 @@ impl VidShrinkApp {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(pal.text_label.to_hsla())
                     .child(crate::i18n::tr("rust.ui.subtitles.extract_title")),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .gap(px(tema::SPACE_1))
-                    .child(action_button(
-                        "sub-extract-run",
-                        crate::i18n::tr("rust.ui.subtitles.extract_btn"),
-                        false,
-                        cx.listener(|this, _, _, cx| this.start_subtitle_extract(cx)),
-                    ))
-                    .when(running, |el| {
-                        el.child(action_button(
-                            "sub-extract-cancel",
-                            self.strings.t("main.action.cancel"),
-                            true,
-                            cx.listener(|this, _, _, cx| this.cancel_subtitle_extract(cx)),
-                        ))
-                    }),
             );
+        if self.embedded_subtitles.len() > 1 {
+            let mut tracks_row = div().flex().flex_row().flex_wrap().gap(px(tema::SPACE_1));
+            for track in &self.embedded_subtitles {
+                let ord = track.ordinal;
+                let label = track.display_label();
+                let selected = self.selected_subtitle_ordinal == ord;
+                tracks_row = tracks_row.child(action_button_aria(
+                    ("sub-extract-track", ord),
+                    label.clone(),
+                    format!(
+                        "{}: {label}",
+                        crate::i18n::tr("rust.ui.subtitles.track_select")
+                    ),
+                    selected,
+                    cx.listener(move |this, _, _, cx| {
+                        this.selected_subtitle_ordinal = ord;
+                        cx.notify();
+                    }),
+                ));
+            }
+            card = card.child(tracks_row);
+        }
+        card = card.child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(tema::SPACE_1))
+                .child(action_button(
+                    "sub-extract-run",
+                    crate::i18n::tr("rust.ui.subtitles.extract_btn"),
+                    false,
+                    cx.listener(|this, _, _, cx| this.start_subtitle_extract(cx)),
+                ))
+                .when(running, |el| {
+                    el.child(action_button(
+                        "sub-extract-cancel",
+                        self.strings.t("main.action.cancel"),
+                        true,
+                        cx.listener(|this, _, _, cx| this.cancel_subtitle_extract(cx)),
+                    ))
+                }),
+        );
         if let Some(ref notice) = self.subtitle_extract_notice {
             card = card.child(
                 div()

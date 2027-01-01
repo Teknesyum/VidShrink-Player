@@ -14,6 +14,7 @@ mod playlists_ui;
 mod recorder;
 mod recorder_helpers;
 mod recorder_targets;
+mod shortcuts_ui;
 mod shrink;
 mod storage;
 mod subtitles_ui;
