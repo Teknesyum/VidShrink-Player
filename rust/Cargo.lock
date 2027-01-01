@@ -5100,9 +5100,12 @@ name = "vidshrink-cli"
 version = "0.1.0"
 dependencies = [
  "ctrlc",
+ "jiff",
  "serde_json",
  "vidshrink-core",
  "vidshrink-ffmpeg",
+ "vidshrink-instance",
+ "vidshrink-recorder",
  "vidshrink-resource",
  "vidshrink-update",
 ]

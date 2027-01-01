@@ -107,6 +107,7 @@ impl Ledger {
         file.write_all(&bytes)?;
         file.as_file().sync_all()?;
         let (_, path) = file.keep().map_err(|error| error.error)?;
+        std::fs::remove_file(self.root.join(FILE_NAME))?;
         Ok(Some(path))
     }
 

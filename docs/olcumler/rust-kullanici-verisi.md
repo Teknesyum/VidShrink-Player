@@ -19,7 +19,7 @@
 
 Geri yükleme yazma aşamasında hata verirse önceki dosyalar geri konur. Kesilen işlemi `recover_import` açılışta tamamlar. `Error::RecoveryRequired` dönerse ayarları yüklemeyi ertele ve kullanıcıya hatayı bildir. `with_settings_name` aynı veri klasörü içindeki özel JSON dosyası içindir ve kurtarmada aynı adla çağrılır. Geri yükleme veya sıfırlama süresince açık arayüzün bu klasöre diğer yazmalarını beklet.
 
-Paylaşım defteri geçersizse `Error::InvalidData` gösterilebilir. `ledger.quarantine()?` bozuk içeriğin ayrı bir kopyasını oluşturur ve asıl dosyayı korur. Sahiplik belirtecini yalnız sağlayıcıdaki silme akışına ilet. Kısayolların `Binding::id` değeri varsayılan hareketin C# yazımıdır. `Binding::rebindable()` tekerlek satırlarının düzenlenebilirlik kuralını verir. Player adımları için `Binding::step` ve `Binding::amount` birlikte kullanılabilir.
+Paylaşım defteri geçersizse `Error::InvalidData` gösterilebilir. `ledger.quarantine()?` bozuk dosyayı `paylasimlar.json.bozuk-…` adıyla kenara ayırır, sonraki kayıtlar yeni defterle sürer. Sahiplik belirtecini yalnız sağlayıcıdaki silme akışına ilet. Kısayolların `Binding::id` değeri varsayılan hareketin C# yazımıdır. `Binding::rebindable()` tekerlek satırlarının düzenlenebilirlik kuralını verir. Player adımları için `Binding::step` ve `Binding::amount` birlikte kullanılabilir.
 
 ## C# karşılaştırma verisini yeniden üretme
 

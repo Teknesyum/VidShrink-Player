@@ -13,15 +13,7 @@ pub fn parent(path: &Path) -> &Path {
 }
 
 pub fn linked(metadata: &Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        metadata.file_attributes() & 0x400 != 0
-    }
-    #[cfg(not(windows))]
-    {
-        metadata.file_type().is_symlink()
-    }
+    metadata.file_type().is_symlink()
 }
 
 pub fn regular(path: &Path) -> Result<bool, Error> {
@@ -35,8 +27,8 @@ pub fn regular(path: &Path) -> Result<bool, Error> {
 
 pub fn checked_dirs(path: &Path) -> Result<(), Error> {
     for item in path.ancestors().filter(|item| !item.as_os_str().is_empty()) {
-        match fs::symlink_metadata(item) {
-            Ok(metadata) if !metadata.is_dir() || linked(&metadata) => {
+        match fs::metadata(item) {
+            Ok(metadata) if !metadata.is_dir() => {
                 return Err(Error::UnsafePath);
             }
             Ok(_) => {}

@@ -136,7 +136,34 @@ fn ledger_expiry_boundary_and_corrupt_bytes_are_preserved() {
     assert!(!format!("{error:?} {error}").contains(token));
     let backup = ledger.quarantine().unwrap().unwrap();
     assert_eq!(fs::read_to_string(backup).unwrap(), corrupt);
-    assert_eq!(fs::read_to_string(path).unwrap(), corrupt);
+    assert!(!path.exists());
+    ledger.add(&entries[0]).unwrap();
+    assert_links(&ledger.list().unwrap(), &entries[..1]);
+}
+
+#[test]
+fn baglantili_ust_klasor_kabul_edilir() {
+    let temp = tempfile::tempdir().unwrap();
+    let real = temp.path().join("gercek");
+    fs::create_dir(&real).unwrap();
+    fs::write(real.join("kayit_1.mp4"), b"x").unwrap();
+    fs::write(real.join("settings.json"), b"{}").unwrap();
+    let link = temp.path().join("bag");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    #[cfg(windows)]
+    assert!(
+        std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([&link, &real])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert_eq!(history::list(&link, history::LIMIT).len(), 1);
+    let names = DataFolder::new(&link).export(&link.join("yedek.zip"));
+    assert_eq!(names.unwrap(), ["settings.json"]);
 }
 
 #[test]
