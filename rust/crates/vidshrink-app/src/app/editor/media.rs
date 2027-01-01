@@ -258,7 +258,7 @@ impl VidShrinkApp {
             self.editor.media_panel.image_seconds
         };
         let info = self.editor.source_info.clone();
-        let folder = self.storage_dir.join(still::FOLDER_NAME);
+        let folder = crate::editor::project_store_dir(&self.storage_dir).join(still::FOLDER_NAME);
         let cancel = Cancel::default();
         let token = Arc::new(());
         self.editor.media_panel.job = Some(MediaJob {
