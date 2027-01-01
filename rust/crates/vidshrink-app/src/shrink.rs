@@ -870,7 +870,10 @@ pub fn apply_preset_to_options(preset: &PresetProfile, opts: &mut ShrinkUiOption
     opts.fill_policy = preset.fill;
     opts.container = preset.container;
     opts.drop_metadata = preset.drop_metadata;
-    if let Some(edge) = preset.max_short_edge {
+    if let Some(edge) = preset
+        .max_short_edge
+        .filter(|edge| FIXED_RES_STEPS.contains(edge))
+    {
         opts.fixed_resolution = Some(edge);
         opts.allow_resolution_drop = false;
     }
@@ -1117,21 +1120,32 @@ pub fn unique_output_path_for_shrink(
         .parent()
         .and_then(|p| p.file_name())
         .map(|s| s.to_string_lossy().into_owned());
-    let info = vidshrink_core::naming::NameInfo {
+    let mut info = vidshrink_core::naming::NameInfo {
         stem: &raw_stem,
+        counter: Some(1),
         target_mb: Some(target_mb),
         height,
         codec: codec_name,
-        date: crate::core_bridges::current_name_date(),
+        date: crate::recorder::current_name_date(),
         fps,
         source_folder: source_folder.as_deref(),
         ..Default::default()
     };
-    let rendered = vidshrink_core::naming::SHRINK.apply(pattern, &info);
     let make = |file_name: String| match output_dir {
         Some(dir) => dir.join(file_name),
         None => input.with_file_name(file_name),
     };
+    if pattern.contains("{sayac}") {
+        for counter in 1..=9999 {
+            info.counter = Some(counter);
+            let rendered = vidshrink_core::naming::SHRINK.apply(pattern, &info);
+            let candidate = make(format!("{rendered}.{extension}"));
+            if candidate != input && !candidate.exists() {
+                return candidate;
+            }
+        }
+    }
+    let rendered = vidshrink_core::naming::SHRINK.apply(pattern, &info);
     let mut candidate = make(format!("{rendered}.{extension}"));
     let mut index = 2;
     while candidate == input || candidate.exists() {
@@ -2025,6 +2039,22 @@ mod tests {
         );
         let name2 = out2.file_name().unwrap().to_string_lossy().into_owned();
         assert_eq!(name2, "tatil_10mb_h264_2.mp4");
+
+        let numbered = || {
+            unique_output_path_for_shrink(
+                &input,
+                Some(&dir),
+                "mp4",
+                "{ad}_{sayac}",
+                10.0,
+                None,
+                None,
+                None,
+            )
+        };
+        assert_eq!(numbered(), dir.join("tatil_001.mp4"));
+        std::fs::write(numbered(), b"existing").expect("write existing");
+        assert_eq!(numbered(), dir.join("tatil_002.mp4"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

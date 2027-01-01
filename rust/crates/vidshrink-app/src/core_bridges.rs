@@ -1255,36 +1255,6 @@ pub fn recover_userdata_on_startup(settings_file: &Path) -> Option<String> {
     }
 }
 
-pub fn current_name_date() -> vidshrink_core::naming::NameDate {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let days = (secs / 86_400) as i64;
-    let rem = secs % 86_400;
-    let hour = (rem / 3600) as u8;
-    let minute = ((rem % 3600) / 60) as u8;
-    let second = (rem % 60) as u8;
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = (yoe as i64) + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = (doy - (153 * mp + 2) / 5 + 1) as u8;
-    let month = (if mp < 10 { mp + 3 } else { mp - 9 }) as u8;
-    let year = (y + if month <= 2 { 1 } else { 0 }) as i32;
-    vidshrink_core::naming::NameDate {
-        year,
-        month,
-        day,
-        hour,
-        minute,
-        second,
-    }
-}
-
 pub fn preview_output_name_pattern(pattern: &str) -> Result<String, String> {
     vidshrink_core::naming::SHRINK
         .check(pattern)
@@ -1296,7 +1266,7 @@ pub fn preview_output_name_pattern(pattern: &str) -> Result<String, String> {
         video_bitrate_k: Some(2400),
         height: Some(1080),
         codec: Some("libx264"),
-        date: current_name_date(),
+        date: crate::recorder::current_name_date(),
         fps: Some(30.0),
         source_folder: Some("Videolar"),
         counter: Some(1),

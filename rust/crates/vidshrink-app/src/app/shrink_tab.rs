@@ -181,10 +181,10 @@ impl VidShrinkApp {
             Some(handle) => handle.drain(),
             None => return,
         };
-        if notices.is_empty() {
+        if notices.is_empty() && self.shrink_watch_waiting.is_empty() {
             return;
         }
-        let mut found_paths = Vec::new();
+        let mut found_paths = std::mem::take(&mut self.shrink_watch_waiting);
         let mut lost_folder = None;
         for notice in notices {
             match notice {
@@ -244,6 +244,9 @@ impl VidShrinkApp {
                         appended += 1;
                     }
                     EnqueueResult::Duplicate => {}
+                    EnqueueResult::NotRunning if handle.snapshot().0 => {
+                        self.shrink_watch_waiting.push(path);
+                    }
                     EnqueueResult::NotRunning => {
                         to_start.push(path);
                     }

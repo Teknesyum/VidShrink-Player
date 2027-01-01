@@ -551,7 +551,7 @@ pub fn default_output_folder(fallback_dir: &Path) -> PathBuf {
 }
 
 #[cfg(windows)]
-fn current_name_date() -> NameDate {
+pub(crate) fn current_name_date() -> NameDate {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetLocalTime(out: *mut [u16; 8]);
@@ -570,7 +570,7 @@ fn current_name_date() -> NameDate {
 }
 
 #[cfg(not(windows))]
-fn current_name_date() -> NameDate {
+pub(crate) fn current_name_date() -> NameDate {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)

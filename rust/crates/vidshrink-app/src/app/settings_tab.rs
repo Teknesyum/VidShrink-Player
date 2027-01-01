@@ -1330,6 +1330,7 @@ impl VidShrinkApp {
         }
         self.userdata_confirm_import = None;
         self.userdata_busy = true;
+        let was_locked = std::mem::replace(&mut self.userdata_locked, true);
         let sf = self.settings_file.clone();
         cx.notify();
         let task = cx
@@ -1340,11 +1341,11 @@ impl VidShrinkApp {
             let _ = this.update(cx, |app, cx| {
                 app.userdata_busy = false;
                 let msg = match res {
-                    Ok(n) => {
-                        app.userdata_locked = true;
-                        crate::i18n::tr_fmt("rust.ui.userdata.imported", &[&n.to_string()])
+                    Ok(n) => crate::i18n::tr_fmt("rust.ui.userdata.imported", &[&n.to_string()]),
+                    Err(err) => {
+                        app.userdata_locked = was_locked;
+                        crate::i18n::tr_fmt("rust.ui.userdata.error", &[&err])
                     }
-                    Err(err) => crate::i18n::tr_fmt("rust.ui.userdata.error", &[&err]),
                 };
                 app.userdata_notice = Some(msg.clone());
                 app.show_osd(msg);
@@ -1360,6 +1361,7 @@ impl VidShrinkApp {
         }
         self.userdata_confirm_reset = false;
         self.userdata_busy = true;
+        let was_locked = std::mem::replace(&mut self.userdata_locked, true);
         let sf = self.settings_file.clone();
         cx.notify();
         let task = cx
@@ -1370,11 +1372,11 @@ impl VidShrinkApp {
             let _ = this.update(cx, |app, cx| {
                 app.userdata_busy = false;
                 let msg = match res {
-                    Ok(n) => {
-                        app.userdata_locked = true;
-                        crate::i18n::tr_fmt("rust.ui.userdata.reset_done", &[&n.to_string()])
+                    Ok(n) => crate::i18n::tr_fmt("rust.ui.userdata.reset_done", &[&n.to_string()]),
+                    Err(err) => {
+                        app.userdata_locked = was_locked;
+                        crate::i18n::tr_fmt("rust.ui.userdata.error", &[&err])
                     }
-                    Err(err) => crate::i18n::tr_fmt("rust.ui.userdata.error", &[&err]),
                 };
                 app.userdata_notice = Some(msg.clone());
                 app.show_osd(msg);

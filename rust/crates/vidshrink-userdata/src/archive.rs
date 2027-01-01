@@ -18,6 +18,8 @@ pub const ENTRY_NAMES: &[&str] = &[
     "player-tools.json",
     "recorder-settings.json",
     "player-history.json",
+    "playback-history-v2.json",
+    "player-queue-v2.json",
     "layout.json",
     "dismissed-update.txt",
     crate::keymap::FILE_NAME,
