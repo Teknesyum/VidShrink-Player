@@ -344,7 +344,7 @@ pub(crate) fn ordinal_uppercase(c: char) -> char {
     }
 }
 
-pub(crate) fn ordinal_ignore_case(a: &str, b: &str) -> bool {
+pub fn ordinal_ignore_case(a: &str, b: &str) -> bool {
     a.chars()
         .map(ordinal_uppercase)
         .eq(b.chars().map(ordinal_uppercase))

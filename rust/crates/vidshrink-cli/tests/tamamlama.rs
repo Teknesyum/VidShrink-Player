@@ -18,6 +18,7 @@ fn ask(command: &Command, words: &[&str]) -> Result<(), String> {
         "izle" => vidshrink_cli::watch::parse(&args).map(drop),
         "donustur" => vidshrink_cli::convert::parse(&args).map(drop),
         "teslim" => vidshrink_cli::edit::parse(&args).map(drop),
+        "kaydet" => vidshrink_cli::record::parse(&args).map(drop),
         "profiller" => vidshrink_cli::profiles::parse(&args).map(drop),
         other => panic!("{other} seçenek almamalı"),
     }
@@ -57,6 +58,7 @@ fn ayristiricidaki_her_secenek_tabloda() {
         include_str!("../src/edit.rs"),
         include_str!("../src/external.rs"),
         include_str!("../src/profiles.rs"),
+        include_str!("../src/record.rs"),
         include_str!("../src/source_titles.rs"),
         include_str!("../src/tuning.rs"),
         include_str!("../src/watch.rs"),

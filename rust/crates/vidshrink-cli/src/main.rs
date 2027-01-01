@@ -8,6 +8,7 @@ use vidshrink_cli::convert::{self, ConvertRequest};
 use vidshrink_cli::edit::{self, EditRequest};
 use vidshrink_cli::external;
 use vidshrink_cli::profiles::{self, ProfilesRequest};
+use vidshrink_cli::record::{self, CliRecordRequest, RecordMachine, RecordSettings, Recorded};
 use vidshrink_cli::report::{PlanReport, vmaf_text, vmaf_window, with_result};
 use vidshrink_cli::watch::{self, WatchRequest};
 use vidshrink_cli::{
@@ -17,16 +18,19 @@ use vidshrink_core::MediaInfo;
 use vidshrink_core::edit::export::EditExportSettings;
 use vidshrink_core::engine::arguments::{self, BuildContext, Pass};
 use vidshrink_core::engine::calculator;
+use vidshrink_core::engine::codec::HostPlatform;
 use vidshrink_core::engine::conversion::{self, ConversionContext, ConversionPlan};
 use vidshrink_core::engine::crop;
 use vidshrink_core::engine::filters;
 use vidshrink_core::engine::plan::EncodeMode;
+use vidshrink_core::engine::plan::EncoderAvailability;
 use vidshrink_core::engine::retry::megabytes;
 use vidshrink_core::engine::streams::{OutputContainer, extension_of};
 use vidshrink_core::engine::watch::{
     STATE_FILE_NAME, WatchEnd, WatchFolder, WatchOptions, WatchOutcome,
 };
 use vidshrink_core::media::ImageSequence;
+use vidshrink_core::naming::NameDate;
 use vidshrink_core::sayi::{bicim, yuvarla};
 use vidshrink_ffmpeg::attempts::{EncodeError, EncodeJob};
 use vidshrink_ffmpeg::capabilities::{Capabilities, NULL_SINK};
@@ -45,6 +49,10 @@ use vidshrink_ffmpeg::quality;
 use vidshrink_ffmpeg::runner::{RunOptions, Runner};
 use vidshrink_ffmpeg::tools::{Cancel, Tools, run};
 use vidshrink_ffmpeg::watch::{DiskHost, IGNORE_CASE, full_path, open_disk_state, same_folder};
+use vidshrink_recorder::auto_plan::HARDWARE_CODECS;
+use vidshrink_recorder::devices::CaptureDevices;
+use vidshrink_recorder::ffmpeg::FfmpegBackend;
+use vidshrink_recorder::session::{RecordOutcome, RecorderSession, State};
 use vidshrink_update::paths::Folders;
 
 const SAME_OUTPUT: &str = "çıktı, kaynak dosyanın kendisi olamaz";
@@ -53,6 +61,7 @@ enum Job {
     Shrink(Request),
     Convert(Box<ConvertRequest>),
     Edit(EditRequest),
+    Record(CliRecordRequest),
     Watch(WatchRequest),
     Profiles(ProfilesRequest),
     Completion(completion::Shell),
@@ -71,6 +80,7 @@ fn read(args: &[String]) -> Result<Job, String> {
             convert::parse(&args[1..]).map(|r| Job::Convert(Box::new(r)))
         }
         Some("teslim" | "export") => edit::parse(&args[1..]).map(Job::Edit),
+        Some("kaydet" | "record") => record::parse(&args[1..]).map(Job::Record),
         Some("--gunluk" | "--log" | "gunluk") => Ok(Job::Log),
         Some("profiller" | "presets" | "--profiller" | "--presets") => {
             profiles::parse(&args[1..]).map(Job::Profiles)
@@ -114,6 +124,7 @@ fn main() -> ExitCode {
         Job::Shrink(request) => shrink(request, None, &cancel).map(|s| s.code),
         Job::Convert(request) => convert_file(request, &cancel),
         Job::Edit(request) => deliver(request, &cancel),
+        Job::Record(request) => record_screen(request, &cancel),
         Job::Watch(request) => watch_folder(request, &cancel),
         Job::Profiles(request) => show_profiles(request),
         Job::Completion(shell) => {
@@ -355,6 +366,169 @@ fn delivery_message(error: EditDeliveryError) -> String {
         ),
         EditDeliveryError::SameOutput(_) => SAME_OUTPUT.to_owned(),
         EditDeliveryError::Export(error) => error.to_string(),
+    }
+}
+
+fn videos_folder() -> Option<PathBuf> {
+    let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    let videos = PathBuf::from(std::env::var_os(home)?).join(if cfg!(target_os = "macos") {
+        "Movies"
+    } else {
+        "Videos"
+    });
+    videos.is_dir().then_some(videos)
+}
+
+fn record_machine(
+    saved: &RecordSettings,
+    tools: &Tools,
+    cancel: &Cancel,
+) -> Result<RecordMachine, String> {
+    let platform = HostPlatform::current();
+    let mut machine = RecordMachine {
+        platform,
+        audio: Vec::new(),
+        cameras: Vec::new(),
+        encoders: Vec::new(),
+        cores: std::thread::available_parallelism().map_or(1, |n| n.get() as i32),
+        videos: videos_folder(),
+    };
+    if saved.needs_devices() {
+        let backend = FfmpegBackend::new(tools.clone());
+        let mut devices = CaptureDevices::default();
+        let found = devices.list(platform, |probe| backend.probe(probe, cancel));
+        machine.audio.clone_from(&found.audio);
+        machine.cameras.clone_from(&found.video);
+    }
+    if !saved.manual {
+        let capabilities = Capabilities::load(tools, cancel).map_err(|e| e.to_string())?;
+        machine.encoders = HARDWARE_CODECS
+            .into_iter()
+            .filter(|codec| capabilities.works_as_encoder(codec))
+            .map(str::to_owned)
+            .collect();
+    }
+    Ok(machine)
+}
+
+fn local_date() -> NameDate {
+    let now = jiff::Zoned::now();
+    NameDate {
+        year: i32::from(now.year()),
+        month: now.month() as u8,
+        day: now.day() as u8,
+        hour: now.hour() as u8,
+        minute: now.minute() as u8,
+        second: now.second() as u8,
+    }
+}
+
+fn capture(
+    tools: Tools,
+    plan: &record::RecordPlan,
+    cancel: &Cancel,
+) -> std::io::Result<(Recorded, Option<String>)> {
+    let mut session = RecorderSession::start(
+        FfmpegBackend::new(tools),
+        plan.request.clone(),
+        &plan.output,
+    )?;
+    let mut problem = None;
+    while session.state() == State::Running && !cancel.is_canceled() {
+        if let Err(error) = session.poll() {
+            problem = Some(error.to_string());
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let result = session.finish()?;
+    let interrupted = cfg!(unix) && cancel.is_canceled();
+    let partial = match &result.outcome {
+        RecordOutcome::Complete => false,
+        RecordOutcome::Partial(exit) => !(interrupted && exit.code == 255),
+    };
+    let bytes: u64 = result
+        .files
+        .iter()
+        .filter_map(|f| std::fs::metadata(f).ok())
+        .map(|m| m.len())
+        .sum();
+    Ok((
+        Recorded {
+            files: result.files,
+            partial,
+            output_mb: megabytes(bytes),
+        },
+        problem,
+    ))
+}
+
+fn record_screen(request: &CliRecordRequest, cancel: &Cancel) -> Result<u8, String> {
+    let settings = match &request.settings {
+        Some(file) if !file.is_file() => {
+            return Err(format!(
+                "kaydedici ayar dosyası bulunamadı: {}",
+                file.display()
+            ));
+        }
+        Some(file) => Some(file.clone()),
+        None => settings_folder().map(|f| f.join(record::SETTINGS_FILE)),
+    };
+    let saved = RecordSettings::load(settings.as_deref());
+    let tools = Tools::locate(None).map_err(|e| e.to_string())?;
+    let machine = record_machine(&saved, &tools, cancel)?;
+    if cancel.is_canceled() {
+        return Err("iptal edildi".into());
+    }
+    let plan = match record::plan(request, &saved, &machine, local_date()) {
+        Ok(plan) => plan,
+        Err(message) => {
+            eprintln!("{message}");
+            return Ok(exit::USAGE);
+        }
+    };
+    for note in &plan.notes {
+        eprintln!("{note}");
+    }
+    if let Some(folder) = plan.output.parent() {
+        std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+    }
+    if !request.json {
+        eprintln!(
+            "kayıt başladı: {}. Durdurmak için Ctrl+C.",
+            plan.output.display()
+        );
+    }
+    let started = Instant::now();
+    let outcome = capture(tools, &plan, cancel);
+    let elapsed = started.elapsed();
+    let recorded = outcome.as_ref().ok().map(|(recorded, _)| recorded);
+    if request.json {
+        println!("{}", record::result_json(&plan, recorded, elapsed));
+    } else if let Some(recorded) = recorded {
+        for file in &recorded.files {
+            println!("{}", file.display());
+        }
+        println!(
+            "{} MB, {}",
+            bicim(recorded.output_mb, "0.0"),
+            edit::elapsed_text(elapsed)
+        );
+    }
+    match outcome {
+        Ok((recorded, problem)) => {
+            if let Some(problem) = problem {
+                eprintln!("hata: {problem}");
+            }
+            if recorded.partial {
+                eprintln!("kayıt eksik bitti: dosyanın sonu kesik olabilir");
+            }
+            Ok(exit::IN_BAND)
+        }
+        Err(error) => {
+            eprintln!("hata: {error}");
+            Ok(exit::ERROR)
+        }
     }
 }
 

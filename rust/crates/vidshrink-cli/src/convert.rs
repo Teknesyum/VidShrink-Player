@@ -76,7 +76,7 @@ fn digits<T: std::str::FromStr>(text: &str) -> Option<T> {
         .flatten()
 }
 
-fn clock(text: &str) -> Option<f64> {
+pub(crate) fn clock(text: &str) -> Option<f64> {
     let fields: Vec<_> = text.split(':').collect();
     if fields.len() > 3 {
         return None;
