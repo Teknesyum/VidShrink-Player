@@ -125,6 +125,9 @@ impl Drop for EditorExportHandle {
 }
 
 pub struct EditorWorkspace {
+    pub clip_panel: crate::app::editor::ClipPanel,
+    pub text_panel: crate::app::editor::TextPanel,
+    pub media_panel: crate::app::editor::MediaPanel,
     pub source_path: Option<PathBuf>,
     pub source_info: Option<MediaInfo>,
     pub sources: Vec<String>,
@@ -153,6 +156,9 @@ pub struct EditorWorkspace {
 impl Default for EditorWorkspace {
     fn default() -> Self {
         Self {
+            clip_panel: Default::default(),
+            text_panel: Default::default(),
+            media_panel: Default::default(),
             source_path: None,
             source_info: None,
             sources: Vec::new(),
@@ -718,6 +724,67 @@ mod tests {
             "exported {:.4}s vs timeline {:.4}s",
             probed.duration_seconds,
             expected_secs
+        );
+        assert!(!has_partial_files(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn editor_clip_transition_and_geometry_survive_disk_and_export() {
+        let Ok(tools) = Tools::locate(None) else {
+            eprintln!("SKIPPED: ffmpeg/ffprobe");
+            return;
+        };
+        let dir = temp_dir("clip-settings");
+        let source = dir.join("sample.mp4");
+        assert!(generate_sample(&tools.ffmpeg, &source, 4));
+        let loaded = load_editor_source(&source, &dir).unwrap();
+        let mut timeline = loaded.timeline;
+        assert!(timeline.split(ticks(2.0)).unwrap());
+        let blend = vidshrink_core::edit::ClipTransition::new(
+            vidshrink_core::edit::transition::TransitionKind::Dissolve,
+            ticks(0.5),
+        )
+        .unwrap();
+        assert!(timeline.set_transition(&[1], Some(blend)).unwrap());
+        assert!(
+            timeline
+                .set_effects(&[0], |fx| {
+                    let mut fx = fx.clone();
+                    fx.flip_h = true;
+                    fx
+                })
+                .unwrap()
+        );
+        let stamp = source_stamp(&loaded.source_str).unwrap();
+        let project = EditProject::from_timeline(stamp, &timeline, Vec::new()).unwrap();
+        save_editor_project(&dir, &project).unwrap();
+
+        let restored = load_editor_source(&source, &dir).unwrap();
+        assert!(restored.restored_from_autosave);
+        assert_eq!(restored.timeline.clips(), timeline.clips());
+        let job = EditProjectJob {
+            sources: restored.sources,
+            timeline: restored.timeline,
+            mode: ExportMode::Full,
+            audio_track: restored.audio_track,
+        };
+        let cancel = Cancel::default();
+        let output = dir.join("edited.mp4");
+        let state = Arc::new(Mutex::new(EditorExportState::default()));
+        let outcome = run_editor_export(&job, &output, &cancel, &state);
+        assert_eq!(
+            outcome.status,
+            EditorExportStatus::Completed,
+            "{:?}",
+            outcome.message
+        );
+        let probed = probe_media(&tools, &output, false, &cancel).unwrap();
+        let expected = seconds(timeline.duration() - timeline.transition_overlap());
+        assert!(
+            (probed.duration_seconds - expected).abs() <= 0.1,
+            "duration {}",
+            probed.duration_seconds
         );
         assert!(!has_partial_files(&dir));
         let _ = std::fs::remove_dir_all(&dir);
