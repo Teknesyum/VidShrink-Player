@@ -1,6 +1,6 @@
 use super::*;
 use crate::editor::{
-    EditorExportHandle, EditorExportStatus, THUMB_HEIGHT, format_ticks, load_editor_peaks,
+    EditorExportHandle, EditorExportStatus, editor_output_base, format_ticks, load_editor_peaks,
     load_editor_source, mode_label, save_editor_project, step_ticks, unique_editor_output,
 };
 use vidshrink_core::edit::export::ExportMode;
@@ -27,7 +27,23 @@ impl VidShrinkApp {
         .detach();
     }
 
+    pub(super) fn open_player_clip_in_empty_editor(&mut self, cx: &mut Context<Self>) {
+        if self.active_tab == AppTab::Editor
+            && self.editor.source_path.is_none()
+            && !self.editor.loading
+            && let Some(path) = self
+                .current_media_path
+                .clone()
+                .filter(|path| path.is_file())
+        {
+            self.open_editor_source(path, cx);
+        }
+    }
+
     pub(super) fn open_editor_source(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.editor.loading {
+            return;
+        }
         if self
             .editor
             .export_handle
@@ -45,6 +61,10 @@ impl VidShrinkApp {
             prev.cancel();
         }
         self.editor.media_panel.cancel();
+        self.editor.slide_panel.cancel();
+        self.editor.proxy_panel.cancel();
+        self.editor.color_panel.cancel();
+        self.editor.cut_panel.cancel();
         self.editor.audio_panel.cancel();
         self.editor.silence_panel.cancel();
         self.color_match_reference = None;
@@ -71,48 +91,7 @@ impl VidShrinkApp {
             let _ = this.update(cx, |app, cx| {
                 app.editor.loading = false;
                 match res {
-                    Ok(loaded) => {
-                        let source_str = loaded.source_str.clone();
-                        app.remux_rows =
-                            crate::core_bridges::remux_rows_from_info(&loaded.info, None);
-                        app.remux_cover = None;
-                        if let Some(prev) = app.remux_handle.take() {
-                            prev.cancel();
-                        }
-                        app.remux_status = None;
-                        app.editor.source_path = Some(loaded.source_path);
-                        app.editor.source_info = Some(loaded.info);
-                        app.editor.sources = loaded.sources;
-                        app.editor.timeline = loaded.timeline;
-                        app.editor.audio_panel = Default::default();
-                        app.editor.silence_panel = Default::default();
-                        app.editor.clip_panel = Default::default();
-                        app.editor.text_panel = Default::default();
-                        app.editor.media_panel = Default::default();
-                        app.editor.export_mode = loaded.mode;
-                        app.editor.audio_track = loaded.audio_track;
-                        app.editor.selected_clip = 0;
-                        app.editor.playhead_ticks = 0;
-                        app.editor.autosave_dirty_since = None;
-                        app.editor.last_autosave_note = if loaded.restored_from_autosave {
-                            Some(crate::i18n::tr("rust.ui.editor_tab.t275"))
-                        } else {
-                            None
-                        };
-                        app.editor.ensure_thumb_queue();
-                        if let Some(ref q) = app.editor.thumb_queue {
-                            q.open(Some(&source_str), THUMB_HEIGHT);
-                        }
-                        if let Err(err) = app.editor.rebuild_preview(false) {
-                            app.editor.load_error = Some(err);
-                        }
-                        app.start_editor_peaks(source_str, cx);
-                        app.status_line = if loaded.restored_from_autosave {
-                            crate::i18n::tr("rust.ui.editor_tab.t276")
-                        } else {
-                            crate::i18n::tr("rust.ui.editor_tab.t277")
-                        };
-                    }
+                    Ok(loaded) => app.install_editor_source(loaded, cx),
                     Err(err) => {
                         app.editor.load_error = Some(err.clone());
                         app.status_line =
@@ -123,6 +102,56 @@ impl VidShrinkApp {
             });
         })
         .detach();
+    }
+
+    pub(super) fn install_editor_source(
+        &mut self,
+        loaded: crate::editor::EditorLoadedSource,
+        cx: &mut Context<Self>,
+    ) {
+        let source_str = loaded.source_str.clone();
+        self.remux_rows = crate::core_bridges::remux_rows_from_info(&loaded.info, None);
+        self.remux_cover = None;
+        if let Some(prev) = self.remux_handle.take() {
+            prev.cancel();
+        }
+        self.remux_status = None;
+        self.editor.source_path = Some(loaded.source_path);
+        self.editor.source_info = Some(loaded.info);
+        self.editor.sources = loaded.sources;
+        self.editor.timeline = loaded.timeline;
+        self.editor.audio_panel = Default::default();
+        self.editor.silence_panel = Default::default();
+        self.editor.color_panel = Default::default();
+        self.editor.cut_panel = Default::default();
+        self.editor.clip_panel = Default::default();
+        self.editor.text_panel = Default::default();
+        self.editor.media_panel = Default::default();
+        self.editor.slide_panel = Default::default();
+        self.editor.proxy_panel = Default::default();
+        self.editor.export_mode = loaded.mode;
+        self.editor.audio_track = loaded.audio_track;
+        self.editor.selected_clip = 0;
+        self.editor.playhead_ticks = 0;
+        self.editor.autosave_dirty_since = None;
+        self.editor.last_autosave_note = if loaded.restored_from_autosave {
+            Some(crate::i18n::tr("rust.ui.editor_tab.t275"))
+        } else {
+            None
+        };
+        self.editor.ensure_thumb_queue();
+        self.editor.thumb_source = None;
+        self.editor.thumb_images.clear();
+        if let Err(err) = self.editor.rebuild_preview(false) {
+            self.editor.load_error = Some(err);
+        }
+        self.start_editor_peaks(source_str, cx);
+        self.discover_editor_proxies(cx);
+        self.status_line = if loaded.restored_from_autosave {
+            crate::i18n::tr("rust.ui.editor_tab.t276")
+        } else {
+            crate::i18n::tr("rust.ui.editor_tab.t277")
+        };
     }
 
     fn start_editor_peaks(&mut self, source: String, cx: &mut Context<Self>) {
@@ -424,7 +453,16 @@ impl VidShrinkApp {
             let _ = save_editor_project(&self.storage_dir, &project);
             self.editor.autosave_dirty_since = None;
         }
-        let output_path = unique_editor_output(&source);
+        let videos = crate::recorder::default_output_folder(&self.storage_dir);
+        let base = editor_output_base(&source, &videos);
+        if base != source
+            && let Err(err) = std::fs::create_dir_all(&videos)
+        {
+            self.status_line = err.to_string();
+            cx.notify();
+            return;
+        }
+        let output_path = unique_editor_output(&base);
         self.editor.export_last_outcome = None;
         self.editor.export_last_progress = None;
         self.editor.export_handle = Some(EditorExportHandle::start(job, output_path));
@@ -850,7 +888,11 @@ impl VidShrinkApp {
             let dur_t = clip.timeline_length();
             let mid_t = start_t + dur_t / 2;
             let thumb_tick = clip.source_start() + clip.source_length() / 2;
-            let thumb = self.editor.thumb_images.get(&thumb_tick).cloned();
+            let thumb = self
+                .editor
+                .thumb_images
+                .get(&(clip.source, thumb_tick))
+                .cloned();
             let frac = (seconds(dur_t) / total_secs).clamp(0.08, 1.0) as f32;
 
             let mut item = div()
@@ -1061,14 +1103,19 @@ impl VidShrinkApp {
             .child(transport)
             .child(export_bar)
             .child(timeline_dock)
+            .child(self.render_slide_panel(cx))
             .when_some(selected_clip.as_ref(), |col, clip| {
                 col.child(self.render_clip_panel(clip, cx))
+                    .child(self.render_color_panel(clip, cx))
             })
             .when(!self.editor.timeline.clips().is_empty(), |col| {
                 col.child(self.render_text_panel(cx))
                     .child(self.render_media_panel(cx))
                     .child(self.render_audio_panel(cx))
                     .child(self.render_silence_panel(cx))
+                    .child(self.render_cut_panel(cx))
+                    .child(self.render_delivery_panel(cx))
+                    .child(self.render_proxy_controls(cx))
                     .child(self.render_color_match_bar(cx))
             })
             .when(!self.remux_rows.is_empty(), |col| {

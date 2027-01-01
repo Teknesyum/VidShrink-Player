@@ -49,14 +49,14 @@ impl MediaPanel {
     }
 }
 
-enum Request {
+pub(super) enum Request {
     Layer(PathBuf),
     Image(PathBuf),
     Color(&'static str),
     Freeze { source: String, at: f64 },
 }
 
-enum Prepared {
+pub(super) enum Prepared {
     Layer(VideoLayer),
     Still {
         file: Generated,
@@ -65,9 +65,9 @@ enum Prepared {
     },
 }
 
-struct Generated {
-    path: PathBuf,
-    keep: bool,
+pub(super) struct Generated {
+    pub(super) path: PathBuf,
+    pub(super) keep: bool,
 }
 
 impl Drop for Generated {
@@ -97,7 +97,7 @@ fn unique_still(folder: &Path, extension: &str) -> Generated {
     Generated { path, keep: false }
 }
 
-fn make_media(
+pub(super) fn make_media(
     request: Request,
     folder: &Path,
     info: Option<&MediaInfo>,
@@ -123,7 +123,7 @@ fn make_media(
     let shape = StillShape {
         size: still::frame(info),
         fps: still::rate(info),
-        seconds: still::clamp_seconds(duration),
+        seconds: duration,
     };
     std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
     let target = unique_still(folder, "mp4");

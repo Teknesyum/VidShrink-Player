@@ -267,6 +267,35 @@ fn parcalar_ayri_dosyalara_yazilir_ve_iptal_iz_birakmaz() {
 
 #[test]
 #[ignore = "ffmpeg ister"]
+fn slayt_projesi_ciktisi_projenin_yanina_yazilir() {
+    use vidshrink_core::edit::project::EditProjectJob;
+    use vidshrink_ffmpeg::edit_batch::default_output;
+    let k = Klasor::yeni("slayt");
+    let proje = k.0.join("slayt.vsproj.json");
+    let job = |kaynak: std::path::PathBuf| EditProjectJob {
+        timeline: vidshrink_core::edit::EditTimeline::from_source(10_000_000).unwrap(),
+        sources: vec![kaynak.to_string_lossy().into_owned()],
+        mode: vidshrink_core::edit::export::ExportMode::Smart,
+        audio_track: Default::default(),
+    };
+    let ara =
+        k.0.join("depo")
+            .join(vidshrink_core::edit::still::FOLDER_NAME)
+            .join("resim.mp4");
+    let klasor = |job: EditProjectJob| {
+        Path::new(&default_output(&job, proje.to_str().unwrap()))
+            .parent()
+            .unwrap()
+            .to_path_buf()
+    };
+    assert_eq!(klasor(job(ara)), k.0);
+    assert_eq!(
+        klasor(job(k.0.join("tatil").join("a.mp4"))),
+        k.0.join("tatil")
+    );
+}
+
+#[test]
 fn toplu_teslim_bozuk_projeyi_atlayip_surer() {
     let k = Klasor::yeni("toplu");
     let kaynak = k.kaynak("a.mp4");

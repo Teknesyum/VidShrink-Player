@@ -187,10 +187,7 @@ pub fn is_ready(binding: &Binding) -> bool {
                 | "CompactOrFullscreen"
                 | "Zoom"
         ),
-        Map::Editor => matches!(
-            command,
-            "PlayPause" | "ShuttleStop" | "Split" | "DeleteSelected" | "Undo" | "Redo" | "Export"
-        ),
+        Map::Editor => crate::app::editor::commands::READY.contains(&command),
     }
 }
 
@@ -671,11 +668,12 @@ mod tests {
         let from = source.find("fn dispatch_shell_command").expect("start");
         let to = source.find("fn tick_bench_probes").expect("end");
         let player = source.find("fn dispatch_player_command").expect("player");
-        let editor = source.find("fn dispatch_editor_command").expect("editor");
+        let commands = include_str!("app/editor/commands.rs");
+        let editor = commands.find("fn dispatch_editor_command").expect("editor");
         for (map, body) in [
             (Map::Shell, &source[from..player]),
-            (Map::Player, &source[player..editor]),
-            (Map::Editor, &source[editor..to]),
+            (Map::Player, &source[player..to]),
+            (Map::Editor, &commands[editor..]),
         ] {
             for binding in defaults(map) {
                 assert_eq!(

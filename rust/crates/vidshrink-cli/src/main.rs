@@ -655,7 +655,7 @@ fn deliver(request: &EditRequest, cancel: &Cancel) -> Result<u8, String> {
             .map_err(|e| e.to_string())?
             .to_string_lossy()
             .into_owned(),
-        None => default_output(&job),
+        None => default_output(&job, &project),
     };
     if let Err(error) = check_output(&job, &project, &output) {
         eprintln!("{}", delivery_message(error));

@@ -3,6 +3,7 @@ use std::path::Path;
 use thiserror::Error;
 use vidshrink_core::edit::export::{EditExportSettings, ExportPlan};
 use vidshrink_core::edit::project::{EditProjectJob, ProjectJobError};
+use vidshrink_core::edit::still;
 use vidshrink_core::naming;
 
 use crate::command::OnProgress;
@@ -45,9 +46,20 @@ pub fn open_project(project: &str) -> Result<EditProjectJob, EditDeliveryError> 
         })
 }
 
-pub fn default_output(job: &EditProjectJob) -> String {
-    let source = job.sources.first().map_or("", String::as_str);
-    naming::edited(source, |path| Path::new(path).exists())
+pub fn is_generated_still(source: &Path) -> bool {
+    source
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == still::FOLDER_NAME)
+}
+
+pub fn default_output(job: &EditProjectJob, project: &str) -> String {
+    let source = Path::new(job.sources.first().map_or("", String::as_str));
+    let base = match (Path::new(project).parent(), source.file_name()) {
+        (Some(folder), Some(name)) if is_generated_still(source) => folder.join(name),
+        _ => source.to_path_buf(),
+    };
+    naming::edited(&base.to_string_lossy(), |path| Path::new(path).exists())
 }
 
 pub fn check_output(
@@ -84,7 +96,7 @@ impl Runner<'_> {
         progress: Option<OnProgress>,
     ) -> Result<String, EditDeliveryError> {
         let job = open_project(project)?;
-        let output = default_output(&job);
+        let output = default_output(&job, project);
         check_output(&job, project, &output)?;
         let settings = EditExportSettings::default();
         let plan = self.prepare_edit(&EditExport::of(&job, &settings), Path::new(&output))?;
