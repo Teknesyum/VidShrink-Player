@@ -1,10 +1,10 @@
 use std::path::{Path, PathBuf};
 
+use crate::text::{number, pick};
 use vidshrink_core::engine::plan::CodecPreference;
 use vidshrink_core::engine::presets::{
     self, NoteOutcome, PresetFileError, PresetKind, PresetProfile, Translation,
 };
-use vidshrink_core::sayi::bicim;
 use vidshrink_ffmpeg::preset_files::{self, PresetStoreError};
 
 use crate::Request;
@@ -21,38 +21,50 @@ pub fn parse(args: &[String]) -> Result<ProfilesRequest, String> {
     while let Some(arg) = args.next() {
         let mut value = || {
             args.next()
-                .ok_or_else(|| format!("{arg} bir değer bekliyor"))
+                .ok_or_else(|| say!("{arg} bir değer bekliyor", "{arg} needs a value"))
         };
         match arg.as_str() {
             "--disa-aktar" | "--export" => request.export = Some(value()?.into()),
             "--profil" | "--profile" => request.ids.push(value()?.trim().to_owned()),
-            other => return Err(format!("bilinmeyen seçenek: {other}")),
+            other => {
+                return Err(say!(
+                    "bilinmeyen seçenek: {other}",
+                    "unknown option: {other}"
+                ));
+            }
         }
     }
     if request.export.is_none() && !request.ids.is_empty() {
-        return Err("profiller ile --profil, --disa-aktar DOSYA ister.".into());
+        return Err(pick(
+            "profiller ile --profil, --disa-aktar DOSYA ister.",
+            "presets with --profile needs --export FILE.",
+        )
+        .into());
     }
     Ok(request)
 }
 
 fn built_in_name(id: &str) -> Option<&'static str> {
     Some(match id {
-        "archive" => "Arşiv",
+        "archive" => pick("Arşiv", "Archive"),
         "size-8" => "8 MB",
-        "whatsapp-chat" => "WhatsApp sohbet",
+        "whatsapp-chat" => pick("WhatsApp sohbet", "WhatsApp chat"),
         "size-25" => "25 MB",
         "size-100" => "100 MB",
-        "share-uguu" => "Uguu bağlantısı",
+        "share-uguu" => pick("Uguu bağlantısı", "Uguu link"),
         "whatsapp-web" => "WhatsApp Web",
-        "half" => "Yarı boyut",
+        "half" => pick("Yarı boyut", "Half size"),
         "discord-free" => "Discord",
         "discord-nitro-basic" => "Discord Nitro Basic",
         "discord-nitro" => "Discord Nitro",
         "telegram" => "Telegram",
         "email-gmail" => "Gmail",
         "email-outlook" => "Outlook",
-        "device-chromecast-gen1-2" => "Chromecast 1. ve 2. nesil",
-        "device-chromecast-gen3" => "Chromecast 3. nesil",
+        "device-chromecast-gen1-2" => pick(
+            "Chromecast 1. ve 2. nesil",
+            "Chromecast 1st and 2nd generation",
+        ),
+        "device-chromecast-gen3" => pick("Chromecast 3. nesil", "Chromecast 3rd generation"),
         "device-nest-hub" => "Nest Hub",
         "device-apple-tv-hd" => "Apple TV HD",
         _ => return None,
@@ -71,10 +83,13 @@ pub fn listing(user: &[PresetProfile]) -> String {
     let all: Vec<&PresetProfile> = presets::built_in().iter().chain(user).collect();
     let mut text = String::new();
     for (kind, title) in [
-        (PresetKind::General, "Genel"),
+        (PresetKind::General, pick("Genel", "General")),
         (PresetKind::Platform, "Platform"),
-        (PresetKind::Device, "Cihaz"),
-        (PresetKind::User, "Kendi profilleriniz"),
+        (PresetKind::Device, pick("Cihaz", "Device")),
+        (
+            PresetKind::User,
+            pick("Kendi profilleriniz", "Your own profiles"),
+        ),
     ] {
         let group: Vec<_> = all.iter().filter(|p| p.kind == kind).collect();
         if group.is_empty() {
@@ -82,12 +97,14 @@ pub fn listing(user: &[PresetProfile]) -> String {
         }
         text += &format!("{title}\n");
         for profile in group {
-            let size = profile.target_mb.map_or("hedef boyut yok".into(), |mb| {
-                format!("{} MB", bicim(mb, "0.##"))
+            let size = profile
+                .target_mb
+                .map_or(pick("hedef boyut yok", "no target size").into(), |mb| {
+                    format!("{} MB", number(mb, "0.##"))
+                });
+            let edge = profile.max_short_edge.map_or(String::new(), |n| {
+                say!(", kısa kenar en çok {n} px", ", short edge at most {n} px")
             });
-            let edge = profile
-                .max_short_edge
-                .map_or(String::new(), |n| format!(", kısa kenar en çok {n} px"));
             let name = display_name(profile);
             let name = if name == size {
                 String::new()
@@ -98,13 +115,20 @@ pub fn listing(user: &[PresetProfile]) -> String {
         }
         text.push('\n');
     }
-    text + "Kullanımı: vidshrink kucult video.mp4 --profil <kimlik>\n"
+    text + pick(
+        "Kullanımı: vidshrink kucult video.mp4 --profil <kimlik>\n",
+        "Usage: vidshrink shrink video.mp4 --profile <id>\n",
+    )
 }
 
 pub fn select_export(user: &[PresetProfile], ids: &[String]) -> Result<Vec<PresetProfile>, String> {
     if ids.is_empty() {
         return if user.is_empty() {
-            Err("Dışa aktarılacak kendi profiliniz yok.".into())
+            Err(pick(
+                "Dışa aktarılacak kendi profiliniz yok.",
+                "You have no profile of your own to export.",
+            )
+            .into())
         } else {
             Ok(user.to_vec())
         };
@@ -113,7 +137,10 @@ pub fn select_export(user: &[PresetProfile], ids: &[String]) -> Result<Vec<Prese
         .map(|id| {
             by_id_or_name(user, id).cloned().ok_or_else(|| {
                 if presets::find(presets::built_in(), id).is_some() {
-                    format!("{id} yerleşik bir profil; her kurulumda var, dışa aktarılmaz.")
+                    say!(
+                        "{id} yerleşik bir profil; her kurulumda var, dışa aktarılmaz.",
+                        "{id} is a built-in profile; every install has it, it is not exported."
+                    )
                 } else {
                     unknown(id)
                 }
@@ -123,7 +150,10 @@ pub fn select_export(user: &[PresetProfile], ids: &[String]) -> Result<Vec<Prese
 }
 
 fn unknown(id: &str) -> String {
-    format!("bilinmeyen profil: {id}. Kütüphaneyi görmek için: vidshrink profiller")
+    say!(
+        "bilinmeyen profil: {id}. Kütüphaneyi görmek için: vidshrink profiller",
+        "unknown profile: {id}. To see the library: vidshrink presets"
+    )
 }
 
 fn by_id_or_name<'a>(profiles: &'a [PresetProfile], id: &str) -> Option<&'a PresetProfile> {
@@ -140,12 +170,18 @@ pub fn store_message(error: &PresetStoreError) -> String {
     match error {
         PresetStoreError::Io(error) => error.to_string(),
         PresetStoreError::Preset(error) => match error.error {
-            PresetFileError::NotJson => "JSON değil",
-            PresetFileError::SchemaTooNew => "daha yeni bir VidShrink yazmış",
+            PresetFileError::NotJson => pick("JSON değil", "is not JSON"),
+            PresetFileError::SchemaTooNew => pick(
+                "daha yeni bir VidShrink yazmış",
+                "was written by a newer VidShrink",
+            ),
             PresetFileError::NotPresetFile
             | PresetFileError::HandBrakeFile
-            | PresetFileError::NoHandBrakePreset => "içinde VidShrink ya da HandBrake ön ayarı yok",
-            _ => "geçersiz bir değer taşıyor",
+            | PresetFileError::NoHandBrakePreset => pick(
+                "içinde VidShrink ya da HandBrake ön ayarı yok",
+                "holds no VidShrink or HandBrake preset",
+            ),
+            _ => pick("geçersiz bir değer taşıyor", "holds an invalid value"),
         }
         .into(),
     }
@@ -165,26 +201,28 @@ fn note_lines(translation: &Translation) -> Vec<String> {
         fields(NoteOutcome::Approximated),
         fields(NoteOutcome::Dropped),
     );
-    let mut lines = vec![format!(
+    let mut lines = vec![say!(
         "HandBrake ön ayarı {}: {} alan aktarıldı, {} yaklaşık, {} düştü.",
+        "HandBrake preset {}: {} fields carried over, {} approximate, {} dropped.",
         translation.preset_name,
         carried.len(),
         near.len(),
         dropped.len()
     )];
     if !near.is_empty() {
-        lines.push(format!("  Yaklaşık: {}", near.join(", ")));
+        lines.push(say!("  Yaklaşık: {}", "  Approximate: {}", near.join(", ")));
     }
     if !dropped.is_empty() {
-        lines.push(format!("  Düşen: {}", dropped.join(", ")));
+        lines.push(say!("  Düşen: {}", "  Dropped: {}", dropped.join(", ")));
     }
     lines
 }
 
 fn read_file(path: &Path) -> Result<Vec<(PresetProfile, Vec<String>)>, String> {
     let failed = |error: PresetStoreError| {
-        format!(
+        say!(
             "ön ayar dosyası okunamadı {}: {}.",
+            "the preset file could not be read {}: {}.",
             path.display(),
             store_message(&error)
         )
@@ -219,8 +257,9 @@ pub fn resolve(request: &Request, folder: Option<&Path>) -> Result<Resolved, Str
     let found = match &request.profile {
         None if from_file.len() > 1 => {
             let ids: Vec<_> = from_file.iter().map(|(p, _)| p.id.as_str()).collect();
-            return Err(format!(
+            return Err(say!(
                 "ön ayar dosyasında birden çok profil var; --profil ile birini seçin: {}",
+                "the preset file holds more than one profile; pick one with --profile: {}",
                 ids.join(", ")
             ));
         }
@@ -235,7 +274,13 @@ pub fn resolve(request: &Request, folder: Option<&Path>) -> Result<Resolved, Str
                 let user = folder
                     .map(preset_files::load_user)
                     .transpose()
-                    .map_err(|e| format!("kendi profilleriniz okunamadı: {}", store_message(&e)))?
+                    .map_err(|e| {
+                        say!(
+                            "kendi profilleriniz okunamadı: {}",
+                            "your own profiles could not be read: {}",
+                            store_message(&e)
+                        )
+                    })?
                     .unwrap_or_default();
                 let hit = by_id_or_name(&user, id).ok_or_else(|| unknown(id))?;
                 Some((hit.clone(), Vec::new()))
@@ -244,7 +289,11 @@ pub fn resolve(request: &Request, folder: Option<&Path>) -> Result<Resolved, Str
     };
     let Some((profile, notes)) = found else {
         return if request.preset_file.is_some() {
-            Err("ön ayar dosyasında profil yok".into())
+            Err(pick(
+                "ön ayar dosyasında profil yok",
+                "the preset file holds no profile",
+            )
+            .into())
         } else {
             Ok(Resolved::default())
         };
@@ -253,8 +302,9 @@ pub fn resolve(request: &Request, folder: Option<&Path>) -> Result<Resolved, Str
         && request.tuning.quality.is_none()
         && profile.target_mb.is_none()
     {
-        return Err(format!(
+        return Err(say!(
             "{} profilinde hedef boyut yok; --hedef ya da --kalite verin.",
+            "profile {} has no target size; give --target or --quality.",
             profile.id
         ));
     }

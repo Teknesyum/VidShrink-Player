@@ -99,7 +99,7 @@ fn yalniz_kareleri_eslesen_cikti_olculur() {
 fn puan_satiri() {
     assert_eq!(vmaf_text(None), "VMAF:      ölçülmedi");
     assert_eq!(vmaf_text(Some(&puan(None, 0.0))), "VMAF:      ölçülmedi");
-    assert_eq!(vmaf_text(Some(&puan(Some(93.04), 0.0))), "VMAF:      93.0");
+    assert_eq!(vmaf_text(Some(&puan(Some(93.04), 0.0))), "VMAF:      93,0");
     let kaymis = vmaf_text(Some(&puan(Some(90.0), 0.08)));
     assert!(kaymis.contains("80 ms (2 kare)"), "{kaymis}");
 }

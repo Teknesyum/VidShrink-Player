@@ -153,6 +153,7 @@ impl Folder {
     fn command(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_vidshrink"));
         command
+            .args(["--dil", "tr"])
             .env("VIDSHRINK_SETTINGS_PATH", self.0.join("settings.json"))
             .env("APPDATA", &self.0)
             .env("LOCALAPPDATA", &self.0)

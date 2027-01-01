@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use serde_json::json;
 
+use crate::text::pick;
 use vidshrink_core::MediaInfo;
 use vidshrink_core::engine::arguments::to_command_line;
 use vidshrink_core::engine::chapters::{self, ChapterEntry};
@@ -193,7 +194,7 @@ pub fn parse(args: &[String]) -> Result<ConvertRequest, String> {
     while let Some(arg) = args.next() {
         let mut value = || {
             args.next()
-                .ok_or_else(|| format!("{arg} bir değer bekliyor"))
+                .ok_or_else(|| say!("{arg} bir değer bekliyor", "{arg} needs a value"))
         };
         let bad = |what: &str, v: &str| format!("{what}: {v}");
         match arg.as_str() {
@@ -201,49 +202,65 @@ pub fn parse(args: &[String]) -> Result<ConvertRequest, String> {
             "--kap" | "--container" => {
                 let v = value()?;
                 let known = CONTAINERS.into_iter().find(|c| c.eq_ignore_ascii_case(v));
-                container = Some(known.ok_or_else(|| bad("bilinmeyen kap", v))?);
+                container =
+                    Some(known.ok_or_else(|| bad(pick("bilinmeyen kap", "unknown container"), v))?);
             }
             "--kodek" | "--codec" => {
                 let v = value()?;
-                video = Some(video_codec(v).ok_or_else(|| bad("bilinmeyen kodek", v))?);
+                video = Some(
+                    video_codec(v)
+                        .ok_or_else(|| bad(pick("bilinmeyen kodek", "unknown codec"), v))?,
+                );
             }
             "--crf" => {
                 let v = value()?;
                 let whole = number(v).filter(|n| n.fract() == 0.0 && (0.0..=255.0).contains(n));
-                crf = Some(whole.ok_or_else(|| bad("geçersiz crf", v))? as i32);
+                crf =
+                    Some(whole.ok_or_else(|| bad(pick("geçersiz crf", "invalid crf"), v))? as i32);
             }
             "--bit-hizi" | "--bitrate" => {
                 let v = value()?;
                 let kbps = digits(v).filter(|k| (50..=200_000).contains(k));
-                bitrate = Some(kbps.ok_or_else(|| bad("geçersiz bit hızı", v))?);
+                bitrate =
+                    Some(kbps.ok_or_else(|| bad(pick("geçersiz bit hızı", "invalid bitrate"), v))?);
             }
             "--cozunurluk" | "--resolution" => {
                 let v = value()?;
-                (plan.width, plan.height) =
-                    resolution(v).ok_or_else(|| bad("geçersiz çözünürlük", v))?;
+                (plan.width, plan.height) = resolution(v)
+                    .ok_or_else(|| bad(pick("geçersiz çözünürlük", "invalid resolution"), v))?;
             }
             "--kare-hizi" | "--fps" => {
                 let v = value()?;
-                plan.fps = if matches!(v.as_str(), "kaynak" | "source") {
-                    None
-                } else {
-                    let fps = number(v).filter(|f| (1.0..=240.0).contains(f));
-                    Some(fps.ok_or_else(|| bad("geçersiz kare hızı", v))?)
-                };
+                plan.fps =
+                    if matches!(v.as_str(), "kaynak" | "source") {
+                        None
+                    } else {
+                        let fps = number(v).filter(|f| (1.0..=240.0).contains(f));
+                        Some(fps.ok_or_else(|| {
+                            bad(pick("geçersiz kare hızı", "invalid frame rate"), v)
+                        })?)
+                    };
             }
             "--ses-kodek" | "--audio-codec" => {
                 let v = value()?;
-                audio = Some(audio_codec(v).ok_or_else(|| bad("bilinmeyen ses kodeği", v))?);
+                audio =
+                    Some(audio_codec(v).ok_or_else(|| {
+                        bad(pick("bilinmeyen ses kodeği", "unknown audio codec"), v)
+                    })?);
             }
             "--ses-bit-hizi" | "--audio-bitrate" => {
                 let v = value()?;
-                plan.audio_bitrate_k = digits(v)
-                    .filter(|k| (8..=1536).contains(k))
-                    .ok_or_else(|| bad("geçersiz ses bit hızı", v))?;
+                plan.audio_bitrate_k =
+                    digits(v)
+                        .filter(|k| (8..=1536).contains(k))
+                        .ok_or_else(|| {
+                            bad(pick("geçersiz ses bit hızı", "invalid audio bitrate"), v)
+                        })?;
             }
             "--kes" | "--cut" => {
                 let v = value()?;
-                let (from, to) = parse_range(v).ok_or_else(|| bad("geçersiz aralık", v))?;
+                let (from, to) = parse_range(v)
+                    .ok_or_else(|| bad(pick("geçersiz aralık", "invalid range"), v))?;
                 (start, end) = (Some(from), to);
             }
             "--meta-yok" | "--no-metadata" => plan.drop_metadata = true,
@@ -255,29 +272,43 @@ pub fn parse(args: &[String]) -> Result<ConvertRequest, String> {
             "--onar" | "--repair" => plan.repair = true,
             "--bolum-ekle" | "--add-chapter" => {
                 let v = value()?;
-                added.push(chapter(v).ok_or_else(|| bad("geçersiz bölüm", v))?);
+                added.push(
+                    chapter(v).ok_or_else(|| bad(pick("geçersiz bölüm", "invalid chapter"), v))?,
+                );
             }
             "--bolumsuz" | "--no-chapters" => no_chapters = true,
             "--ek-arguman" | "--extra-args" => {
                 let v = value()?;
                 let extra = custom_arguments::parse(v).map_err(|problem| match problem {
-                    CustomArgumentProblem::UnclosedQuote => bad("kapanmamış tırnak", v),
-                    CustomArgumentProblem::Forbidden(t) => bad("bu seçenek verilemez", &t),
-                    CustomArgumentProblem::StrayValue(t) => bad("seçeneği olmayan değer", &t),
+                    CustomArgumentProblem::UnclosedQuote => {
+                        bad(pick("kapanmamış tırnak", "unclosed quote"), v)
+                    }
+                    CustomArgumentProblem::Forbidden(t) => bad(
+                        pick("bu seçenek verilemez", "this option is not allowed"),
+                        &t,
+                    ),
+                    CustomArgumentProblem::StrayValue(t) => bad(
+                        pick("seçeneği olmayan değer", "value without an option"),
+                        &t,
+                    ),
                 })?;
                 plan.extra_args.extend(extra);
             }
             "--cikti" | "--output" | "-o" => output = Some(PathBuf::from(value()?)),
             other if other.starts_with('-') && other.len() > 1 => {
-                return Err(bad("bilinmeyen seçenek", other));
+                return Err(bad(pick("bilinmeyen seçenek", "unknown option"), other));
             }
             other if input.is_none() => input = Some(PathBuf::from(other)),
-            other => return Err(bad("fazladan değer", other)),
+            other => return Err(bad(pick("fazladan değer", "unexpected value"), other)),
         }
     }
-    let input = input.ok_or("dosya verilmedi")?;
+    let input = input.ok_or(pick("dosya verilmedi", "no input file given"))?;
     if no_chapters && !added.is_empty() {
-        return Err("--bolum-ekle ile --bolumsuz birlikte verilemez".into());
+        return Err(pick(
+            "--bolum-ekle ile --bolumsuz birlikte verilemez",
+            "--add-chapter and --no-chapters cannot be combined",
+        )
+        .into());
     }
     let named = output.as_deref().map(|o| (o, container_of_path(o)));
     let container = match (container, named) {
@@ -292,8 +323,9 @@ pub fn parse(args: &[String]) -> Result<ConvertRequest, String> {
         (Some(asked), None) => asked,
         (Some(asked), Some((_, found))) if is_sequence(asked) || found == Some(asked) => asked,
         (_, Some((path, _))) => {
-            return Err(format!(
+            return Err(say!(
                 "çıktı uzantısı kapla uyuşmuyor: {}",
+                "the output extension does not match the container: {}",
                 path.display()
             ));
         }
@@ -303,12 +335,19 @@ pub fn parse(args: &[String]) -> Result<ConvertRequest, String> {
         (codec.into(), None)
     });
     match (crf, bitrate) {
-        (Some(_), Some(_)) => return Err("--crf ile --bit-hizi birlikte verilemez".into()),
+        (Some(_), Some(_)) => {
+            return Err(pick(
+                "--crf ile --bit-hizi birlikte verilemez",
+                "--crf and --bitrate cannot be combined",
+            )
+            .into());
+        }
         (Some(crf), None) => {
             let (min, max) = crf_range(&codec);
             if !(min..=max).contains(&crf) {
-                return Err(format!(
-                    "{codec} için crf {min}-{max} arasında olmalı: {crf}"
+                return Err(say!(
+                    "{codec} için crf {min}-{max} arasında olmalı: {crf}",
+                    "crf for {codec} must be from {min} to {max}: {crf}"
                 ));
             }
             plan.crf = crf;
@@ -321,7 +360,10 @@ pub fn parse(args: &[String]) -> Result<ConvertRequest, String> {
     }
     plan.chapters = (no_chapters || !added.is_empty()).then_some(added);
     if plan.chapters.is_some() && !chapters::carries(container) {
-        return Err(format!("{container} bölüm taşımaz"));
+        return Err(say!(
+            "{container} bölüm taşımaz",
+            "{container} cannot carry chapters"
+        ));
     }
     plan.audio_codec = match default_audio_codec(container) {
         Some(fixed) => Some(fixed.into()),
@@ -373,14 +415,19 @@ impl ConvertRequest {
         let seconds = |moment: Option<Moment>| match moment {
             None => Ok(None),
             Some(Moment::Seconds(s)) => Ok(Some(s)),
-            Some(Moment::Frame(_)) if !(info.fps.is_finite() && info.fps > 0.0) => {
-                Err("kaynağın kare hızı bilinmiyor, kesit saniyeyle verilmeli")
-            }
+            Some(Moment::Frame(_)) if !(info.fps.is_finite() && info.fps > 0.0) => Err(pick(
+                "kaynağın kare hızı bilinmiyor, kesit saniyeyle verilmeli",
+                "the source frame rate is unknown; give the range in seconds",
+            )),
             Some(Moment::Frame(f)) => Ok(Some(f64::from(f) / info.fps)),
         };
         let (start, end) = (seconds(self.start)?, seconds(self.end)?);
         if start.zip(end).is_some_and(|(a, b)| b <= a) {
-            return Err("kesitin sonu başından önce".into());
+            return Err(pick(
+                "kesitin sonu başından önce",
+                "the range ends before it starts",
+            )
+            .into());
         }
         Ok(ConversionPlan {
             start: start.map(Ticks::from_seconds),

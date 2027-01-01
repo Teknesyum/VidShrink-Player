@@ -34,7 +34,7 @@ pub fn current_system_info(version: &str, settings_file: &Path) -> String {
 }
 
 #[cfg(windows)]
-fn culture() -> String {
+pub fn culture() -> String {
     use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
     let mut buffer = [0u16; 85];
     // SAFETY: tampon bildirilen boydadır.
@@ -43,7 +43,7 @@ fn culture() -> String {
 }
 
 #[cfg(not(windows))]
-fn culture() -> String {
+pub fn culture() -> String {
     ["LC_ALL", "LC_MESSAGES", "LANG"]
         .into_iter()
         .find_map(|key| std::env::var(key).ok().filter(|value| !value.is_empty()))

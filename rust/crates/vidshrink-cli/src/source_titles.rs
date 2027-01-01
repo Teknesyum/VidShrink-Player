@@ -1,5 +1,6 @@
 use std::fmt::Write;
 
+use crate::text::pick;
 use serde_json::{Value, json};
 use vidshrink_core::media::MediaInfo;
 use vidshrink_core::sayi::{genel, yuvarla};
@@ -7,12 +8,19 @@ use vidshrink_core::titles::{self, TitleError, TitleRequest};
 
 pub fn title_message(error: TitleError, title: TitleRequest) -> String {
     match error {
-        TitleError::NoTitles => "Kaynakta okunabilir başlık yok.".into(),
-        TitleError::NoneInRange => {
-            "--asgari-sure ve --azami-sure sonrası hiçbir başlık kalmadı; sınırı gevşetin.".into()
-        }
-        TitleError::Unknown => format!(
+        TitleError::NoTitles => pick(
+            "Kaynakta okunabilir başlık yok.",
+            "The source has no readable title.",
+        )
+        .into(),
+        TitleError::NoneInRange => pick(
+            "--asgari-sure ve --azami-sure sonrası hiçbir başlık kalmadı; sınırı gevşetin.",
+            "No title is left after --min-duration and --max-duration; loosen the limit.",
+        )
+        .into(),
+        TitleError::Unknown => say!(
             "Başlık numarası geçersiz ya da kaynakta yok: {}",
+            "The title number is invalid or not in the source: {}",
             title.number.unwrap_or_default()
         ),
     }
@@ -42,19 +50,24 @@ impl Options {
                     .ok()
                     .filter(|n| *n >= 1)
                     .ok_or_else(|| {
-                        format!("Başlık numarası geçersiz ya da kaynakta yok: {text}")
+                        say!(
+                            "Başlık numarası geçersiz ya da kaynakta yok: {text}",
+                            "The title number is invalid or not in the source: {text}"
+                        )
                     })?;
                 if self.title.main_feature {
-                    return Err(format!(
-                        "--baslik ile --ana-icerik birlikte verilemez: {text}"
+                    return Err(say!(
+                        "--baslik ile --ana-icerik birlikte verilemez: {text}",
+                        "--title and --main-feature cannot be combined: {text}"
                     ));
                 }
                 self.title.number = Some(number);
             }
             "--ana-icerik" | "--main-feature" => {
                 if self.title.number.is_some() {
-                    return Err(format!(
-                        "--baslik ile --ana-icerik birlikte verilemez: {flag}"
+                    return Err(say!(
+                        "--baslik ile --ana-icerik birlikte verilemez: {flag}",
+                        "--title and --main-feature cannot be combined: {flag}"
                     ));
                 }
                 self.title.main_feature = true;
@@ -63,9 +76,15 @@ impl Options {
                 let text = value()?;
                 let lower = matches!(flag, "--asgari-sure" | "--min-duration");
                 let key = if lower {
-                    "Asgari süre saniye cinsinden bir sayı olmalı"
+                    pick(
+                        "Asgari süre saniye cinsinden bir sayı olmalı",
+                        "The minimum duration must be a number of seconds",
+                    )
                 } else {
-                    "Azami süre sıfırdan büyük ve --asgari-sure değerinden küçük olmayan bir saniye sayısı olmalı"
+                    pick(
+                        "Azami süre sıfırdan büyük ve --asgari-sure değerinden küçük olmayan bir saniye sayısı olmalı",
+                        "The maximum duration must be a number of seconds above zero and not below --min-duration",
+                    )
                 };
                 let seconds = text
                     .trim()
@@ -89,13 +108,18 @@ impl Options {
         if let Some((min, max)) = self.title.min_seconds.zip(self.title.max_seconds)
             && max < min
         {
-            return Err(format!(
+            return Err(say!(
                 "Azami süre sıfırdan büyük ve --asgari-sure değerinden küçük olmayan bir saniye sayısı olmalı: {}",
+                "The maximum duration must be a number of seconds above zero and not below --min-duration: {}",
                 genel(max)
             ));
         }
         if self.json && !self.scan {
-            return Err("--json bu komutta --tarama gerektirir".into());
+            return Err(pick(
+                "--json bu komutta --tarama gerektirir",
+                "--json needs --scan in this command",
+            )
+            .into());
         }
         Ok(())
     }
@@ -122,14 +146,18 @@ impl Options {
             return serde_json::to_string_pretty(&json!({"command": "scan", "titles": entries}))
                 .expect("inventory JSON");
         }
-        let mut text = format!("Başlıklar: {}\n", titles.len());
+        let mut text = say!("Başlıklar: {}\n", "Titles: {}\n", titles.len());
         for title in titles {
             let duration = title.duration_seconds.max(0.0) as u64;
             let (h, m, s) = (duration / 3600, duration / 60 % 60, duration % 60);
             let _ = write!(
                 text,
-                "  {}  {h:02}:{m:02}:{s:02}  {}x{}  {} akış",
-                title.number, title.width, title.height, title.stream_count
+                "  {}  {h:02}:{m:02}:{s:02}  {}x{}  {} {}",
+                title.number,
+                title.width,
+                title.height,
+                title.stream_count,
+                pick("akış", "streams")
             );
             if let Some(label) = title
                 .label

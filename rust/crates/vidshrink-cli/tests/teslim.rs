@@ -62,7 +62,7 @@ fn sure_yazimi() {
     assert_eq!(clock(59.9), "00:59");
     assert_eq!(clock(3599.0), "59:59");
     assert_eq!(clock(3600.0), "01:00:00");
-    assert_eq!(elapsed_text(Duration::from_millis(1250)), "1.3 s");
+    assert_eq!(elapsed_text(Duration::from_millis(1250)), "1,3 s");
     assert_eq!(elapsed_text(Duration::from_secs(60)), "01:00");
 }
 
@@ -121,6 +121,7 @@ fn yazi(bayt: &[u8]) -> String {
 
 fn teslim(proje: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_vidshrink"))
+        .args(["--dil", "tr"])
         .arg("teslim")
         .arg(proje)
         .args(args)

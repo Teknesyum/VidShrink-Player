@@ -21,6 +21,7 @@ impl Folder {
 
     fn watch(&self, rest: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_vidshrink"))
+            .args(["--dil", "tr"])
             .current_dir(&self.0)
             .env("VIDSHRINK_SETTINGS_PATH", self.0.join("ayar/settings.json"))
             .args([

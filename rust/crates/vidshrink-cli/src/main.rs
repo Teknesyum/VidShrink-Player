@@ -11,9 +11,12 @@ use vidshrink_cli::profiles::{self, ProfilesRequest};
 use vidshrink_cli::record::{self, CliRecordRequest, RecordMachine, RecordSettings, Recorded};
 use vidshrink_cli::remote::{self, RemoteRequest};
 use vidshrink_cli::report::{PlanReport, vmaf_text, vmaf_window, with_result};
+use vidshrink_cli::say;
+use vidshrink_cli::text::{self, Language};
+use vidshrink_cli::text::{number, pick};
 use vidshrink_cli::watch::{self, WatchRequest};
 use vidshrink_cli::{
-    CropMode, Request, USAGE, carried_output, exit, exit_code, parse, unique_output,
+    CropMode, Request, carried_output, exit, exit_code, parse, unique_output, usage,
 };
 use vidshrink_core::MediaInfo;
 use vidshrink_core::edit::export::EditExportSettings;
@@ -32,7 +35,7 @@ use vidshrink_core::engine::watch::{
 };
 use vidshrink_core::media::ImageSequence;
 use vidshrink_core::naming::NameDate;
-use vidshrink_core::sayi::{bicim, yuvarla};
+use vidshrink_core::sayi::yuvarla;
 use vidshrink_ffmpeg::attempts::{EncodeError, EncodeJob};
 use vidshrink_ffmpeg::capabilities::{Capabilities, NULL_SINK};
 use vidshrink_ffmpeg::command::EncodeProgress;
@@ -56,7 +59,13 @@ use vidshrink_recorder::ffmpeg::FfmpegBackend;
 use vidshrink_recorder::session::{RecordOutcome, RecorderSession, State};
 use vidshrink_update::paths::Folders;
 
-const SAME_OUTPUT: &str = "çıktı, kaynak dosyanın kendisi olamaz";
+fn same_output() -> String {
+    pick(
+        "çıktı, kaynak dosyanın kendisi olamaz",
+        "the output cannot be the source file itself",
+    )
+    .to_owned()
+}
 
 enum Job {
     Shrink(Request),
@@ -96,6 +105,24 @@ fn read(args: &[String]) -> Result<Job, String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let selection = text::split_language(&args);
+    text::choose(
+        selection
+            .language
+            .unwrap_or_else(|| Language::for_system(Some(&vidshrink_update::support::culture()))),
+    );
+    if let Some(invalid) = selection.invalid {
+        eprintln!(
+            "{}\n\n{}",
+            say!(
+                "bilinmeyen dil: {invalid}; tr ya da en verin",
+                "unknown language: {invalid}; use tr or en"
+            ),
+            usage()
+        );
+        return ExitCode::from(exit::USAGE);
+    }
+    let args = selection.rest;
     if let [only] = args.as_slice()
         && ["-v", "--surum", "surum", "--version", "version"].contains(&only.as_str())
     {
@@ -108,20 +135,26 @@ fn main() -> ExitCode {
             .iter()
             .any(|a| a == "--yardim" || a == "--help" || a == "-h")
     {
-        print!("{USAGE}");
+        print!("{}", usage());
         return ExitCode::from(exit::IN_BAND);
     }
     let request = match read(&args) {
         Ok(request) => request,
         Err(message) => {
-            eprintln!("{message}\n\n{USAGE}");
+            eprintln!("{message}\n\n{}", usage());
             return ExitCode::from(exit::USAGE);
         }
     };
     let cancel = Cancel::default();
     let on_signal = cancel.clone();
     if let Err(error) = ctrlc::set_handler(move || on_signal.cancel()) {
-        eprintln!("Ctrl+C dinlenemiyor: {error}");
+        eprintln!(
+            "{}",
+            say!(
+                "Ctrl+C dinlenemiyor: {error}",
+                "cannot listen for Ctrl+C: {error}"
+            )
+        );
     }
     let outcome = match &request {
         Job::Shrink(request) => shrink(request, None, &cancel).map(|s| s.code),
@@ -139,10 +172,10 @@ fn main() -> ExitCode {
     };
     let code = outcome.unwrap_or_else(|message| {
         if cancel.is_canceled() {
-            eprintln!("iptal edildi");
+            eprintln!("{}", say!("iptal edildi", "canceled"));
             exit::CANCELED
         } else {
-            eprintln!("hata: {message}");
+            eprintln!("{}", say!("hata: {message}", "error: {message}"));
             exit::ERROR
         }
     });
@@ -167,8 +200,9 @@ fn show_profiles(request: &ProfilesRequest) -> Result<u8, String> {
         .map(|folder| preset_files::load_user(&folder))
         .transpose()
         .map_err(|e| {
-            format!(
+            say!(
                 "kendi profilleriniz okunamadı: {}",
+                "your own profiles could not be read: {}",
                 profiles::store_message(&e)
             )
         })?
@@ -179,9 +213,22 @@ fn show_profiles(request: &ProfilesRequest) -> Result<u8, String> {
     };
     match profiles::select_export(&user, &request.ids) {
         Ok(list) => {
-            preset_files::export(path, &list)
-                .map_err(|e| format!("{} yazılamadı: {e}", path.display()))?;
-            println!("{} profil yazıldı: {}", list.len(), path.display());
+            preset_files::export(path, &list).map_err(|e| {
+                say!(
+                    "{} yazılamadı: {e}",
+                    "{} could not be written: {e}",
+                    path.display()
+                )
+            })?;
+            println!(
+                "{}",
+                say!(
+                    "{} profil yazıldı: {}",
+                    "{} profiles written: {}",
+                    list.len(),
+                    path.display()
+                )
+            );
             Ok(exit::IN_BAND)
         }
         Err(message) => {
@@ -196,7 +243,13 @@ fn show_log() -> u8 {
         vidshrink_ffmpeg::diagnostic_log::read(&folder)
     });
     if text.is_empty() {
-        println!("Günlük boş: henüz kaydedilmiş bir koşum yok.");
+        println!(
+            "{}",
+            say!(
+                "Günlük boş: henüz kaydedilmiş bir koşum yok.",
+                "The log is empty: no run has been recorded yet."
+            )
+        );
     } else {
         print!("{text}");
     }
@@ -204,13 +257,13 @@ fn show_log() -> u8 {
 }
 
 fn show(progress: &EncodeProgress) {
-    let left = progress
-        .remaining
-        .map_or(String::new(), |r| format!(", kalan {} sn", r.as_secs()));
+    let left = progress.remaining.map_or(String::new(), |r| {
+        say!(", kalan {} sn", ", {} s left", r.as_secs())
+    });
     eprint!(
         "\r\x1b[K{} %{}{left}",
         progress.stage,
-        bicim(progress.fraction * 100.0, "0")
+        number(progress.fraction * 100.0, "0")
     );
     let _ = std::io::stderr().flush();
 }
@@ -281,18 +334,32 @@ fn convert_file(request: &ConvertRequest, cancel: &Cancel) -> Result<u8, String>
     if let Some(cover) = &plan.cover_path {
         let path = absolute(cover).map_err(|e| e.to_string())?;
         if !path.is_file() {
-            return Err(format!("kapak resmi bulunamadı: {}", path.display()));
+            return Err(say!(
+                "kapak resmi bulunamadı: {}",
+                "the cover picture was not found: {}",
+                path.display()
+            ));
         }
         plan.cover_path = Some(path.to_string_lossy().into_owned());
     }
     let capabilities = Capabilities::load(&tools, cancel).map_err(|e| e.to_string())?;
     if !conversion::container_available(&plan.container, Some(&capabilities)) {
-        return Err(format!("bu ffmpeg {} yazamıyor", plan.container));
+        return Err(say!(
+            "bu ffmpeg {} yazamıyor",
+            "this ffmpeg cannot write {}",
+            plan.container
+        ));
     }
     let errors = conversion::validate(&info, &plan);
     if !errors.is_empty() {
         for error in errors {
-            eprintln!("bu seçimle dönüştürülemez: {error}");
+            eprintln!(
+                "{}",
+                say!(
+                    "bu seçimle dönüştürülemez: {error}",
+                    "cannot convert with these choices: {error}"
+                )
+            );
         }
         return Ok(exit::USAGE);
     }
@@ -302,7 +369,7 @@ fn convert_file(request: &ConvertRequest, cancel: &Cancel) -> Result<u8, String>
         None => unique_output(&input, "_converted", &plan.container, Path::exists),
     };
     if same_file(&input, &output) {
-        eprintln!("{SAME_OUTPUT}");
+        eprintln!("{}", same_output());
         return Ok(exit::USAGE);
     }
     let arguments = if request.json {
@@ -347,7 +414,7 @@ fn convert_file(request: &ConvertRequest, cancel: &Cancel) -> Result<u8, String>
     println!(
         "{} ({} MB)",
         output.display(),
-        bicim(megabytes(bytes), "0.##")
+        number(megabytes(bytes), "0.##")
     );
     Ok(exit::IN_BAND)
 }
@@ -355,20 +422,30 @@ fn convert_file(request: &ConvertRequest, cancel: &Cancel) -> Result<u8, String>
 fn delivery_message(error: EditDeliveryError) -> String {
     match error {
         EditDeliveryError::Unreadable(path) => {
-            format!("okunabilir bir düzenleyici projesi değil: {path}")
+            say!(
+                "okunabilir bir düzenleyici projesi değil: {path}",
+                "not a readable editor project: {path}"
+            )
         }
-        EditDeliveryError::Empty(path) => format!("projede teslim edilecek parça yok: {path}"),
+        EditDeliveryError::Empty(path) => say!(
+            "projede teslim edilecek parça yok: {path}",
+            "the project has nothing to export: {path}"
+        ),
         EditDeliveryError::Stale(path) => {
-            format!("projenin bir kaynağı kaydedildikten sonra değişmiş ya da kaybolmuş: {path}")
+            say!(
+                "projenin bir kaynağı kaydedildikten sonra değişmiş ya da kaybolmuş: {path}",
+                "a source of the project has changed or gone missing since it was saved: {path}"
+            )
         }
         EditDeliveryError::ReverseLimit {
             clips,
             limit_seconds,
-        } => format!(
+        } => say!(
             "ters klip {clips} bellek sınırından ({}) uzun; kısaltın",
+            "reversed clip {clips} is longer than the memory limit ({}); shorten it",
             edit::clock(limit_seconds)
         ),
-        EditDeliveryError::SameOutput(_) => SAME_OUTPUT.to_owned(),
+        EditDeliveryError::SameOutput(_) => same_output(),
         EditDeliveryError::Export(error) => error.to_string(),
     }
 }
@@ -484,8 +561,9 @@ fn capture(
 fn record_screen(request: &CliRecordRequest, cancel: &Cancel) -> Result<u8, String> {
     let settings = match &request.settings {
         Some(file) if !file.is_file() => {
-            return Err(format!(
+            return Err(say!(
                 "kaydedici ayar dosyası bulunamadı: {}",
+                "the recorder settings file was not found: {}",
                 file.display()
             ));
         }
@@ -496,7 +574,7 @@ fn record_screen(request: &CliRecordRequest, cancel: &Cancel) -> Result<u8, Stri
     let tools = Tools::locate(None).map_err(|e| e.to_string())?;
     let machine = record_machine(&saved, &tools, cancel)?;
     if cancel.is_canceled() {
-        return Err("iptal edildi".into());
+        return Err(pick("iptal edildi", "canceled").into());
     }
     let plan = match record::plan(request, &saved, &machine, local_date()) {
         Ok(plan) => plan,
@@ -513,8 +591,12 @@ fn record_screen(request: &CliRecordRequest, cancel: &Cancel) -> Result<u8, Stri
     }
     if !request.json {
         eprintln!(
-            "kayıt başladı: {}. Durdurmak için Ctrl+C.",
-            plan.output.display()
+            "{}",
+            say!(
+                "kayıt başladı: {}. Durdurmak için Ctrl+C.",
+                "recording started: {}. Ctrl+C to stop.",
+                plan.output.display()
+            )
         );
     }
     let started = Instant::now();
@@ -529,22 +611,28 @@ fn record_screen(request: &CliRecordRequest, cancel: &Cancel) -> Result<u8, Stri
         }
         println!(
             "{} MB, {}",
-            bicim(recorded.output_mb, "0.0"),
+            number(recorded.output_mb, "0.0"),
             edit::elapsed_text(elapsed)
         );
     }
     match outcome {
         Ok((recorded, problem)) => {
             if let Some(problem) = problem {
-                eprintln!("hata: {problem}");
+                eprintln!("{}", say!("hata: {problem}", "error: {problem}"));
             }
             if recorded.partial {
-                eprintln!("kayıt eksik bitti: dosyanın sonu kesik olabilir");
+                eprintln!(
+                    "{}",
+                    say!(
+                        "kayıt eksik bitti: dosyanın sonu kesik olabilir",
+                        "the recording ended incomplete: the end of the file may be cut off"
+                    )
+                );
             }
             Ok(exit::IN_BAND)
         }
         Err(error) => {
-            eprintln!("hata: {error}");
+            eprintln!("{}", say!("hata: {error}", "error: {error}"));
             Ok(exit::ERROR)
         }
     }
@@ -553,7 +641,11 @@ fn record_screen(request: &CliRecordRequest, cancel: &Cancel) -> Result<u8, Stri
 fn deliver(request: &EditRequest, cancel: &Cancel) -> Result<u8, String> {
     let project = absolute(&request.input).map_err(|e| e.to_string())?;
     if !project.is_file() {
-        return Err(format!("dosya bulunamadı: {}", project.display()));
+        return Err(say!(
+            "dosya bulunamadı: {}",
+            "file not found: {}",
+            project.display()
+        ));
     }
     let project = project.to_string_lossy().into_owned();
     let mut job = open_project(&project).map_err(delivery_message)?;
@@ -602,7 +694,7 @@ fn deliver(request: &EditRequest, cancel: &Cancel) -> Result<u8, String> {
         eprint!("\r\x1b[K");
     }
     if matches!(&outcome, Err(error) if error.is_canceled()) {
-        return Err("iptal edildi".into());
+        return Err(pick("iptal edildi", "canceled").into());
     }
     let success = outcome.is_ok();
     let output_mb = std::fs::metadata(&plan.output_path)
@@ -618,11 +710,15 @@ fn deliver(request: &EditRequest, cancel: &Cancel) -> Result<u8, String> {
     outcome.map_err(|e| e.to_string())?;
     if !request.json {
         println!(
-            "{} ({} MB, kip {}, {})",
-            plan.output_path,
-            bicim(output_mb.unwrap_or_default(), "0.0"),
-            edit::mode_name(plan.effective),
-            edit::elapsed_text(elapsed)
+            "{}",
+            say!(
+                "{} ({} MB, kip {}, {})",
+                "{} ({} MB, mode {}, {})",
+                plan.output_path,
+                number(output_mb.unwrap_or_default(), "0.0"),
+                edit::mode_name(plan.effective),
+                edit::elapsed_text(elapsed)
+            )
         );
     }
     Ok(exit::IN_BAND)
@@ -636,11 +732,19 @@ fn watch_folder(request: &WatchRequest, cancel: &Cancel) -> Result<u8, String> {
     let folder = full_path(&request.folder).map_err(|e| e.to_string())?;
     let output = full_path(&request.output).map_err(|e| e.to_string())?;
     if !folder.is_dir() {
-        return Err(format!("izlenecek klasör yok: {}", folder.display()));
+        return Err(say!(
+            "izlenecek klasör yok: {}",
+            "the folder to watch does not exist: {}",
+            folder.display()
+        ));
     }
     if same_folder(&folder, &output).map_err(|e| e.to_string())? {
         eprintln!(
-            "çıktı klasörü izlenen klasörden farklı olmalı; yoksa çıktılar yeniden küçültülür"
+            "{}",
+            say!(
+                "çıktı klasörü izlenen klasörden farklı olmalı; yoksa çıktılar yeniden küçültülür",
+                "the output folder must differ from the watched folder; otherwise outputs are shrunk again"
+            )
         );
         return Ok(exit::USAGE);
     }
@@ -649,15 +753,32 @@ fn watch_folder(request: &WatchRequest, cancel: &Cancel) -> Result<u8, String> {
         .ok()
         .and_then(|exe| Folders::locate(exe.parent()?))
         .map(|folders| folders.settings_file().with_file_name("izle"));
-    let state = open_disk_state(&folder, &output, fallback.as_deref())
-        .map_err(|e| format!("durum dosyası okunamadı: {e}"))?;
+    let state = open_disk_state(&folder, &output, fallback.as_deref()).map_err(|e| {
+        say!(
+            "durum dosyası okunamadı: {e}",
+            "the state file could not be read: {e}"
+        )
+    })?;
     if let Some(backup) = &state.corrupt_backup {
-        eprintln!("durum dosyası okunamadı; {backup} olarak saklandı, liste boş başlıyor");
+        eprintln!(
+            "{}",
+            say!(
+                "durum dosyası okunamadı; {backup} olarak saklandı, liste boş başlıyor",
+                "the state file could not be read; it was kept as {backup}, the list starts empty"
+            )
+        );
     }
     if !state.writable {
         eprintln!("{}", watch::state_not_saved(&state.path, "-"));
     } else if Path::new(&state.path) != folder.join(STATE_FILE_NAME) {
-        eprintln!("izlenen klasöre yazılamıyor; durum dosyası {}", state.path);
+        eprintln!(
+            "{}",
+            say!(
+                "izlenen klasöre yazılamıyor; durum dosyası {}",
+                "the watched folder is not writable; the state file is {}",
+                state.path
+            )
+        );
     }
     let options = WatchOptions {
         folder: folder.to_string_lossy().into_owned(),
@@ -669,9 +790,13 @@ fn watch_folder(request: &WatchRequest, cancel: &Cancel) -> Result<u8, String> {
     };
     let mut watcher = WatchFolder::new(options, state.state);
     eprintln!(
-        "izleniyor: {} -> {}. Durdurmak için Ctrl+C.",
-        folder.display(),
-        output.display()
+        "{}",
+        say!(
+            "izleniyor: {} -> {}. Durdurmak için Ctrl+C.",
+            "watching: {} -> {}. Ctrl+C to stop.",
+            folder.display(),
+            output.display()
+        )
     );
     let end = watcher.run(
         &DiskHost { cancel },
@@ -699,7 +824,13 @@ fn watch_folder(request: &WatchRequest, cancel: &Cancel) -> Result<u8, String> {
     );
     let collided = watcher.collided_count();
     if collided > 0 {
-        eprintln!("{collided} dosya ad çakışması yüzünden atlandı");
+        eprintln!(
+            "{}",
+            say!(
+                "{collided} dosya ad çakışması yüzünden atlandı",
+                "{collided} files were skipped because of name collisions"
+            )
+        );
     }
     Ok(match end {
         WatchEnd::Canceled => exit::CANCELED,
@@ -771,7 +902,10 @@ fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<S
         eprintln!("{}", copy.note());
     }
     if external.scan {
-        eprintln!("altyazı paketleri sayılıyor");
+        eprintln!(
+            "{}",
+            say!("altyazı paketleri sayılıyor", "counting subtitle packets")
+        );
         let pick = find_foreign_audio(
             &info,
             options.preferred_language.as_deref().or(Some("tr")),
@@ -789,12 +923,17 @@ fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<S
         && filters::image_burn_stream(&info, &options.filters).is_none()
         && !capabilities.has_filter(filters::BURN_FILTER_NAME)
     {
-        return Err("bu ffmpeg altyazı yakamıyor: subtitles süzgeci (libass) yok".into());
+        return Err(pick(
+            "bu ffmpeg altyazı yakamıyor: subtitles süzgeci (libass) yok",
+            "this ffmpeg cannot burn subtitles: it lacks the subtitles filter (libass)",
+        )
+        .into());
     }
     let problems = filters::validate(&info, &options.filters);
     if !problems.is_empty() {
-        return Ok(rejected(format!(
+        return Ok(rejected(say!(
             "süzgeç geçersiz: {}",
+            "invalid filter: {}",
             problems.join("; ")
         )));
     }
@@ -803,7 +942,11 @@ fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<S
         Err(message) => return Ok(rejected(message)),
     };
     if options.audio_denoise && !capabilities.has_filter("afftdn") {
-        return Err("bu ffmpeg sesi temizleyemiyor: afftdn süzgeci yok".into());
+        return Err(pick(
+            "bu ffmpeg sesi temizleyemiyor: afftdn süzgeci yok",
+            "this ffmpeg cannot clean audio: it lacks the afftdn filter",
+        )
+        .into());
     }
     let meter = Meter {
         tools: &tools,
@@ -818,8 +961,19 @@ fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<S
         };
         options.filters.crop = decide(&samples, info.width, info.height);
         let message = options.filters.crop.map_or_else(
-            || "kırpılacak siyah kenar bulunamadı".to_owned(),
-            |rect| format!("siyah kenar kırpılıyor: {rect}"),
+            || {
+                pick(
+                    "kırpılacak siyah kenar bulunamadı",
+                    "no black bar to crop was found",
+                )
+                .to_owned()
+            },
+            |rect| {
+                say!(
+                    "siyah kenar kırpılıyor: {rect}",
+                    "cropping black bars: {rect}"
+                )
+            },
         );
         if quiet {
             eprintln!("{message}");
@@ -829,15 +983,16 @@ fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<S
     }
     let mut scene_list = Vec::new();
     let (mut profile, scene_seconds) = if request.measure {
-        eprintln!("sahneler taranıyor");
+        eprintln!("{}", say!("sahneler taranıyor", "scanning scenes"));
         let scenes = meter.scenes(&info).map_err(|e| e.to_string())?;
         let profile = meter
             .profile(&info, &options, scenes.as_deref(), |stage| {
                 eprintln!(
                     "{}",
                     match stage {
-                        MeasureStage::Probing => "zorluk ölçülüyor",
-                        MeasureStage::Calibrating => "kalite ayarlanıyor",
+                        MeasureStage::Probing => pick("zorluk ölçülüyor", "measuring difficulty"),
+                        MeasureStage::Calibrating =>
+                            pick("kalite ayarlanıyor", "calibrating quality"),
                     }
                 );
             })
@@ -875,9 +1030,13 @@ fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<S
         bound = Some((quality, found.bound));
         if !quiet && !request.plan_only {
             println!(
-                "kalite {} istendi, hedef {} MB",
-                bicim(quality, "0.#"),
-                bicim(options.target_mb, "0.##")
+                "{}",
+                say!(
+                    "kalite {} istendi, hedef {} MB",
+                    "quality {} requested, target {} MB",
+                    number(quality, "0.#"),
+                    number(options.target_mb, "0.##")
+                )
             );
         }
         profile = Some(settled);
@@ -891,8 +1050,9 @@ fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<S
             .as_ref()
             .is_some_and(|s| s.rejected_sample_rate().is_some())
     {
-        return Ok(rejected(format!(
-            "seçilen ses kodeği {rate} Hz örnekleme hızını yazamıyor"
+        return Ok(rejected(say!(
+            "seçilen ses kodeği {rate} Hz örnekleme hızını yazamıyor",
+            "the chosen audio codec cannot write a {rate} Hz sample rate"
         )));
     }
     let container = decided
@@ -902,11 +1062,11 @@ fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<S
         .map_or(OutputContainer::Mp4, |s| s.container);
     let output = output_path(request, &input, folder, container).map_err(|e| e.to_string())?;
     if same_file(&input, &output) {
-        eprintln!("{SAME_OUTPUT}");
+        eprintln!("{}", same_output());
         return Ok(Shrunk {
             code: exit::USAGE,
             output: None,
-            error: Some(SAME_OUTPUT.to_owned()),
+            error: Some(same_output()),
         });
     }
     let pass = match decided.plan.mode {
@@ -955,9 +1115,10 @@ fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<S
     };
     if free_bytes(&output).is_ok_and(|free| !has_enough_space(free, options.target_mb)) {
         let needed = megabytes(required_bytes(options.target_mb));
-        return Err(format!(
+        return Err(say!(
             "diskte en az {} MB boş yer gerekiyor",
-            bicim(needed, "0")
+            "at least {} MB of free disk space is needed",
+            number(needed, "0")
         ));
     }
     let plan = decided.plan;
@@ -967,7 +1128,7 @@ fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<S
             plan.codec,
             plan.width,
             plan.height,
-            bicim(plan.fps, "0.###"),
+            number(plan.fps, "0.###"),
             plan.video_bitrate_k
         );
     }
@@ -1004,12 +1165,12 @@ fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<S
     }
     let result = match outcome {
         Ok(delivery) => delivery.result,
-        Err(EncodeError::Canceled) => return Err("iptal edildi".into()),
+        Err(EncodeError::Canceled) => return Err(pick("iptal edildi", "canceled").into()),
         Err(error) => return Err(error.to_string()),
     };
     let elapsed = started.elapsed();
     let score = if request.vmaf && result.success && result.output_path.is_file() {
-        eprintln!("VMAF ölçülüyor");
+        eprintln!("{}", say!("VMAF ölçülüyor", "measuring VMAF"));
         let measured = vmaf_window(&info, &options, &result.plan_used)
             .map_err(str::to_owned)
             .and_then(|window| {
@@ -1021,7 +1182,11 @@ fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<S
                     has_filter: &|name| capabilities.has_filter(name),
                 };
                 if !meter.is_available() {
-                    return Err("bu ffmpeg'de libvmaf ya da zscale süzgeci yok".into());
+                    return Err(pick(
+                        "bu ffmpeg'de libvmaf ya da zscale süzgeci yok",
+                        "this ffmpeg lacks libvmaf or the zscale filter",
+                    )
+                    .into());
                 }
                 meter
                     .measure(&input, &result.output_path, window, false, &scene_list)
@@ -1030,12 +1195,24 @@ fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<S
         match measured {
             Ok(score) => {
                 if let Some(message) = &score.message {
-                    eprintln!("VMAF ölçülemedi: {message}");
+                    eprintln!(
+                        "{}",
+                        say!(
+                            "VMAF ölçülemedi: {message}",
+                            "VMAF could not be measured: {message}"
+                        )
+                    );
                 }
                 Some(score)
             }
             Err(message) => {
-                eprintln!("VMAF ölçülemedi: {message}");
+                eprintln!(
+                    "{}",
+                    say!(
+                        "VMAF ölçülemedi: {message}",
+                        "VMAF could not be measured: {message}"
+                    )
+                );
                 None
             }
         }
@@ -1052,25 +1229,33 @@ fn shrink(request: &Request, folder: Option<&Path>, cancel: &Cancel) -> Result<S
     }
     for attempt in result.trace.iter().filter(|_| !quiet) {
         println!(
-            "deneme {}: {} MB hedeflendi, {} MB çıktı ({})",
-            attempt.number,
-            bicim(attempt.aim_mb, "0.##"),
-            bicim(attempt.actual_mb, "0.##"),
-            attempt.branch
+            "{}",
+            say!(
+                "deneme {}: {} MB hedeflendi, {} MB çıktı ({})",
+                "attempt {}: {} MB targeted, {} MB produced ({})",
+                attempt.number,
+                number(attempt.aim_mb, "0.##"),
+                number(attempt.actual_mb, "0.##"),
+                attempt.branch
+            )
         );
     }
     for option in &result.dropped_options {
-        eprintln!("uyarı: {option}");
+        eprintln!("{}", say!("uyarı: {option}", "warning: {option}"));
     }
     if let Some(error) = &result.error {
-        eprintln!("hata: {error}");
+        eprintln!("{}", say!("hata: {error}", "error: {error}"));
     }
     if result.success && !quiet {
         println!(
-            "{} ({} MB, hedef {} MB)",
-            result.output_path.display(),
-            bicim(result.output_mb, "0.##"),
-            bicim(options.target_mb, "0.##")
+            "{}",
+            say!(
+                "{} ({} MB, hedef {} MB)",
+                "{} ({} MB, target {} MB)",
+                result.output_path.display(),
+                number(result.output_mb, "0.##"),
+                number(options.target_mb, "0.##")
+            )
         );
         if request.vmaf {
             println!("{}", vmaf_text(score.as_ref()));

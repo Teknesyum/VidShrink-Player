@@ -32,20 +32,11 @@ iki tarafın kaynağı okunarak çıkarıldı.
 
 ## 3. Komut Satırı
 
-| C# komutu | Rust |
-|---|---|
-| `kucult`, `donustur`, `kurgu`, `izle`, `gunluk` | var |
-| `plan` | yok |
-| `profiller` (listeleme, dışa aktarma) | yok |
-| `kaydet`, `tamamlama`, açık uygulamayı uzaktan yönetme | yok |
-| `--surum`, `yardim` | yok |
+C# komutlarının ve seçeneklerinin tamamı Rust'ta var (2027-01-01). `--dil` / `--lang` komut
+satırının kendi metinlerini Türkçe ya da İngilizce yazar; verilmezse sistemin dili geçerlidir.
 
-`kucult` için eksik seçenek kümeleri: kalite hedefi ve CRF, ön ayar ve profil, kesme ve bölüm,
-süzgeçler ve kırpma kipi, ses (kodek, normalleştirme, kazanç, örnekleme), dış ses ve altyazı,
-altyazı yakma ve tarama, kare hızı, `--json`, `--vmaf`, öncelik ve iş parçacığı.
-
-Bunların önünü kesen çekirdek eksiği süzgeç metnini çözen `VideoFilterChain.Parse` idi. Kalite
-hedefi (`calculator::target_mb_for_quality`) çekirdekte hazır.
+Eksik: alt kütüphanelerden gelen hata metinleri (`vidshrink-core`, `vidshrink-ffmpeg`,
+`vidshrink-update`, `vidshrink-instance`, `vidshrink-userdata`) İngilizce seçilince de Türkçe kalır.
 
 ## 4. Paylaşım
 

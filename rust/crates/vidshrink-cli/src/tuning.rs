@@ -1,3 +1,4 @@
+use crate::text::pick;
 use vidshrink_core::engine::arguments::is_known_preset;
 use vidshrink_core::engine::filters::{self, VideoFilterOptions};
 use vidshrink_core::engine::options::PlanOptions;
@@ -84,23 +85,28 @@ impl Tuning {
         match arg {
             "--kalite" | "--quality" => {
                 let v = value()?;
-                self.quality =
-                    Some(number(v, 1.0, 100.0).ok_or_else(|| {
-                        format!("kalite 1 ile 100 arasında bir sayı olmalı: {v}")
-                    })?);
+                self.quality = Some(number(v, 1.0, 100.0).ok_or_else(|| {
+                    say!(
+                        "kalite 1 ile 100 arasında bir sayı olmalı: {v}",
+                        "quality must be a number from 1 to 100: {v}"
+                    )
+                })?);
             }
             "--crf" => {
                 let v = value()?;
-                self.crf = Some(
-                    number(v, 0.0, 63.0)
-                        .ok_or_else(|| format!("CRF 0 ile 63 arasında bir sayı olmalı: {v}"))?,
-                );
+                self.crf = Some(number(v, 0.0, 63.0).ok_or_else(|| {
+                    say!(
+                        "CRF 0 ile 63 arasında bir sayı olmalı: {v}",
+                        "CRF must be a number from 0 to 63: {v}"
+                    )
+                })?);
             }
             "--on-ayar" | "--preset" => {
                 let v = value()?.trim().to_ascii_lowercase();
                 if !is_known_preset(&v) {
-                    return Err(format!(
-                        "bilinmeyen ön ayar: {v}. Seçilen kodeğe ait bir ön ayar adı yazın."
+                    return Err(say!(
+                        "bilinmeyen ön ayar: {v}. Seçilen kodeğe ait bir ön ayar adı yazın.",
+                        "unknown preset: {v}. Give a preset name that belongs to the chosen codec."
                     ));
                 }
                 self.preset = Some(v);
@@ -112,13 +118,21 @@ impl Tuning {
                         .parse()
                         .ok()
                         .filter(|n| [2, 4, 8, 16].contains(n))
-                        .ok_or_else(|| format!("ölçek çarpanı 2, 4, 8 ya da 16 olmalı: {v}"))?,
+                        .ok_or_else(|| {
+                            say!(
+                                "ölçek çarpanı 2, 4, 8 ya da 16 olmalı: {v}",
+                                "the modulus must be 2, 4, 8 or 16: {v}"
+                            )
+                        })?,
                 );
             }
             "--kes" | "--cut" => {
                 let v = value()?;
                 self.cut = Some(parse_range(v).ok_or_else(|| {
-                    format!("kesit değil: {v}. Örnekler: 10-40, 0:10-0:40, 90-.")
+                    say!(
+                        "kesit değil: {v}. Örnekler: 10-40, 0:10-0:40, 90-.",
+                        "not a range: {v}. Examples: 10-40, 0:10-0:40, 90-."
+                    )
                 })?);
             }
             "--bolum" | "--chapters" => {
@@ -126,8 +140,12 @@ impl Tuning {
                 self.chapters = Some(chapters(v).ok_or_else(|| bad_chapter(v))?);
             }
             "--suzgec" | "--filters" => {
-                self.filters = filters::parse_options(value()?)
-                    .map_err(|item| format!("tanınmayan süzgeç seçeneği: {item}"))?;
+                self.filters = filters::parse_options(value()?).map_err(|item| {
+                    say!(
+                        "tanınmayan süzgeç seçeneği: {item}",
+                        "unknown filter option: {item}"
+                    )
+                })?;
             }
             "--ses-kodek" | "--audio-codec" => {
                 let v = value()?;
@@ -137,8 +155,9 @@ impl Tuning {
                     "eac3" => AudioCodecChoice::Eac3,
                     "flac" => AudioCodecChoice::Flac,
                     _ => {
-                        return Err(format!(
-                            "tanınmayan ses kodeği: {v}. aac, ac3, eac3 ya da flac verin."
+                        return Err(say!(
+                            "tanınmayan ses kodeği: {v}. aac, ac3, eac3 ya da flac verin.",
+                            "unknown audio codec: {v}. Use aac, ac3, eac3 or flac."
                         ));
                     }
                 });
@@ -148,29 +167,36 @@ impl Tuning {
             "--ses-kazanc" | "--gain" => {
                 let v = value()?;
                 self.gain_db = Some(number(v, -20.0, 20.0).ok_or_else(|| {
-                    format!("kazanç -20 ile 20 dB arasında bir sayı olmalı: {v}")
+                    say!(
+                        "kazanç -20 ile 20 dB arasında bir sayı olmalı: {v}",
+                        "the gain must be a number from -20 to 20 dB: {v}"
+                    )
                 })?);
             }
             "--ses-hizi" | "--arate" => {
                 let v = value()?;
                 self.sample_rate = sample_rate(v).ok_or_else(|| {
-                    format!(
-                        "örnekleme hızı 8, 11.025, 12, 16, 22.05, 24, 32, 44.1, 48 (kHz) ya da auto olmalı: {v}"
+                    say!("örnekleme hızı 8, 11.025, 12, 16, 22.05, 24, 32, 44.1, 48 (kHz) ya da auto olmalı: {v}", "the sample rate must be 8, 11.025, 12, 16, 22.05, 24, 32, 44.1, 48 (kHz) or auto: {v}"
                     )
                 })?;
             }
             "--ses-drc" | "--drc" => {
                 let v = value()?;
-                self.drc =
-                    Some(number(v, 0.0, 4.0).ok_or_else(|| {
-                        format!("DRC ölçeği 0 ile 4 arasında bir sayı olmalı: {v}")
-                    })?);
+                self.drc = Some(number(v, 0.0, 4.0).ok_or_else(|| {
+                    say!(
+                        "DRC ölçeği 0 ile 4 arasında bir sayı olmalı: {v}",
+                        "the DRC scale must be a number from 0 to 4: {v}"
+                    )
+                })?);
             }
             "--meta-yok" | "--no-metadata" => self.drop_metadata = true,
             "--altyazi-dil" | "--subtitle-lang" => {
                 let v = value()?;
                 self.subtitle_languages = languages(v).ok_or_else(|| {
-                    format!("altyazı dili iki ya da üç harfli kodlardan oluşmalı: {v}")
+                    say!(
+                        "altyazı dili iki ya da üç harfli kodlardan oluşmalı: {v}",
+                        "subtitle languages must be two or three letter codes: {v}"
+                    )
                 })?;
             }
             "--ilk-altyazi" | "--first-subtitle" => self.first_subtitle = true,
@@ -178,10 +204,12 @@ impl Tuning {
             "--tavan-kare" | "--pfr" => self.peak_rate = true,
             "--kare-hizi" | "--fps" => {
                 let v = value()?;
-                self.fps =
-                    Some(number(v, 1.0, 240.0).ok_or_else(|| {
-                        format!("kare hızı 1 ile 240 arasında bir sayı olmalı: {v}")
-                    })?);
+                self.fps = Some(number(v, 1.0, 240.0).ok_or_else(|| {
+                    say!(
+                        "kare hızı 1 ile 240 arasında bir sayı olmalı: {v}",
+                        "the frame rate must be a number from 1 to 240: {v}"
+                    )
+                })?);
             }
             "--oncelik" | "--priority" => {
                 let v = value()?;
@@ -190,8 +218,9 @@ impl Tuning {
                     "normalin-alti" | "below-normal" => EncodePriority::BelowNormal,
                     "dusuk" | "low" => EncodePriority::Low,
                     _ => {
-                        return Err(format!(
-                            "öncelik normal, normalin-alti ya da dusuk olmalı: {v}"
+                        return Err(say!(
+                            "öncelik normal, normalin-alti ya da dusuk olmalı: {v}",
+                            "the priority must be normal, below-normal or low: {v}"
                         ));
                     }
                 };
@@ -204,8 +233,9 @@ impl Tuning {
                         .ok()
                         .filter(|n| (1..=64).contains(n))
                         .ok_or_else(|| {
-                            format!(
-                                "iş parçacığı sayısı 1 ile 64 arasında bir tam sayı olmalı: {v}"
+                            say!(
+                                "iş parçacığı sayısı 1 ile 64 arasında bir tam sayı olmalı: {v}",
+                                "the thread count must be a whole number from 1 to 64: {v}"
                             )
                         })?,
                 );
@@ -217,15 +247,21 @@ impl Tuning {
 
     pub fn validate(&self) -> Result<(), String> {
         if self.cut.is_some() && self.chapters.is_some() {
-            return Err(
-                "--kes ile --bolum birlikte verilemez; ikisi de kesit penceresi kurar.".into(),
-            );
+            return Err(pick(
+                "--kes ile --bolum birlikte verilemez; ikisi de kesit penceresi kurar.",
+                "--cut and --chapters cannot be combined; both set the range.",
+            )
+            .into());
         }
         if self.constant_rate && self.peak_rate {
-            return Err("--sabit-kare ile --tavan-kare birlikte verilemez; biri sabit, öbürü değişken kare hızı yazar.".into());
+            return Err(pick("--sabit-kare ile --tavan-kare birlikte verilemez; biri sabit, öbürü değişken kare hızı yazar.", "--cfr and --pfr cannot be combined; one writes a constant frame rate, the other a variable one.").into());
         }
         if self.peak_rate && self.fps.is_none() {
-            return Err("--tavan-kare bir tavan ister: --kare-hizi N ekleyin.".into());
+            return Err(pick(
+                "--tavan-kare bir tavan ister: --kare-hizi N ekleyin.",
+                "--pfr needs a ceiling: add --fps N.",
+            )
+            .into());
         }
         Ok(())
     }
@@ -262,7 +298,11 @@ impl Tuning {
     pub fn trim(&self, info: &MediaInfo) -> Result<Option<TrimWindow>, String> {
         let (start, end) = if let Some((from, to)) = self.chapters {
             if info.chapters.is_empty() {
-                return Err("kaynakta bölüm işareti yok".into());
+                return Err(pick(
+                    "kaynakta bölüm işareti yok",
+                    "the source has no chapter marks",
+                )
+                .into());
             }
             let (Some(first), Some(last)) =
                 (info.chapters.get(from - 1), info.chapters.get(to - 1))
@@ -280,12 +320,19 @@ impl Tuning {
                 Moment::Frame(f) if info.fps.is_finite() && info.fps > 0.0 => {
                     Ok(f64::from(f) / info.fps)
                 }
-                Moment::Frame(_) => Err("kaynağın kare hızı bilinmiyor, kesit saniyeyle verilmeli"),
+                Moment::Frame(_) => Err(pick(
+                    "kaynağın kare hızı bilinmiyor, kesit saniyeyle verilmeli",
+                    "the source frame rate is unknown; give the range in seconds",
+                )),
             };
             let start = seconds(start)?;
             let end = end.map(seconds).transpose()?;
             if end.is_some_and(|end| end <= start) {
-                return Err("kesitin sonu başından önce".into());
+                return Err(pick(
+                    "kesitin sonu başından önce",
+                    "the range ends before it starts",
+                )
+                .into());
             }
             (Some(start), end)
         } else {
@@ -296,5 +343,8 @@ impl Tuning {
 }
 
 fn bad_chapter(text: &str) -> String {
-    format!("bölüm numarası geçersiz ya da kaynakta yok: {text}")
+    say!(
+        "bölüm numarası geçersiz ya da kaynakta yok: {text}",
+        "the chapter number is invalid or not in the source: {text}"
+    )
 }

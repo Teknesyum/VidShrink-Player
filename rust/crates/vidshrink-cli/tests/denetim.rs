@@ -40,7 +40,7 @@ fn durum_ve_hata_yazilir() {
         [
             "kaydedici: kaydediyor",
             "son kayıt: a.mp4",
-            "oynatıcı: b.mp4, 12.3 sn (duraklatıldı)",
+            "oynatıcı: b.mp4, 12,3 sn (duraklatıldı)",
             "bir kodlama sürüyor",
         ]
     );

@@ -1,4 +1,4 @@
-use vidshrink_core::sayi::bicim;
+use crate::text::{number, pick};
 use vidshrink_instance::channel::default_channel;
 use vidshrink_instance::control::{
     self, CONNECT_TIMEOUT, Command, REPLY_TIMEOUT, RecorderState, Reply, Request, Status, errors,
@@ -23,7 +23,10 @@ pub fn parse(args: &[String]) -> Result<RemoteRequest, String> {
             "kayit-durdur" | "record-stop" => Command::RecordStop,
             "durum" | "status" => Command::Status,
             other if other.starts_with('-') => {
-                return Err(format!("bilinmeyen seçenek: {other}"));
+                return Err(say!(
+                    "bilinmeyen seçenek: {other}",
+                    "unknown option: {other}"
+                ));
             }
             other => return Err(unknown(other)),
         };
@@ -36,7 +39,10 @@ pub fn parse(args: &[String]) -> Result<RemoteRequest, String> {
 }
 
 fn unknown(action: &str) -> String {
-    format!("bilinmeyen denetim işi: {action}; kayit-baslat, kayit-durdur ya da durum yazın")
+    say!(
+        "bilinmeyen denetim işi: {action}; kayit-baslat, kayit-durdur ya da durum yazın",
+        "unknown control action: {action}; use record-start, record-stop or status"
+    )
 }
 
 pub fn send(command: Command) -> Reply {
@@ -52,42 +58,54 @@ pub fn error_text(reply: &Reply) -> String {
     let error = reply.error.as_deref();
     let detail = reply.detail.as_deref().or(error).unwrap_or("-");
     match error {
-        Some(errors::DISABLED) => {
-            "pencerenin denetim kanalı kapalı; VidShrink'i --denetim-kanali ile başlatın".into()
-        }
-        Some(errors::UNREACHABLE) => "açık bir VidShrink penceresi yanıt vermedi".into(),
-        Some(errors::UNSUPPORTED) => {
-            "açık VidShrink penceresi denetim komutları için çok eski".into()
-        }
-        Some(errors::BUSY) => format!("pencere meşgul: {detail}"),
-        _ => format!("pencere komutu reddetti: {detail}"),
+        Some(errors::DISABLED) => pick(
+            "pencerenin denetim kanalı kapalı; VidShrink'i --denetim-kanali ile başlatın",
+            "the window's control channel is off; start VidShrink with --control-channel",
+        )
+        .into(),
+        Some(errors::UNREACHABLE) => pick(
+            "açık bir VidShrink penceresi yanıt vermedi",
+            "no open VidShrink window answered",
+        )
+        .into(),
+        Some(errors::UNSUPPORTED) => pick(
+            "açık VidShrink penceresi denetim komutları için çok eski",
+            "the open VidShrink window is too old for control commands",
+        )
+        .into(),
+        Some(errors::BUSY) => say!("pencere meşgul: {detail}", "the window is busy: {detail}"),
+        _ => say!(
+            "pencere komutu reddetti: {detail}",
+            "the window refused the command: {detail}"
+        ),
     }
 }
 
 pub fn status_lines(status: &Status) -> Vec<String> {
     let recorder = match status.recorder {
-        RecorderState::Idle => "boşta",
-        RecorderState::Countdown => "geri sayıyor",
-        RecorderState::Running => "kaydediyor",
-        RecorderState::Paused => "duraklatıldı",
+        RecorderState::Idle => pick("boşta", "idle"),
+        RecorderState::Countdown => pick("geri sayıyor", "counting down"),
+        RecorderState::Running => pick("kaydediyor", "recording"),
+        RecorderState::Paused => pick("duraklatıldı", "paused"),
     };
-    let mut lines = vec![format!("kaydedici: {recorder}")];
+    let mut lines = vec![say!("kaydedici: {recorder}", "recorder: {recorder}")];
     if let Some(last) = &status.last_recording_path {
-        lines.push(format!("son kayıt: {last}"));
+        lines.push(say!("son kayıt: {last}", "last recording: {last}"));
     }
     if let Some(media) = &status.player_path {
-        lines.push(format!(
+        lines.push(say!(
             "oynatıcı: {media}, {} sn ({})",
-            bicim(status.position_seconds, "0.0"),
+            "player: {media}, {} s ({})",
+            number(status.position_seconds, "0.0"),
             if status.playing {
                 "oynuyor"
             } else {
-                "duraklatıldı"
+                pick("duraklatıldı", "paused")
             }
         ));
     }
     if status.encoding {
-        lines.push("bir kodlama sürüyor".into());
+        lines.push(pick("bir kodlama sürüyor", "an encode is running").into());
     }
     lines
 }

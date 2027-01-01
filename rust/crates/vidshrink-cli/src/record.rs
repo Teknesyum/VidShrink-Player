@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::text::pick;
 use vidshrink_core::engine::gif;
 use vidshrink_core::naming::{self, NameDate};
 use vidshrink_core::sayi::yuvarla;
@@ -44,7 +45,7 @@ pub fn parse(args: &[String]) -> Result<CliRecordRequest, String> {
     while let Some(arg) = args.next() {
         let mut value = || {
             args.next()
-                .ok_or_else(|| format!("{arg} bir değer bekliyor"))
+                .ok_or_else(|| say!("{arg} bir değer bekliyor", "{arg} needs a value"))
         };
         match arg.as_str() {
             "--sure" | "--duration" => {
@@ -52,8 +53,7 @@ pub fn parse(args: &[String]) -> Result<CliRecordRequest, String> {
                 let seconds = convert::clock(v)
                     .filter(|s| *s > 0.0 && *s <= MAX_SECONDS)
                     .ok_or_else(|| {
-                        format!(
-                            "geçersiz kayıt süresi: {v}; saniye ya da saat yazımı verin (90, 1:30), en çok 24 saat"
+                        say!("geçersiz kayıt süresi: {v}; saniye ya da saat yazımı verin (90, 1:30), en çok 24 saat", "invalid recording duration: {v}; use seconds or clock time (90, 1:30), at most 24 hours"
                         )
                     })?;
                 request.seconds = Some(seconds);
@@ -61,8 +61,9 @@ pub fn parse(args: &[String]) -> Result<CliRecordRequest, String> {
             "--cikti" | "--output" | "-o" => {
                 let v = value()?;
                 if container_of(v).is_none() {
-                    return Err(format!(
-                        "kayıt dosyasının uzantısı .mp4, .mkv, .mov ya da .gif olmalı: {v}"
+                    return Err(say!(
+                        "kayıt dosyasının uzantısı .mp4, .mkv, .mov ya da .gif olmalı: {v}",
+                        "the recording file extension must be .mp4, .mkv, .mov or .gif: {v}"
                     ));
                 }
                 request.output = Some(v.into());
@@ -70,9 +71,17 @@ pub fn parse(args: &[String]) -> Result<CliRecordRequest, String> {
             "--ayarlar" | "--settings" => request.settings = Some(value()?.into()),
             "--json" => request.json = true,
             other if other.starts_with('-') && other.len() > 1 => {
-                return Err(format!("bilinmeyen seçenek: {other}"));
+                return Err(say!(
+                    "bilinmeyen seçenek: {other}",
+                    "unknown option: {other}"
+                ));
             }
-            other => return Err(format!("kaydet girdi dosyası almaz: {other}")),
+            other => {
+                return Err(say!(
+                    "kaydet girdi dosyası almaz: {other}",
+                    "record takes no input file: {other}"
+                ));
+            }
         }
     }
     Ok(request)
@@ -529,7 +538,10 @@ fn ticks(seconds: f64) -> i64 {
 }
 
 fn missing(name: &str) -> String {
-    format!("kayıtlı cihaz bulunamadı, onsuz kaydediliyor: {name}")
+    say!(
+        "kayıtlı cihaz bulunamadı, onsuz kaydediliyor: {name}",
+        "a saved device was not found, recording without it: {name}"
+    )
 }
 
 fn device(
@@ -630,7 +642,7 @@ pub fn plan(
     let windows = machine.platform == HostPlatform::Windows;
     if saved.target == RecorderTargetKind::Window && !windows {
         return Err(
-            "pencere hedefi yalnız Windows'ta kaydedilir; kaydedicide ekran ya da bölge seçin"
+            pick("pencere hedefi yalnız Windows'ta kaydedilir; kaydedicide ekran ya da bölge seçin", "a window target is recorded only on Windows; choose a screen or a region in the recorder")
                 .into(),
         );
     }
@@ -658,7 +670,12 @@ pub fn plan(
             saved.audio_layout,
             saved.audio_filters,
         )
-        .map_err(|e| format!("kayıtlı ses kaynakları birlikte kaydedilemiyor: {e}"))?;
+        .map_err(|e| {
+            say!(
+                "kayıtlı ses kaynakları birlikte kaydedilemiyor: {e}",
+                "the saved audio sources cannot be recorded together: {e}"
+            )
+        })?;
         Some(plan)
     } else {
         None
@@ -760,8 +777,9 @@ pub fn plan(
     let output = absolute(output).map_err(|e| e.to_string())?;
     let errors = arguments::validate_messages(&request, &output.to_string_lossy());
     if !errors.is_empty() {
-        return Err(format!(
+        return Err(say!(
             "kayıtlı ayarlar bu kaydı kuramıyor: {}",
+            "the saved settings cannot set up this recording: {}",
             errors.join("; ")
         ));
     }

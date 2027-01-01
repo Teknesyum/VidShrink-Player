@@ -221,6 +221,7 @@ fn source(folder: &Folder) -> PathBuf {
 
 fn convert(input: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_vidshrink"))
+        .args(["--dil", "tr"])
         .arg("donustur")
         .arg(input)
         .args(args)

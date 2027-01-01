@@ -1,3 +1,4 @@
+use crate::text::pick;
 use std::path::{Path, PathBuf};
 
 use vidshrink_core::engine::options::PlanOptions;
@@ -5,6 +6,9 @@ use vidshrink_core::engine::plan::CodecPreference;
 use vidshrink_core::engine::strategy::SpeedMode;
 use vidshrink_core::engine::streams::{OutputContainer, container_of, extension_of};
 use vidshrink_ffmpeg::attempts::EncodeResult;
+
+#[macro_use]
+pub mod text;
 
 pub mod completion;
 pub mod convert;
@@ -18,7 +22,7 @@ pub mod source_titles;
 pub mod tuning;
 pub mod watch;
 
-pub const USAGE: &str = "\
+const USAGE_TR: &str = "\
 Kullanım:
   vidshrink kucult <dosya> --hedef <MB> [seçenekler]
   vidshrink plan <dosya> --hedef <MB> [seçenekler]
@@ -120,11 +124,127 @@ denetim (--denetim-kanali ile açılmış pencerenin kaydını yönetir):
   kayit-baslat, kayit-durdur, durum
   --json                  pencerenin yanıtını JSON olarak yaz
 
+--dil, --lang <tr|en>     her komutta: metinlerin dili (varsayılan sistemin dili)
+
 Çıkış kodları: 0 hedefte, 1 hata, 2 hedefin altında kaldı, 3 hedefi aştı,
 4 izlemede düşen ya da atlanan dosya var, 64 yanlış kullanım, 130 iptal
 ";
 
-const NO_INPUT: &str = "dosya verilmedi";
+const USAGE_EN: &str = "\
+Usage:
+  vidshrink shrink <file> --target <MB> [options]
+  vidshrink plan <file> --target <MB> [options]
+  vidshrink presets [--export FILE [--profile ID]]
+  vidshrink watch <folder> --output <folder> --target <MB> [options]
+  vidshrink convert <file> [options]
+  vidshrink export <project> [options]
+  vidshrink record [options]
+  vidshrink control <record-start|record-stop|status> [--json]
+  vidshrink completion <bash|zsh|fish|powershell>
+  vidshrink --log
+  vidshrink --version
+
+shrink and plan (plan only prints the decision, it does not encode):
+
+  --hedef, --target       target size: 25, 25MB, 1.5GB
+  --kodek, --codec        auto, h264, hevc, av1, vp9 (default auto)
+  --cikti, --output, -o   output file: .mp4 .mkv .webm .mov
+  --hizli, --fast         measure and encode with fast settings
+  --olcumsuz, --no-measure  decide without sampling the source
+  --vmaf                  measure the output quality against the source (slow)
+  --kirp, --crop          find black bars and crop them
+  --kirpma-kipi, --crop-mode  auto, conservative, none or custom
+  --kalite, --quality     quality from 1 to 100 instead of --target; finds the size
+  --profil, --profile     a built-in profile or your own: discord-free
+  --profil-dosyasi, --preset-file  VidShrink or HandBrake preset file
+  --json                  write the result as JSON
+  --crf                   lock the quality, 0-63
+  --on-ayar, --preset     encoder preset: slow, medium, p5...
+  --modul, --modulus      size multiple: 2, 4, 8, 16
+  --kes, --cut            only this range: 10-40, 0:10-0:40, 90-
+  --bolum, --chapters     only these chapters: 2 or 2-5
+  --suzgec, --filters     picture filters: crop=W:H:X:Y, denoise...
+  --ses-kodek, --audio-codec  aac, ac3, eac3, flac
+  --ses-temizle, --denoise    reduce audio noise
+  --ses-normal, --loudnorm    even out the loudness
+  --ses-kazanc, --gain    audio gain, -20 to 20 dB
+  --ses-hizi, --arate     sample rate: 44.1, 48, auto
+  --ses-drc, --drc        narrow the dynamic range, 0-4
+  --meta-yok, --no-metadata   write no metadata
+  --altyazi-dil, --subtitle-lang  only these languages: tur,eng
+  --ilk-altyazi, --first-subtitle  only the first subtitle
+  --altyazi, --subtitle   add an external subtitle file (repeatable)
+  --yan-altyazi, --sidecar-subtitles  add subtitles of the same name beside the video
+  --ses-dosyasi, --audio-file  add an external audio file
+  --ses-degistir, --replace-audio  use that file instead of the source audio
+  --yak, --burn           burn subtitle number N of the source into the picture
+  --yak-srt, --yak-ass      burn this subtitle file
+  --yak-yazi-tipi, --yak-boyut, --yak-kutu  style of the burned subtitle
+  --altyazi-tara, --subtitle-scan  find and burn the subtitle for foreign speech
+  --kare-hizi, --fps      at most this frame rate, 1-240
+  --sabit-kare, --cfr     write a constant frame rate
+  --tavan-kare, --pfr     variable frame rate with --fps as the ceiling
+  --oncelik, --priority   normal, below-normal, low
+  --is-parcacigi, --threads   encoder threads, 1-64
+  --tarama, --scan       list the titles without encoding (--json works)
+  --baslik, --title      title number
+  --ana-icerik, --main-feature  pick the longest title
+  --asgari-sure, --min-duration and --azami-sure, --max-duration  title length (s)
+
+watch (shrinks videos that arrive in the folder, Ctrl+C stops it):
+  --cikti, --output, -o   output folder, must differ from the watched one
+  --aralik, --interval    seconds between two looks (default 2)
+  --bir-kez, --once       exit when the files in the folder are done
+  --target, --codec, --fast, --no-measure   same as shrink
+
+convert:
+  --kap, --container      mp4 mkv webm mov avi mxf gif webp avif apng png jpg
+                          mp3 m4a wav flac opus ogg aiff ac3
+  --kodek, --codec        h264 h265 vp9 av1 copy prores dnxhr or an ffmpeg name
+  --crf | --bit-hizi, --bitrate   quality or kb/s (50-200000)
+  --cozunurluk, --resolution      source, 720 or 1280x720
+  --kare-hizi, --fps      source or 1-240
+  --ses-kodek, --audio-codec      aac opus mp3 pcm flac ac3 eac3 copy none
+  --ses-bit-hizi, --audio-bitrate kb/s (8-1536)
+  --kes, --cut            10-25, 1:05-2:10, 100f-250f, 10-
+  --kapak, --cover        cover picture (png, jpg)
+  --etiket-baslik, --etiket-sanatci, --etiket-yil, --etiket-yorum  tags
+  --meta-yok, --no-metadata   do not carry tags over
+  --bolum-ekle 1:30=Name  add a chapter; --bolumsuz drops the chapters
+  --onar, --repair        repackage a damaged file
+  --ek-arguman, --extra-args  extra options for ffmpeg
+  --json                  write the result as JSON
+  --cikti, --output, -o   output file (a folder for png and jpg)
+
+export (writes an editor project to a video):
+  --kip, --mode           fast, smart or full (default the project's mode)
+  --meta-yok, --no-metadata   do not carry tags over
+  --json                  write the result as JSON
+  --cikti, --output, -o   output file (default beside the source)
+
+record (records the screen with the recorder's saved settings, Ctrl+C ends it):
+  --sure, --duration      length: 90 or 1:30 (at most 24 hours)
+  --ayarlar, --settings   recorder settings file to read
+  --json                  write the result as JSON
+  --cikti, --output, -o   recording file: .mp4, .mkv, .mov or .gif
+
+control (drives the recording of a window opened with --control-channel):
+  record-start, record-stop, status
+  --json                  write the window's answer as JSON
+
+--dil, --lang <tr|en>     with any command: text language (default the system's)
+
+Exit codes: 0 on target, 1 error, 2 below the target, 3 above the target,
+4 files failed or were skipped while watching, 64 wrong usage, 130 canceled
+";
+
+pub fn usage() -> &'static str {
+    pick(USAGE_TR, USAGE_EN)
+}
+
+fn no_input() -> &'static str {
+    pick("dosya verilmedi", "no input file given")
+}
 const OUTPUT_EXTENSIONS: [&str; 4] = ["mp4", "mkv", "webm", "mov"];
 
 pub mod exit {
@@ -202,8 +322,11 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
             plan_only: true,
             ..request
         }),
-        Some(other) => Err(format!("bilinmeyen komut: {other}")),
-        None => Err("komut verilmedi".into()),
+        Some(other) => Err(say!(
+            "bilinmeyen komut: {other}",
+            "unknown command: {other}"
+        )),
+        None => Err(pick("komut verilmedi", "no command given").into()),
     }
 }
 
@@ -220,7 +343,7 @@ fn parse_options(args: &[String]) -> Result<Request, String> {
     while let Some(arg) = args.next() {
         let mut value = || {
             args.next()
-                .ok_or_else(|| format!("{arg} bir değer bekliyor"))
+                .ok_or_else(|| say!("{arg} bir değer bekliyor", "{arg} needs a value"))
         };
         if titles.parse(arg, &mut value)?
             || tuning.parse(arg, &mut value)?
@@ -231,11 +354,15 @@ fn parse_options(args: &[String]) -> Result<Request, String> {
         match arg.as_str() {
             "--hedef" | "--target" => {
                 let v = value()?;
-                target = Some(parse_size(v).ok_or_else(|| format!("geçersiz boyut: {v}"))?);
+                target = Some(
+                    parse_size(v)
+                        .ok_or_else(|| say!("geçersiz boyut: {v}", "invalid size: {v}"))?,
+                );
             }
             "--kodek" | "--codec" => {
                 let v = value()?;
-                codec = parse_codec(v).ok_or_else(|| format!("bilinmeyen kodek: {v}"))?;
+                codec = parse_codec(v)
+                    .ok_or_else(|| say!("bilinmeyen kodek: {v}", "unknown codec: {v}"))?;
             }
             "--hizli" | "--fast" => speed = SpeedMode::Fast,
             "--olcumsuz" | "--no-measure" => measure = false,
@@ -250,7 +377,12 @@ fn parse_options(args: &[String]) -> Result<Request, String> {
                     "temkinli" | "conservative" => CropChoice::Find(CropMode::Conservative),
                     "yok" | "none" => CropChoice::Off,
                     "elle" | "custom" => CropChoice::Manual,
-                    _ => return Err(format!("bilinmeyen kırpma kipi: {v}")),
+                    _ => {
+                        return Err(say!(
+                            "bilinmeyen kırpma kipi: {v}",
+                            "unknown crop mode: {v}"
+                        ));
+                    }
                 });
             }
             "--cikti" | "--output" | "-o" => {
@@ -259,13 +391,22 @@ fn parse_options(args: &[String]) -> Result<Request, String> {
                     .extension()
                     .is_some_and(|e| OUTPUT_EXTENSIONS.iter().any(|o| e.eq_ignore_ascii_case(o)));
                 if !known {
-                    return Err(format!("desteklenmeyen çıktı uzantısı: {}", path.display()));
+                    return Err(say!(
+                        "desteklenmeyen çıktı uzantısı: {}",
+                        "unsupported output extension: {}",
+                        path.display()
+                    ));
                 }
                 output = Some(path);
             }
-            other if other.starts_with('-') => return Err(format!("bilinmeyen seçenek: {other}")),
+            other if other.starts_with('-') => {
+                return Err(say!(
+                    "bilinmeyen seçenek: {other}",
+                    "unknown option: {other}"
+                ));
+            }
             other if input.is_none() => input = Some(PathBuf::from(other)),
-            other => return Err(format!("fazladan değer: {other}")),
+            other => return Err(say!("fazladan değer: {other}", "unexpected value: {other}")),
         }
     }
     source_titles::Options {
@@ -276,7 +417,11 @@ fn parse_options(args: &[String]) -> Result<Request, String> {
     tuning.validate()?;
     external.check()?;
     if target.is_some() && tuning.quality.is_some() {
-        return Err("--hedef ile --kalite birlikte verilemez".into());
+        return Err(pick(
+            "--hedef ile --kalite birlikte verilemez",
+            "--target and --quality cannot be combined",
+        )
+        .into());
     }
     if target.is_none()
         && tuning.quality.is_none()
@@ -284,11 +429,15 @@ fn parse_options(args: &[String]) -> Result<Request, String> {
         && preset_file.is_none()
         && !titles.scan
     {
-        return Err("--hedef ya da --kalite verilmedi; --profil da olur".into());
+        return Err(pick(
+            "--hedef ya da --kalite verilmedi; --profil da olur",
+            "--target or --quality is missing; --profile also works",
+        )
+        .into());
     }
     let crop = crop_choice(crop_mode, find_crop, tuning.filters.crop.is_some())?;
     Ok(Request {
-        input: input.ok_or(NO_INPUT)?,
+        input: input.ok_or(no_input())?,
         target_mb: target,
         codec,
         output,
@@ -320,20 +469,20 @@ fn crop_choice(
 ) -> Result<Option<CropMode>, String> {
     match mode {
         Some(CropChoice::Off) if find || rectangle => Err(
-            "--kirpma-kipi yok kırpmayı kapatır; --kirp ya da --suzgec crop= ile birlikte verilemez."
+            pick("--kirpma-kipi yok kırpmayı kapatır; --kirp ya da --suzgec crop= ile birlikte verilemez.", "--crop-mode none turns cropping off; it cannot be combined with --crop or --filters crop=.")
                 .into(),
         ),
         Some(CropChoice::Off) => Ok(None),
         Some(CropChoice::Manual) if find => Err(
-            "--kirpma-kipi elle yalnız elle verilen dikdörtgeni kullanır; --kirp ile birlikte verilemez."
+            pick("--kirpma-kipi elle yalnız elle verilen dikdörtgeni kullanır; --kirp ile birlikte verilemez.", "--crop-mode custom uses only the rectangle you give; it cannot be combined with --crop.")
                 .into(),
         ),
         Some(CropChoice::Manual) if !rectangle => {
-            Err("--kirpma-kipi elle bir dikdörtgen ister: --suzgec crop=G:Y:X:Y ekleyin.".into())
+            Err(pick("--kirpma-kipi elle bir dikdörtgen ister: --suzgec crop=G:Y:X:Y ekleyin.", "--crop-mode custom needs a rectangle: add --filters crop=W:H:X:Y.").into())
         }
         Some(CropChoice::Manual) => Ok(None),
         _ if rectangle && (find || mode.is_some()) => Err(
-            "siyah kenar yoklaması --suzgec crop= ile birlikte verilemez; elle kırpma için --kirpma-kipi elle yazın."
+            pick("siyah kenar yoklaması --suzgec crop= ile birlikte verilemez; elle kırpma için --kirpma-kipi elle yazın.", "black bar detection cannot be combined with --filters crop=; for a manual crop use --crop-mode custom.")
                 .into(),
         ),
         Some(CropChoice::Find(mode)) => Ok(Some(mode)),

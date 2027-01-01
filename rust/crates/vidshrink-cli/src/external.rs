@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use crate::text;
+use crate::text::pick;
 use vidshrink_core::engine::filters::{
     BURN_FONT_SIZE_MAX, BURN_FONT_SIZE_MIN, VideoFilterOptions, is_burn_font_name, validate,
 };
@@ -12,7 +14,9 @@ use vidshrink_core::subtitles::foreign_audio::{ForeignAudioOutcome, ForeignAudio
 const AUDIO_EXTENSIONS: [&str; 11] = [
     "aac", "ac3", "eac3", "flac", "m4a", "mka", "mp3", "ogg", "opus", "wav", "wma",
 ];
-const CONFLICT: &str = "--yak, --yak-srt ve --yak-ass'tan yalnız biri, bir kez verilebilir; görüntüye tek altyazı yakılır.";
+fn conflict() -> String {
+    pick("--yak, --yak-srt ve --yak-ass'tan yalnız biri, bir kez verilebilir; görüntüye tek altyazı yakılır.", "only one of --yak, --yak-srt and --yak-ass can be given, once; a single subtitle is burned into the picture.").to_owned()
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct External {
@@ -64,15 +68,17 @@ fn full(path: &Path) -> String {
 }
 
 fn bad_subtitle(path: &Path) -> String {
-    format!(
+    say!(
         "altyazı dosyası yok ya da .srt/.ass/.ssa/.vtt değil: {}",
+        "the subtitle file is missing or is not .srt/.ass/.ssa/.vtt: {}",
         path.display()
     )
 }
 
 fn bad_audio(path: &Path) -> String {
-    format!(
+    say!(
         "ses dosyası yok ya da .aac/.ac3/.eac3/.flac/.m4a/.mka/.mp3/.ogg/.opus/.wav/.wma değil: {}",
+        "the audio file is missing or is not .aac/.ac3/.eac3/.flac/.m4a/.mka/.mp3/.ogg/.opus/.wav/.wma: {}",
         path.display()
     )
 }
@@ -148,7 +154,7 @@ impl External {
             "--yak-srt" | "--srt-burn" | "--yak-ass" | "--ssa-burn" => {
                 let path = PathBuf::from(value()?);
                 if self.burn_file.is_some() {
-                    return Err(CONFLICT.into());
+                    return Err(conflict());
                 }
                 let srt = matches!(arg, "--yak-srt" | "--srt-burn");
                 let fits = match extension(&path).as_str() {
@@ -157,8 +163,9 @@ impl External {
                     _ => false,
                 };
                 if !fits {
-                    return Err(format!(
+                    return Err(say!(
                         "yakılacak altyazı dosyası --yak-srt için .srt, --yak-ass için .ass ya da .ssa olmalı: {}",
+                        "the subtitle to burn must be .srt for --yak-srt, .ass or .ssa for --yak-ass: {}",
                         path.display()
                     ));
                 }
@@ -167,8 +174,9 @@ impl External {
             "--yak-yazi-tipi" | "--burn-font" => {
                 let v = value()?;
                 if !is_burn_font_name(v) {
-                    return Err(format!(
-                        "yazı tipi adında yalnız harf, rakam, boşluk ve - _ . olabilir: {v}"
+                    return Err(say!(
+                        "yazı tipi adında yalnız harf, rakam, boşluk ve - _ . olabilir: {v}",
+                        "a font name may hold only letters, digits, spaces and - _ . : {v}"
                     ));
                 }
                 self.font = Some(v.clone());
@@ -181,8 +189,9 @@ impl External {
                         .ok()
                         .filter(|n| (BURN_FONT_SIZE_MIN..=BURN_FONT_SIZE_MAX).contains(n))
                         .ok_or_else(|| {
-                            format!(
-                                "yakılan altyazının boyutu 6 ile 200 arasında tam sayı olmalı: {v}"
+                            say!(
+                                "yakılan altyazının boyutu 6 ile 200 arasında tam sayı olmalı: {v}",
+                                "the burned subtitle size must be a whole number from 6 to 200: {v}"
                             )
                         })?,
                 );
@@ -197,17 +206,21 @@ impl External {
     pub fn check(&self) -> Result<(), String> {
         let burns = self.burn.is_some() || self.burn_file.is_some();
         if self.burn.is_some() && self.burn_file.is_some() {
-            return Err(CONFLICT.into());
+            return Err(conflict());
         }
         if self.replace_audio && self.audio.is_none() {
-            return Err("--ses-degistir için --ses-dosyasi ile bir ses dosyası verin.".into());
+            return Err(pick(
+                "--ses-degistir için --ses-dosyasi ile bir ses dosyası verin.",
+                "--replace-audio needs an audio file: add --audio-file.",
+            )
+            .into());
         }
         if self.scan && burns {
-            return Err("--altyazi-tara yakılacak altyazıyı kendi seçer; --yak, --yak-srt ya da --yak-ass ile birlikte verilemez.".into());
+            return Err(pick("--altyazi-tara yakılacak altyazıyı kendi seçer; --yak, --yak-srt ya da --yak-ass ile birlikte verilemez.", "--subtitle-scan picks the subtitle itself; it cannot be combined with --burn, --yak-srt or --yak-ass.").into());
         }
         let styled = self.font.is_some() || self.size.is_some() || self.boxed;
         if styled && !burns && !self.scan {
-            return Err("--yak-yazi-tipi, --yak-boyut ve --yak-kutu yakılan altyazının biçimidir; --yak, --yak-srt, --yak-ass ya da --altyazi-tara da verin.".into());
+            return Err(pick("--yak-yazi-tipi, --yak-boyut ve --yak-kutu yakılan altyazının biçimidir; --yak, --yak-srt, --yak-ass ya da --altyazi-tara da verin.", "--burn-font, --burn-size and --burn-box style the burned subtitle; add --burn, --yak-srt, --yak-ass or --subtitle-scan.").into());
         }
         Ok(())
     }
@@ -282,8 +295,13 @@ impl External {
         let Some(path) = &self.burn_file else {
             return Ok(None);
         };
-        let bytes = std::fs::read(path)
-            .map_err(|_| format!("yakılacak altyazı dosyası bulunamadı: {}", path.display()))?;
+        let bytes = std::fs::read(path).map_err(|_| {
+            say!(
+                "yakılacak altyazı dosyası bulunamadı: {}",
+                "the subtitle file to burn was not found: {}",
+                path.display()
+            )
+        })?;
         let copy = Utf8Copy::make(path, &bytes)?;
         filters.burn_file = Some(copy.as_ref().map_or_else(|| full(path), |c| full(&c.path)));
         Ok(copy)
@@ -291,8 +309,9 @@ impl External {
 }
 
 fn no_such_burn(number: &str) -> String {
-    format!(
-        "{number} numarada yakılacak altyazı yok. Numara 1'den sayılır; metin ve resim altyazı (PGS, VOBSUB, DVB) yakılır."
+    say!(
+        "{number} numarada yakılacak altyazı yok. Numara 1'den sayılır; metin ve resim altyazı (PGS, VOBSUB, DVB) yakılır.",
+        "there is no subtitle to burn at number {number}. Numbers start at 1; text and picture subtitles (PGS, VOBSUB, DVB) can be burned."
     )
 }
 
@@ -313,8 +332,9 @@ pub struct Utf8Copy {
 
 impl Utf8Copy {
     pub fn note(&self) -> String {
-        format!(
+        say!(
             "{}: dosya UTF-8 değil, {} olarak okundu. Harfler yanlış çıkarsa dosyayı UTF-8 olarak kaydedin.",
+            "{}: the file is not UTF-8, it was read as {}. If letters come out wrong, save the file as UTF-8.",
             self.source.display(),
             self.encoding
         )
@@ -326,8 +346,9 @@ impl Utf8Copy {
         );
         match SubtitleCharset::read(bytes, ansi_code_page(&locale)) {
             SubtitleCharset::Utf8 => Ok(None),
-            SubtitleCharset::Unknown => Err(format!(
+            SubtitleCharset::Unknown => Err(say!(
                 "altyazı dosyasının karakter kodlaması anlaşılamadı; dosyayı UTF-8 olarak kaydedip yeniden deneyin: {}",
+                "the character encoding of the subtitle file could not be determined; save it as UTF-8 and try again: {}",
                 source.display()
             )),
             SubtitleCharset::Converted { name, text } => {
@@ -343,8 +364,13 @@ impl Utf8Copy {
                     path,
                     encoding: name.into_owned(),
                 };
-                std::fs::write(&copy.path, text)
-                    .map_err(|e| format!("{} yazılamadı: {e}", copy.path.display()))?;
+                std::fs::write(&copy.path, text).map_err(|e| {
+                    say!(
+                        "{} yazılamadı: {e}",
+                        "{} could not be written: {e}",
+                        copy.path.display()
+                    )
+                })?;
                 Ok(Some(copy))
             }
         }
@@ -361,22 +387,21 @@ pub fn scan_message(pick: &ForeignAudioPick) -> String {
     let number = pick.number.unwrap_or_default();
     let text = match pick.outcome {
         ForeignAudioOutcome::Flagged => {
-            format!("{number}. altyazı zorunlu bayrağı taşıyor; görüntüye yakılıyor.")
+            say!("{number}. altyazı zorunlu bayrağı taşıyor; görüntüye yakılıyor.", "subtitle {number} carries the forced flag; it is burned into the picture.")
         }
-        ForeignAudioOutcome::Sparse => format!(
-            "{number}. altyazıda {} paket var, aynı dildeki en dolu izde {}; görüntüye yakılıyor.",
+        ForeignAudioOutcome::Sparse => say!("{number}. altyazıda {} paket var, aynı dildeki en dolu izde {}; görüntüye yakılıyor.", "subtitle {number} has {} packets, the fullest track in the same language has {}; it is burned into the picture.",
             pick.packets, pick.fullest_packets
         ),
         ForeignAudioOutcome::NoSubtitles => {
-            "kaynakta yakılabilir altyazı yok; hiçbir şey yakılmıyor.".into()
+            text::pick("kaynakta yakılabilir altyazı yok; hiçbir şey yakılmıyor.", "the source has no subtitle that can be burned; nothing is burned.").into()
         }
-        ForeignAudioOutcome::NotMeasured => "altyazı paketleri sayılamadı; iz seçilmedi.".into(),
+        ForeignAudioOutcome::NotMeasured => text::pick("altyazı paketleri sayılamadı; iz seçilmedi.", "the subtitle packets could not be counted; no track was chosen.").into(),
         ForeignAudioOutcome::NoCandidate => {
-            "aynı dilde dolu bir izin yanında seyrek iz yok; iz seçilmedi.".into()
+            text::pick("aynı dilde dolu bir izin yanında seyrek iz yok; iz seçilmedi.", "there is no sparse track next to a full one in the same language; no track was chosen.").into()
         }
         ForeignAudioOutcome::Ambiguous => {
-            "birden çok iz yabancı ses izine benziyor; iz seçilmedi. --yak N ile seçin.".into()
+            text::pick("birden çok iz yabancı ses izine benziyor; iz seçilmedi. --yak N ile seçin.", "more than one track looks like a foreign-audio track; none was chosen. Pick one with --burn N.").into()
         }
     };
-    format!("altyazı taraması: {text}")
+    say!("altyazı taraması: {text}", "subtitle scan: {text}")
 }

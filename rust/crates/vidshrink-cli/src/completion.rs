@@ -1,3 +1,4 @@
+use crate::text::pick;
 use vidshrink_core::engine::presets;
 
 use crate::convert::{AUDIO_CODECS, CONTAINERS, VIDEO_CODECS};
@@ -15,19 +16,24 @@ const SHELLS: [&str; 4] = ["bash", "zsh", "fish", "powershell"];
 
 pub fn parse(args: &[String]) -> Result<Shell, String> {
     match args {
-        [] => Err("tamamlama bir kabuk ister: bash, zsh, fish ya da powershell".into()),
+        [] => Err(pick(
+            "tamamlama bir kabuk ister: bash, zsh, fish ya da powershell",
+            "completion needs a shell: bash, zsh, fish or powershell",
+        )
+        .into()),
         [name] => Ok(match name.trim().to_ascii_lowercase().as_str() {
             "bash" => Shell::Bash,
             "zsh" => Shell::Zsh,
             "fish" => Shell::Fish,
             "powershell" | "pwsh" | "ps" => Shell::PowerShell,
             _ => {
-                return Err(format!(
-                    "bilinmeyen kabuk: {name}; bash, zsh, fish ya da powershell verin"
+                return Err(say!(
+                    "bilinmeyen kabuk: {name}; bash, zsh, fish ya da powershell verin",
+                    "unknown shell: {name}; use bash, zsh, fish or powershell"
                 ));
             }
         }),
-        [_, extra, ..] => Err(format!("fazladan değer: {extra}")),
+        [_, extra, ..] => Err(say!("fazladan değer: {extra}", "unexpected value: {extra}")),
     }
 }
 
@@ -55,6 +61,8 @@ impl Command {
 }
 
 const HELP: Words = &["-h", "--yardim", "--help"];
+
+const LANGUAGE: Words = &["--dil", "--lang"];
 
 const SIZE_FLAGS: Words = &[
     "--json",
@@ -251,7 +259,7 @@ pub fn commands() -> Vec<Command> {
         values: Vec::new(),
         positional,
     };
-    vec![
+    let mut commands = vec![
         Command {
             names: &["kucult", "shrink", "plan"],
             flags: [HELP, SIZE_FLAGS, SINGLE_FLAGS].concat(),
@@ -330,7 +338,12 @@ pub fn commands() -> Vec<Command> {
         plain(&["gunluk"], &[]),
         plain(&["yardim", "help"], &[]),
         plain(&["surum", "version"], &[]),
-    ]
+    ];
+    for command in commands.iter_mut().filter(|c| !c.flags.is_empty()) {
+        command.value_options.extend(LANGUAGE);
+        command.values.push((LANGUAGE, vec!["tr", "en"]));
+    }
+    commands
 }
 
 pub fn script(shell: Shell) -> String {

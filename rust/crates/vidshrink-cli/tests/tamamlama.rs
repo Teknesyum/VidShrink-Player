@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use vidshrink_cli::completion::{Command, Shell, commands, parse, script};
 
+const LANGUAGE: [&str; 2] = ["--dil", "--lang"];
 const HELP: [&str; 3] = ["-h", "--yardim", "--help"];
 
 fn ask(command: &Command, words: &[&str]) -> Result<(), String> {
@@ -29,7 +30,11 @@ fn ask(command: &Command, words: &[&str]) -> Result<(), String> {
 #[test]
 fn her_secenek_ayristiricida_var() {
     for command in commands() {
-        for option in &command.value_options {
+        for option in command
+            .value_options
+            .iter()
+            .filter(|o| !LANGUAGE.contains(*o))
+        {
             let error = ask(&command, &[option]).unwrap_err();
             assert!(
                 error.contains("bir değer bekliyor"),
@@ -83,6 +88,9 @@ fn onerilen_degerler_kabul_ediliyor() {
         for (options, values) in &command.values {
             for option in *options {
                 assert!(command.value_options.contains(option), "{option}");
+                if LANGUAGE.contains(option) {
+                    continue;
+                }
                 for value in values {
                     if let Err(error) = ask(&command, &[option, value]) {
                         let needs_rectangle = ["elle", "custom"].contains(value);

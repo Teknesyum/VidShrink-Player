@@ -142,6 +142,7 @@ fn source(folder: &Folder) -> PathBuf {
 
 fn shrink(input: &Path, rest: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_vidshrink"))
+        .args(["--dil", "tr"])
         .arg("kucult")
         .arg(input)
         .args(rest)

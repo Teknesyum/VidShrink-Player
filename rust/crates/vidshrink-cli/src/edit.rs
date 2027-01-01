@@ -1,10 +1,11 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::text::{number, pick};
 use serde_json::json;
 use vidshrink_core::edit::export::{ExportMode, ExportPlan};
 use vidshrink_core::edit::project::EditProjectJob;
-use vidshrink_core::sayi::{bicim, yuvarla};
+use vidshrink_core::sayi::yuvarla;
 
 use crate::exit;
 
@@ -36,26 +37,38 @@ pub fn parse(args: &[String]) -> Result<EditRequest, String> {
     while let Some(arg) = args.next() {
         let mut value = || {
             args.next()
-                .ok_or_else(|| format!("{arg} bir değer bekliyor"))
+                .ok_or_else(|| say!("{arg} bir değer bekliyor", "{arg} needs a value"))
         };
         match arg.as_str() {
             "--cikti" | "--output" | "-o" => request.output = Some(value()?.into()),
             "--kip" | "--mode" => {
                 let v = value()?;
-                let mode = parse_mode(v)
-                    .ok_or_else(|| format!("bilinmeyen kip: {v}; hizli, akilli ya da tam verin"))?;
+                let mode = parse_mode(v).ok_or_else(|| {
+                    say!(
+                        "bilinmeyen kip: {v}; hizli, akilli ya da tam verin",
+                        "unknown mode: {v}; use fast, smart or full"
+                    )
+                })?;
                 request.mode = Some(mode);
             }
             "--meta-yok" | "--no-metadata" => request.drop_metadata = true,
             "--json" => request.json = true,
             other if other.starts_with('-') && other.len() > 1 => {
-                return Err(format!("bilinmeyen seçenek: {other}"));
+                return Err(say!(
+                    "bilinmeyen seçenek: {other}",
+                    "unknown option: {other}"
+                ));
             }
-            other if input.is_some() => return Err(format!("fazladan girdi: {other}")),
+            other if input.is_some() => {
+                return Err(say!("fazladan girdi: {other}", "unexpected input: {other}"));
+            }
             other => input = Some(PathBuf::from(other)),
         }
     }
-    request.input = input.ok_or("düzenleyici projesi verilmedi")?;
+    request.input = input.ok_or(pick(
+        "düzenleyici projesi verilmedi",
+        "no editor project given",
+    ))?;
     Ok(request)
 }
 
@@ -72,7 +85,7 @@ pub fn clock(seconds: f64) -> String {
 pub fn elapsed_text(elapsed: Duration) -> String {
     let seconds = elapsed.as_secs_f64();
     if seconds < 60.0 {
-        bicim(seconds, "0.0") + " s"
+        number(seconds, "0.0") + " s"
     } else {
         clock(seconds)
     }

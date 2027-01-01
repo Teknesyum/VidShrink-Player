@@ -1,8 +1,9 @@
 use std::path::{Path, PathBuf};
 
+use crate::text::pick;
 use vidshrink_core::engine::watch::{DEFAULT_INTERVAL_TICKS, WatchEvent, WatchEventKind};
 
-use crate::{NO_INPUT, Request, parse_options};
+use crate::{Request, no_input, parse_options};
 
 const LONGEST_INTERVAL: f64 = 86_400.0;
 const TICKS_PER_SECOND: f64 = 10_000_000.0;
@@ -30,14 +31,18 @@ pub fn parse(args: &[String]) -> Result<WatchRequest, String> {
     while let Some(arg) = args.next() {
         let mut value = || {
             args.next()
-                .ok_or_else(|| format!("{arg} bir değer bekliyor"))
+                .ok_or_else(|| say!("{arg} bir değer bekliyor", "{arg} needs a value"))
         };
         match arg.as_str() {
             "--cikti" | "--output" | "-o" => output = Some(PathBuf::from(value()?)),
             "--aralik" | "--interval" => {
                 let v = value()?;
-                interval_ticks = parse_interval(v)
-                    .ok_or_else(|| format!("aralık pozitif bir saniye sayısı olmalı: {v}"))?;
+                interval_ticks = parse_interval(v).ok_or_else(|| {
+                    say!(
+                        "aralık pozitif bir saniye sayısı olmalı: {v}",
+                        "the interval must be a positive number of seconds: {v}"
+                    )
+                })?;
             }
             "--bir-kez" | "--once" => once = true,
             "--kirp"
@@ -111,7 +116,10 @@ pub fn parse(args: &[String]) -> Result<WatchRequest, String> {
             | "--burn-box"
             | "--altyazi-tara"
             | "--subtitle-scan" => {
-                return Err(format!("izle bu seçeneği almaz: {arg}"));
+                return Err(say!(
+                    "izle bu seçeneği almaz: {arg}",
+                    "watch does not take this option: {arg}"
+                ));
             }
             "--hedef" | "--target" | "--kodek" | "--codec" | "--kalite" | "--quality"
             | "--oncelik" | "--priority" | "--is-parcacigi" | "--threads" | "--profil"
@@ -123,8 +131,8 @@ pub fn parse(args: &[String]) -> Result<WatchRequest, String> {
         }
     }
     let mut shrink = parse_options(&rest).map_err(|error| {
-        if error == NO_INPUT {
-            "izlenecek klasör verilmedi".to_owned()
+        if error == no_input() {
+            pick("izlenecek klasör verilmedi", "no folder to watch given").to_owned()
         } else {
             error
         }
@@ -132,7 +140,10 @@ pub fn parse(args: &[String]) -> Result<WatchRequest, String> {
     shrink.json_line = true;
     Ok(WatchRequest {
         folder: shrink.input.clone(),
-        output: output.ok_or("izle bir çıktı klasörü ister: --cikti KLASÖR")?,
+        output: output.ok_or(pick(
+            "izle bir çıktı klasörü ister: --cikti KLASÖR",
+            "watch needs an output folder: --output FOLDER",
+        ))?,
         interval_ticks,
         once,
         shrink,
@@ -146,27 +157,45 @@ fn name(path: &str) -> String {
 }
 
 pub fn state_not_saved(path: &str, reason: &str) -> String {
-    format!("durum dosyası yazılamadı: {path}: {reason}. İzleme sürüyor.")
+    say!(
+        "durum dosyası yazılamadı: {path}: {reason}. İzleme sürüyor.",
+        "the state file could not be written: {path}: {reason}. Watching goes on."
+    )
 }
 
 pub fn message(event: &WatchEvent) -> String {
     let file = name(&event.path);
     let detail = event.detail.as_deref().unwrap_or("-");
     match event.kind {
-        WatchEventKind::Waiting => format!("yazımın bitmesi bekleniyor: {file}"),
-        WatchEventKind::Processing => format!("küçültülüyor: {file}"),
-        WatchEventKind::Done => format!("bitti: {file} -> {}", name(detail)),
-        WatchEventKind::Failed => format!(
-            "başarısız, not edildi: {file}: {detail}. Sonraki başlatmada bir kez daha denenir."
+        WatchEventKind::Waiting => say!(
+            "yazımın bitmesi bekleniyor: {file}",
+            "waiting for the file to be written: {file}"
         ),
-        WatchEventKind::Skipped => format!("atlandı, bu izlemenin çıktısı: {file}"),
+        WatchEventKind::Processing => say!("küçültülüyor: {file}", "shrinking: {file}"),
+        WatchEventKind::Done => say!("bitti: {file} -> {}", "done: {file} -> {}", name(detail)),
+        WatchEventKind::Failed => say!(
+            "başarısız, not edildi: {file}: {detail}. Sonraki başlatmada bir kez daha denenir.",
+            "failed, noted: {file}: {detail}. It is tried once more on the next start."
+        ),
+        WatchEventKind::Skipped => say!(
+            "atlandı, bu izlemenin çıktısı: {file}",
+            "skipped, an output of this watch: {file}"
+        ),
         WatchEventKind::Changed => {
-            format!("dosya küçültülürken değişti; çıktı silindi, yeniden denenecek: {file}")
+            say!(
+                "dosya küçültülürken değişti; çıktı silindi, yeniden denenecek: {file}",
+                "the file changed while it was shrunk; the output was deleted, it will be tried again: {file}"
+            )
         }
         WatchEventKind::StateNotSaved => state_not_saved(&event.path, detail),
-        WatchEventKind::Stopped => "izleme durdu; durum dosyası kaydedildi".to_owned(),
-        WatchEventKind::Collided => format!(
-            "atlandı: {file} — {detail} ile ad çakışıyor (harf farkı). Birini yeniden adlandırın."
+        WatchEventKind::Stopped => pick(
+            "izleme durdu; durum dosyası kaydedildi",
+            "watching stopped; the state file was saved",
+        )
+        .to_owned(),
+        WatchEventKind::Collided => say!(
+            "atlandı: {file} — {detail} ile ad çakışıyor (harf farkı). Birini yeniden adlandırın.",
+            "skipped: {file} — its name collides with {detail} (letter case). Rename one of them."
         ),
     }
 }
