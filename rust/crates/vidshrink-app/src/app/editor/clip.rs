@@ -1,3 +1,4 @@
+use super::color::ColorField;
 use crate::app::*;
 use crate::i18n::{tr, tr_fmt};
 use gpui::{Div, FocusHandle};
@@ -18,7 +19,7 @@ pub(crate) struct ClipPanel {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Number {
+pub(super) enum Number {
     Transition,
     Speed,
     Scale,
@@ -33,6 +34,7 @@ enum Number {
     FadeIn,
     FadeOut,
     Volume,
+    Color(ColorField),
 }
 
 impl Number {
@@ -52,6 +54,7 @@ impl Number {
             Self::FadeIn => "editor.clip.fade-in",
             Self::FadeOut => "editor.clip.fade-out",
             Self::Volume => "editor.clip.volume",
+            Self::Color(field) => field.label(),
         }
     }
 
@@ -74,10 +77,11 @@ impl Number {
             Self::FadeIn => seconds(fx.fade_in),
             Self::FadeOut => seconds(fx.fade_out),
             Self::Volume => fx.volume_db,
+            Self::Color(field) => field.value(fx),
         }
     }
 
-    fn edit(
+    pub(super) fn edit(
         self,
         timeline: &mut EditTimeline,
         index: usize,
@@ -115,6 +119,7 @@ impl Number {
                     Self::FadeIn => fx.fade_in = ticks(value.clamp(0.0, length)),
                     Self::FadeOut => fx.fade_out = ticks(value.clamp(0.0, length)),
                     Self::Volume => fx.volume_db = value,
+                    Self::Color(field) => field.update(&mut fx, value),
                     Self::Speed | Self::Transition => unreachable!(),
                 }
                 fx
@@ -247,7 +252,7 @@ fn row() -> Div {
 }
 
 impl VidShrinkApp {
-    fn edit_clip(
+    pub(super) fn edit_clip(
         &mut self,
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut EditTimeline, usize) -> Result<bool, EditError>,
@@ -276,7 +281,12 @@ impl VidShrinkApp {
         }
     }
 
-    fn clip_number(&self, field: Number, clip: &EditClip, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn clip_number(
+        &self,
+        field: Number,
+        clip: &EditClip,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let label = tr(field.label());
         let (value, editing) = match &self.editor.clip_panel.input {
             Some((index, active, value))

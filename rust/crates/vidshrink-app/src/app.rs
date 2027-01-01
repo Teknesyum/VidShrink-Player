@@ -993,6 +993,7 @@ impl VidShrinkApp {
             self.persist_history();
         }
         self.active_tab = tab;
+        self.open_player_clip_in_empty_editor(cx);
         self.kbd_focus_index = None;
         self.update_chrome_target();
         cx.notify();

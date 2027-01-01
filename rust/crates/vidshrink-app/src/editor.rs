@@ -127,6 +127,11 @@ impl Drop for EditorExportHandle {
 pub struct EditorWorkspace {
     pub audio_panel: crate::app::editor::AudioPanel,
     pub silence_panel: crate::app::editor::SilencePanel,
+    pub proxy_panel: crate::app::editor::ProxyPanel,
+    pub slide_panel: crate::app::editor::SlidePanel,
+    pub cut_panel: crate::app::editor::CutPanel,
+    pub delivery_panel: crate::app::editor::DeliveryPanel,
+    pub color_panel: crate::app::editor::ColorPanel,
     pub clip_panel: crate::app::editor::ClipPanel,
     pub text_panel: crate::app::editor::TextPanel,
     pub media_panel: crate::app::editor::MediaPanel,
@@ -149,7 +154,8 @@ pub struct EditorWorkspace {
     pub peaks_cancel: Option<Cancel>,
     pub thumb_queue: Option<ThumbnailQueue>,
     pub thumb_dirty: Arc<AtomicBool>,
-    pub thumb_images: HashMap<i64, Arc<RenderImage>>,
+    pub thumb_source: Option<usize>,
+    pub thumb_images: HashMap<(usize, i64), Arc<RenderImage>>,
     pub export_handle: Option<EditorExportHandle>,
     pub export_last_progress: Option<EditorExportProgress>,
     pub export_last_outcome: Option<EditorExportOutcome>,
@@ -160,6 +166,11 @@ impl Default for EditorWorkspace {
         Self {
             audio_panel: Default::default(),
             silence_panel: Default::default(),
+            proxy_panel: Default::default(),
+            slide_panel: Default::default(),
+            cut_panel: Default::default(),
+            delivery_panel: Default::default(),
+            color_panel: Default::default(),
             clip_panel: Default::default(),
             text_panel: Default::default(),
             media_panel: Default::default(),
@@ -182,6 +193,7 @@ impl Default for EditorWorkspace {
             peaks_cancel: None,
             thumb_queue: None,
             thumb_dirty: Arc::new(AtomicBool::new(false)),
+            thumb_source: None,
             thumb_images: HashMap::new(),
             export_handle: None,
             export_last_progress: None,
@@ -226,8 +238,13 @@ impl EditorWorkspace {
             }
             return Ok(());
         }
-        let preview = EdlPreview::new(self.sources.clone(), &self.timeline, &BTreeMap::new(), &[])
-            .map_err(|e| e.to_string())?;
+        let preview = EdlPreview::new(
+            self.proxy_panel.preview_sources(&self.sources),
+            &self.timeline,
+            &BTreeMap::new(),
+            &[],
+        )
+        .map_err(|e| e.to_string())?;
         let uri = preview.uri();
         self.playhead_ticks = self.playhead_ticks.clamp(0, preview.timeline_duration());
         let edl_target = preview
@@ -257,6 +274,7 @@ impl EditorWorkspace {
         if let Some(idx) = self.timeline.clip_index_at(clamped) {
             self.selected_clip = idx;
         }
+        self.request_clip_thumbnails();
         if let (Some(edl), Some(engine)) = (&self.edl, &self.preview_engine)
             && let Ok(edl_ticks) = edl.to_edl(clamped)
         {
@@ -276,39 +294,44 @@ impl EditorWorkspace {
         }
     }
 
-    pub fn request_clip_thumbnails(&mut self) {
-        let Some(ref queue) = self.thumb_queue else {
-            return;
-        };
-        let reqs: Vec<i64> = self
-            .timeline
+    fn requested_thumbnail_ticks(&self, source: usize) -> Vec<i64> {
+        self.timeline
             .clips()
             .iter()
-            .filter(|c| c.source == 0)
-            .map(|c| c.source_start() + c.source_length() / 2)
-            .collect();
-        if !reqs.is_empty() {
-            queue.request(&reqs);
+            .filter(|clip| clip.source == source)
+            .map(|clip| clip.source_start() + clip.source_length() / 2)
+            .collect()
+    }
+
+    pub fn request_clip_thumbnails(&mut self) {
+        let Some(clip) = self.timeline.clips().get(self.selected_clip) else {
+            return;
+        };
+        let source = clip.source;
+        let Some(path) = self.sources.get(source) else {
+            return;
+        };
+        let Some(queue) = &self.thumb_queue else {
+            return;
+        };
+        if self.thumb_source != Some(source) {
+            self.thumb_source = Some(source);
+            queue.open(Some(path), THUMB_HEIGHT);
         }
+        queue.request(&self.requested_thumbnail_ticks(source));
     }
 
     pub fn poll_ready_thumbnails(&mut self) -> bool {
         if !self.thumb_dirty.swap(false, Ordering::AcqRel) {
             return false;
         }
-        let Some(ref queue) = self.thumb_queue else {
+        let (Some(queue), Some(source)) = (&self.thumb_queue, self.thumb_source) else {
             return false;
         };
         let mut updated = false;
-        let want: Vec<i64> = self
-            .timeline
-            .clips()
-            .iter()
-            .filter(|c| c.source == 0)
-            .map(|c| c.source_start() + c.source_length() / 2)
-            .collect();
-        for tick in want {
-            if self.thumb_images.contains_key(&tick) {
+        for tick in self.requested_thumbnail_ticks(source) {
+            let key = (source, tick);
+            if self.thumb_images.contains_key(&key) {
                 continue;
             }
             if let Some(bytes) = queue.get(tick)
@@ -318,8 +341,11 @@ impl EditorWorkspace {
                 for px in rgba.as_chunks_mut::<4>().0 {
                     px.swap(0, 2);
                 }
+                if self.thumb_images.len() >= 256 {
+                    self.thumb_images.clear();
+                }
                 let render_img = Arc::new(RenderImage::new(smallvec![Frame::new(rgba)]));
-                self.thumb_images.insert(tick, render_img);
+                self.thumb_images.insert(key, render_img);
                 updated = true;
             }
         }
