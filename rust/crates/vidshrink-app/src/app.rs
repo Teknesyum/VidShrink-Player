@@ -1008,6 +1008,7 @@ impl VidShrinkApp {
             self.persist_history();
         }
         self.active_tab = tab;
+        self.shortcuts_ui.capturing = None;
         self.kbd_focus_index = None;
         self.update_chrome_target();
         cx.notify();
@@ -1174,7 +1175,9 @@ impl VidShrinkApp {
         let ctrl = ev.keystroke.modifiers.control;
         let alt = ev.keystroke.modifiers.alt;
 
-        if let Some((cap_map, cap_id)) = self.shortcuts_ui.capturing.clone() {
+        if self.active_tab == AppTab::Settings
+            && let Some((cap_map, cap_id)) = self.shortcuts_ui.capturing.clone()
+        {
             if key == "escape" {
                 self.shortcuts_ui.capturing = None;
                 cx.notify();
@@ -1422,12 +1425,6 @@ impl VidShrinkApp {
             return;
         }
 
-        if key == "f1" || (key == "/" && ev.keystroke.modifiers.shift) {
-            self.show_shortcuts_help = !self.show_shortcuts_help;
-            cx.notify();
-            return;
-        }
-
         if self.show_shortcuts_help && key == "escape" {
             self.show_shortcuts_help = false;
             cx.notify();
@@ -1435,47 +1432,36 @@ impl VidShrinkApp {
         }
 
         if let Some(input) = crate::shortcuts_ui::gpui_keystroke_to_input(&ev.keystroke) {
-            if let Some(binding) = crate::shortcuts_ui::lookup_binding(
-                &self.keymap,
-                vidshrink_userdata::keymap::Map::Shell,
-                &input,
-            ) && self.dispatch_shell_command(binding.command.as_str(), window, cx)
-            {
-                return;
+            use crate::shortcuts_ui::KeyTarget;
+            use vidshrink_userdata::keymap::Map;
+            let maps: &[Map] = match self.active_tab {
+                AppTab::Player => &[Map::Shell, Map::Player],
+                AppTab::Editor => &[Map::Shell, Map::Editor],
+                _ => &[Map::Shell],
+            };
+            match crate::shortcuts_ui::resolve_key(&self.keymap, maps, &input) {
+                KeyTarget::Command(binding) => {
+                    match binding.map {
+                        Map::Shell => self.dispatch_shell_command(&binding.command, window, cx),
+                        Map::Player => self.dispatch_player_command(binding, window, cx),
+                        Map::Editor => self.dispatch_editor_command(&binding.command, cx),
+                    };
+                    return;
+                }
+                KeyTarget::Released => return,
+                KeyTarget::Free => {}
             }
-            if self.active_tab == AppTab::Player
-                && let Some(binding) = crate::shortcuts_ui::lookup_binding(
-                    &self.keymap,
-                    vidshrink_userdata::keymap::Map::Player,
-                    &input,
-                )
-                && self.dispatch_player_command(binding, window, cx)
-            {
-                return;
-            }
-            if self.active_tab == AppTab::Editor
-                && let Some(binding) = crate::shortcuts_ui::lookup_binding(
-                    &self.keymap,
-                    vidshrink_userdata::keymap::Map::Editor,
-                    &input,
-                )
-                && self.dispatch_editor_command(binding.command.as_str(), cx)
-            {
-                return;
-            }
+        }
+
+        if key == "?" || (key == "/" && ev.keystroke.modifiers.shift) {
+            self.show_shortcuts_help = !self.show_shortcuts_help;
+            cx.notify();
+            return;
         }
 
         if ctrl {
             let shift = ev.keystroke.modifiers.shift;
             match key {
-                "1" | "2" | "3" | "4" | "5" | "6" => {
-                    if let Ok(idx) = key.parse::<usize>()
-                        && let Some(&target_tab) = AppTab::ALL.get(idx - 1)
-                    {
-                        self.switch_tab(target_tab, window, cx);
-                        return;
-                    }
-                }
                 "tab" => {
                     let cur = AppTab::ALL
                         .iter()
@@ -1633,18 +1619,11 @@ impl VidShrinkApp {
             }
         }
 
-        if self.active_tab == AppTab::Player {
+        if self.active_tab == AppTab::Player && !ctrl {
             let shift = ev.keystroke.modifiers.shift;
             match key {
-                "space" => self.toggle_player_play(cx),
-                "left" => self.seek_relative(if shift { -30.0 } else { -5.0 }, cx),
-                "right" => self.seek_relative(if shift { 30.0 } else { 5.0 }, cx),
-                "up" => self.adjust_volume(5.0, cx),
-                "down" => self.adjust_volume(-5.0, cx),
-                "m" => self.toggle_mute(cx),
-                "a" => self.cycle_aspect_ratio(cx),
-                "b" => self.toggle_bookmark(cx),
                 "0" if alt => self.reset_video_view(cx),
+                _ if alt => {}
                 "p" => {
                     self.player_drawer_tab = PlayerDrawerTab::QueueHistory;
                     if !self.player_drawer.is_open() {
@@ -1653,57 +1632,9 @@ impl VidShrinkApp {
                     self.last_frame = Instant::now();
                     cx.notify();
                 }
-                "," => {
-                    if let Some(e) = &self.mpv_engine {
-                        let _ = e.step_frame(true);
-                    }
-                }
-                "." => {
-                    if let Some(e) = &self.mpv_engine {
-                        let _ = e.step_frame(false);
-                    }
-                }
-                "[" => {
-                    if shift {
-                        self.jump_bookmark(true, cx);
-                    } else {
-                        let s = self
-                            .mpv_engine
-                            .as_ref()
-                            .map(MpvEngine::speed)
-                            .unwrap_or(1.0);
-                        self.adjust_speed(s - 0.25, cx);
-                    }
-                }
-                "]" => {
-                    if shift {
-                        self.jump_bookmark(false, cx);
-                    } else {
-                        let s = self
-                            .mpv_engine
-                            .as_ref()
-                            .map(MpvEngine::speed)
-                            .unwrap_or(1.0);
-                        self.adjust_speed(s + 0.25, cx);
-                    }
-                }
-                "backspace" => self.adjust_speed(1.0, cx),
+                "[" | "{" if shift => self.jump_bookmark(true, cx),
+                "]" | "}" if shift => self.jump_bookmark(false, cx),
                 "r" => self.rotate_90(cx),
-                "v" => {
-                    if let Some(e) = &self.mpv_engine {
-                        let vis = !e.subtitle_visible();
-                        let _ = e.set_subtitle_visible(vis);
-                        let state_text = if vis {
-                            crate::i18n::tr("rust.ui.app.visible_on")
-                        } else {
-                            crate::i18n::tr("rust.ui.app.visible_hidden")
-                        };
-                        self.status_line =
-                            crate::i18n::tr_fmt("rust.ui.app.sub_visibility", &[&state_text]);
-                        cx.notify();
-                    }
-                }
-                "s" => self.take_screenshot(cx),
                 "i" => {
                     self.show_media_info = !self.show_media_info;
                     cx.notify();
@@ -1714,28 +1645,7 @@ impl VidShrinkApp {
                     self.last_frame = Instant::now();
                     cx.notify();
                 }
-                "z" => self.adjust_sub_delay(-0.1, false, cx),
-                "x" => self.adjust_sub_delay(0.1, false, cx),
-                "pageup" => {
-                    if shift {
-                        if let Some(e) = &self.mpv_engine {
-                            let _ = e.step_chapter(true);
-                        }
-                    } else {
-                        self.open_folder_neighbor(true, cx);
-                    }
-                }
-                "pagedown" => {
-                    if shift {
-                        if let Some(e) = &self.mpv_engine {
-                            let _ = e.step_chapter(false);
-                        }
-                    } else {
-                        self.open_folder_neighbor(false, cx);
-                    }
-                }
                 "f11" => window.toggle_fullscreen(),
-                "escape" if window.is_fullscreen() => window.toggle_fullscreen(),
                 _ => {}
             }
             return;
@@ -1844,19 +1754,6 @@ impl VidShrinkApp {
                 self.show_shortcuts_help = !self.show_shortcuts_help;
                 cx.notify();
             }
-            "NextRegion" | "PreviousRegion" => {
-                let cur = AppTab::ALL
-                    .iter()
-                    .position(|t| *t == self.active_tab)
-                    .unwrap_or(0);
-                let len = AppTab::ALL.len();
-                let next = if command == "PreviousRegion" {
-                    (cur + len - 1) % len
-                } else {
-                    (cur + 1) % len
-                };
-                self.switch_tab(AppTab::ALL[next], window, cx);
-            }
             _ => return false,
         }
         true
@@ -1926,7 +1823,7 @@ impl VidShrinkApp {
                     let _ = e.step_frame(amt < 0.0);
                 }
             }
-            "LoopStart" | "LoopEnd" | "LoopClear" => self.cycle_ab_loop(cx),
+            "LoopStart" | "LoopEnd" | "LoopClear" => self.mark_ab_loop(&binding.command, cx),
             "AspectCycle" => self.cycle_aspect_ratio(cx),
             "Rotate" => self.rotate_90(cx),
             "ToggleInfo" => {
@@ -2719,61 +2616,14 @@ impl Render for VidShrinkApp {
         }
 
         if self.show_shortcuts_help {
-            let rows = [
-                (
-                    crate::i18n::tr("rust.ui.app.sc_space_k"),
-                    crate::i18n::tr("rust.ui.app.sc_space_v"),
-                ),
-                (
-                    crate::i18n::tr("rust.ui.app.sc_dbl_k"),
-                    crate::i18n::tr("rust.ui.app.sc_dbl_v"),
-                ),
-                (
-                    crate::i18n::tr("rust.ui.app.sc_hold_k"),
-                    crate::i18n::tr("rust.ui.app.sc_hold_v"),
-                ),
-                (
-                    crate::i18n::tr("rust.ui.app.sc_wheel_k"),
-                    crate::i18n::tr("rust.ui.app.sc_wheel_v"),
-                ),
-                (
-                    crate::i18n::tr("rust.ui.app.sc_zoom_k"),
-                    crate::i18n::tr("rust.ui.app.sc_zoom_v"),
-                ),
-                (
-                    crate::i18n::tr("rust.ui.app.sc_seek_k"),
-                    crate::i18n::tr("rust.ui.app.sc_seek_v"),
-                ),
-                (
-                    crate::i18n::tr("rust.ui.app.sc_goto_k"),
-                    crate::i18n::tr("rust.ui.app.sc_goto_v"),
-                ),
-                (
-                    crate::i18n::tr("rust.ui.app.sc_bm_k"),
-                    crate::i18n::tr("rust.ui.app.sc_bm_v"),
-                ),
-                (
-                    crate::i18n::tr("rust.ui.app.sc_arl_k"),
-                    crate::i18n::tr("rust.ui.app.sc_arl_v"),
-                ),
-                (
-                    crate::i18n::tr("rust.ui.app.sc_gpi_k"),
-                    crate::i18n::tr("rust.ui.app.sc_gpi_v"),
-                ),
-                (
-                    crate::i18n::tr("rust.ui.app.sc_scale_k"),
-                    crate::i18n::tr("rust.ui.app.sc_scale_v"),
-                ),
-                (
-                    crate::i18n::tr("rust.ui.app.sc_ab_k"),
-                    crate::i18n::tr("rust.ui.app.sc_ab_v"),
-                ),
-                (
-                    crate::i18n::tr("rust.ui.app.sc_help_k"),
-                    crate::i18n::tr("rust.ui.app.sc_help_v"),
-                ),
-            ];
-            let mut body_rows = div().flex().flex_col().gap(px(tema::SPACE_1));
+            let rows = crate::shortcuts_ui::help_rows(&self.keymap, self.active_tab);
+            let mut body_rows = div()
+                .id("shortcuts-dialog-rows")
+                .flex()
+                .flex_col()
+                .gap(px(tema::SPACE_1))
+                .max_h(px(420.0))
+                .overflow_y_scroll();
             for (k, v) in rows {
                 body_rows = body_rows.child(
                     div()

@@ -1,8 +1,9 @@
 use std::path::Path;
 
 use gpui::{AnyElement, Context, FontWeight, Role, SharedString, div, prelude::*, px};
+use vidshrink_ui::shell::AppTab;
 use vidshrink_ui::{palette, tema};
-use vidshrink_userdata::keymap::{Binding, Input, Keymap, Map};
+use vidshrink_userdata::keymap::{Binding, FILE_NAME, Input, Keymap, Map, defaults};
 
 use crate::app::{VidShrinkApp, action_button};
 
@@ -140,14 +141,125 @@ pub fn lookup_binding(keymap: &Keymap, map: Map, input: &Input) -> Option<&'stat
     })
 }
 
+pub enum KeyTarget {
+    Command(&'static Binding),
+    Released,
+    Free,
+}
+
+pub fn resolve_key(keymap: &Keymap, maps: &[Map], input: &Input) -> KeyTarget {
+    if let Some(binding) = maps
+        .iter()
+        .find_map(|map| lookup_binding(keymap, *map, input))
+    {
+        return KeyTarget::Command(binding);
+    }
+    let default = maps
+        .iter()
+        .flat_map(|map| defaults(*map))
+        .any(|binding| Input::parse(&binding.id).is_some_and(|key| key.conflicts_with(input)));
+    if default {
+        KeyTarget::Released
+    } else {
+        KeyTarget::Free
+    }
+}
+
+pub fn is_ready(binding: &Binding) -> bool {
+    let command = binding.command.as_str();
+    match binding.map {
+        Map::Shell => !matches!(command, "NextRegion" | "PreviousRegion"),
+        Map::Player => !matches!(
+            command,
+            "SpeedAb"
+                | "ToggleFill"
+                | "Mirror"
+                | "ToggleTopmost"
+                | "CopyFrame"
+                | "ToggleShuffle"
+                | "RepeatCycle"
+                | "SubtitleStep"
+                | "SubtitleCopy"
+                | "ClipExport"
+                | "GifExport"
+                | "MiniMode"
+                | "ContextMenu"
+                | "CompactOrFullscreen"
+                | "Zoom"
+        ),
+        Map::Editor => matches!(
+            command,
+            "PlayPause" | "ShuttleStop" | "Split" | "DeleteSelected" | "Undo" | "Redo" | "Export"
+        ),
+    }
+}
+
 pub fn binding_label(binding: &Binding) -> String {
-    if let Some(ref key) = binding.label_key {
-        let translated = crate::i18n::tr(key);
-        if !translated.is_empty() && translated != *key {
-            return translated;
+    let tab = |key: &str| crate::i18n::tr_fmt("shortcuts.shell.tab", &[&crate::i18n::tr(key)]);
+    match binding.command.as_str() {
+        "TabPlayer" => tab("main.tab.player"),
+        "TabEditor" => tab("main.tab.editor"),
+        "TabShrink" => tab("main.tab.shrink"),
+        "TabConvert" => tab("main.tab.convert"),
+        "TabRecorder" => tab("main.tab.recorder"),
+        "TabSettings" => tab("main.tab.settings"),
+        "OpenFile" => crate::i18n::tr("shortcuts.shell.open"),
+        "NextRegion" => crate::i18n::tr("shortcuts.shell.region-next"),
+        "PreviousRegion" => crate::i18n::tr("shortcuts.shell.region-prev"),
+        "Help" => crate::i18n::tr("rust.ui.app.sc_help_v"),
+        command => {
+            let Some(key) = binding.label_key.as_deref() else {
+                return command.to_owned();
+            };
+            match command {
+                "Seek" | "Volume" | "SubtitleDelay" | "AudioDelay" => {
+                    let amount = binding.amount.unwrap_or(0.0);
+                    let sign = if amount < 0.0 { "−" } else { "+" };
+                    crate::i18n::tr_fmt(key, &[&format!("{sign}{}", amount.abs())])
+                }
+                _ => crate::i18n::tr(key),
+            }
         }
     }
-    binding.command.clone()
+}
+
+pub fn help_rows(keymap: &Keymap, tab: AppTab) -> Vec<(String, String)> {
+    let mut rows: Vec<(String, String)> = Vec::new();
+    let maps: &[Map] = match tab {
+        AppTab::Player => &[Map::Player, Map::Shell],
+        AppTab::Editor => &[Map::Editor, Map::Shell],
+        _ => &[Map::Shell],
+    };
+    for (binding, current) in maps.iter().flat_map(|map| keymap.slots(*map)) {
+        let Some(input) = current.filter(|input| input.canonical().starts_with("Key/")) else {
+            continue;
+        };
+        if !is_ready(binding) {
+            continue;
+        }
+        let (label, keys) = (binding_label(binding), format_input_display(&input));
+        match rows.iter_mut().find(|(_, known)| *known == label) {
+            Some((known, _)) => {
+                known.push_str(" / ");
+                known.push_str(&keys);
+            }
+            None => rows.push((keys, label)),
+        }
+    }
+    let fixed: &[&str] = match tab {
+        AppTab::Player => &[
+            "dbl", "hold", "wheel", "zoom", "seek", "bm", "arl", "gpi", "scale",
+        ],
+        AppTab::Shrink => &["ab", "scale"],
+        _ => &["scale"],
+    };
+    rows.extend(fixed.iter().map(|name| {
+        (
+            crate::i18n::tr(&format!("rust.ui.app.sc_{name}_k")),
+            crate::i18n::tr(&format!("rust.ui.app.sc_{name}_v")),
+        )
+    }));
+    rows
 }
 
 pub fn format_input_display(input: &Input) -> String {
@@ -200,7 +312,11 @@ pub fn format_input_display(input: &Input) -> String {
 }
 
 pub fn load_keymap_or_default(folder: &Path) -> Keymap {
-    Keymap::load(folder).unwrap_or_default()
+    Keymap::load(folder).unwrap_or_else(|_| {
+        let file = folder.join(FILE_NAME);
+        let _ = std::fs::copy(&file, file.with_extension("json.bak"));
+        Keymap::default()
+    })
 }
 
 pub fn assign_with_notice(
@@ -301,7 +417,7 @@ pub fn render_shortcuts_section(app: &VidShrinkApp, cx: &mut Context<VidShrinkAp
     for (idx, (binding, current)) in app
         .keymap
         .slots(active_map)
-        .filter(|(b, _)| b.rebindable())
+        .filter(|(b, _)| b.rebindable() && b.id.starts_with("Key/") && is_ready(b))
         .enumerate()
     {
         let label = binding_label(binding);
@@ -518,5 +634,100 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn released_default_key_does_nothing_until_reassigned() {
+        let maps = [Map::Shell, Map::Player];
+        let mut km = Keymap::default();
+        let space = gpui_keystroke_to_input(&ks("space", false, false, false)).expect("space");
+        let r = gpui_keystroke_to_input(&ks("r", false, false, false)).expect("r");
+        assert!(matches!(
+            resolve_key(&km, &maps, &space),
+            KeyTarget::Command(_)
+        ));
+        assert!(matches!(resolve_key(&km, &maps, &r), KeyTarget::Free));
+
+        km.unbind(Map::Player, "Key/Space/0").expect("unbind");
+        assert!(matches!(
+            resolve_key(&km, &maps, &space),
+            KeyTarget::Released
+        ));
+
+        km.assign(Map::Player, "Key/Space/0", r.clone())
+            .expect("assign");
+        assert!(matches!(
+            resolve_key(&km, &maps, &space),
+            KeyTarget::Released
+        ));
+        assert!(
+            matches!(resolve_key(&km, &maps, &r), KeyTarget::Command(b) if b.command == "TogglePlay")
+        );
+    }
+
+    #[test]
+    fn ready_commands_are_exactly_the_dispatched_ones() {
+        let source = include_str!("app.rs");
+        let from = source.find("fn dispatch_shell_command").expect("start");
+        let to = source.find("fn tick_bench_probes").expect("end");
+        let player = source.find("fn dispatch_player_command").expect("player");
+        let editor = source.find("fn dispatch_editor_command").expect("editor");
+        for (map, body) in [
+            (Map::Shell, &source[from..player]),
+            (Map::Player, &source[player..editor]),
+            (Map::Editor, &source[editor..to]),
+        ] {
+            for binding in defaults(map) {
+                assert_eq!(
+                    is_ready(binding),
+                    body.contains(&format!("\"{}\"", binding.command)),
+                    "{map:?} {}",
+                    binding.command
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn help_follows_the_keymap_and_every_label_is_translated() {
+        crate::i18n::set_active(&crate::i18n::UiStrings::load_for(Some("tr")));
+        for map in [Map::Player, Map::Editor, Map::Shell] {
+            for binding in defaults(map) {
+                let label = binding_label(binding);
+                assert!(!label.contains("{0}"), "{}: {label}", binding.command);
+                assert_ne!(label, binding.command);
+                assert_ne!(Some(&label), binding.label_key.as_ref());
+            }
+        }
+        let mut km = Keymap::default();
+        let r = gpui_keystroke_to_input(&ks("r", false, false, false)).expect("r");
+        km.assign(Map::Player, "Key/M/0", r).expect("assign");
+        let mute = crate::i18n::tr("main.player.menu.mute");
+        let rows = help_rows(&km, AppTab::Player);
+        assert!(
+            rows.iter()
+                .any(|(keys, label)| *label == mute && keys == "R")
+        );
+    }
+
+    #[test]
+    fn broken_keymap_file_is_kept_before_defaults_are_used() {
+        let dir = tempfile_dir("broken");
+        std::fs::write(dir.join(FILE_NAME), "{bozuk").expect("write");
+        assert_eq!(load_keymap_or_default(&dir), Keymap::default());
+        Keymap::default().save(&dir).expect("save");
+        let backup = dir.join(FILE_NAME).with_extension("json.bak");
+        assert_eq!(std::fs::read_to_string(backup).expect("backup"), "{bozuk");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn tempfile_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "vidshrink-shortcuts-{name}-{}-{}",
+            std::process::id(),
+            crate::storage::now_unix_ms()
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        dir
     }
 }

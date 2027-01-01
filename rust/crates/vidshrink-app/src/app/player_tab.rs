@@ -696,6 +696,29 @@ impl VidShrinkApp {
         cx.notify();
     }
 
+    pub(super) fn mark_ab_loop(&mut self, command: &str, cx: &mut Context<Self>) {
+        let Some(engine) = &self.mpv_engine else {
+            return;
+        };
+        let Some((a, b)) =
+            ab_loop_after(command, engine.position(), (self.ab_loop_a, self.ab_loop_b))
+        else {
+            return;
+        };
+        self.ab_loop_a = a;
+        self.ab_loop_b = b;
+        let _ = engine.set_ab_loop(a, b);
+        self.status_line = match (a, b) {
+            (Some(a), Some(b)) => crate::i18n::tr_fmt(
+                "rust.ui.player.t035",
+                &[&format_seconds(a), &format_seconds(b)],
+            ),
+            (Some(a), None) => crate::i18n::tr_fmt("rust.ui.player.t034", &[&format_seconds(a)]),
+            _ => crate::i18n::tr("rust.ui.player.t071"),
+        };
+        cx.notify();
+    }
+
     pub(super) fn cycle_ab_loop(&mut self, cx: &mut Context<Self>) {
         let Some(engine) = &self.mpv_engine else {
             return;
@@ -3269,5 +3292,47 @@ impl VidShrinkApp {
         }
 
         card.into_any_element()
+    }
+}
+
+type AbLoop = (Option<f64>, Option<f64>);
+
+fn ab_loop_after(command: &str, pos: f64, (a, b): AbLoop) -> Option<AbLoop> {
+    match command {
+        "LoopStart" => Some((Some(pos), b.filter(|end| *end > pos))),
+        "LoopEnd" => {
+            let start = a.unwrap_or(0.0);
+            (pos > start).then_some((Some(start), Some(pos)))
+        }
+        "LoopClear" => Some((None, None)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod ab_loop_tests {
+    use super::ab_loop_after;
+
+    #[test]
+    fn loop_commands_set_start_end_and_clear_separately() {
+        let both = (Some(2.0), Some(8.0));
+        assert_eq!(
+            ab_loop_after("LoopStart", 5.0, both),
+            Some((Some(5.0), Some(8.0)))
+        );
+        assert_eq!(
+            ab_loop_after("LoopStart", 9.0, both),
+            Some((Some(9.0), None))
+        );
+        assert_eq!(
+            ab_loop_after("LoopEnd", 6.0, both),
+            Some((Some(2.0), Some(6.0)))
+        );
+        assert_eq!(
+            ab_loop_after("LoopEnd", 3.0, (None, None)),
+            Some((Some(0.0), Some(3.0)))
+        );
+        assert_eq!(ab_loop_after("LoopEnd", 1.0, both), None);
+        assert_eq!(ab_loop_after("LoopClear", 5.0, both), Some((None, None)));
     }
 }
