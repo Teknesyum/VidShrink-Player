@@ -5091,6 +5091,7 @@ dependencies = [
  "vidshrink-recorder",
  "vidshrink-resource",
  "vidshrink-setup",
+ "vidshrink-subtitles",
  "vidshrink-ui",
  "vidshrink-update",
  "vidshrink-userdata",
