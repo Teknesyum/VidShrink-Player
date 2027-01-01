@@ -266,7 +266,6 @@ fn parcalar_ayri_dosyalara_yazilir_ve_iptal_iz_birakmaz() {
 }
 
 #[test]
-#[ignore = "ffmpeg ister"]
 fn slayt_projesi_ciktisi_projenin_yanina_yazilir() {
     use vidshrink_core::edit::project::EditProjectJob;
     use vidshrink_ffmpeg::edit_batch::default_output;
@@ -296,6 +295,7 @@ fn slayt_projesi_ciktisi_projenin_yanina_yazilir() {
 }
 
 #[test]
+#[ignore = "ffmpeg ister"]
 fn toplu_teslim_bozuk_projeyi_atlayip_surer() {
     let k = Klasor::yeni("toplu");
     let kaynak = k.kaynak("a.mp4");
