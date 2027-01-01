@@ -234,7 +234,7 @@ pub fn search_subtitles_for_media(
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
     let query = SubtitleQuery {
-        movie_hash: None,
+        movie_hash: vidshrink_core::subtitles::movie_hash::of_file(media),
         name,
         languages: parse_languages(languages_raw),
     };
@@ -257,6 +257,7 @@ pub fn download_subtitle_for_media(
 pub struct SubtitlesOnlineState {
     pub searching: bool,
     pub downloading: bool,
+    pub candidates_for: Option<PathBuf>,
     pub signing_in: bool,
     pub candidates: Vec<SubtitleCandidate>,
     pub notice: Option<String>,

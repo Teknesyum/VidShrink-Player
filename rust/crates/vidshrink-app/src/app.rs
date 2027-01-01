@@ -1214,7 +1214,7 @@ impl VidShrinkApp {
             match key {
                 "enter" => {
                     if let Some(mb) = parse_size_mb(&self.shrink_size_text) {
-                        self.shrink_options.target_mb = mb;
+                        self.shrink_options.set_target(mb);
                         self.refresh_shrink_preview();
                         self.status_line = crate::i18n::tr_fmt(
                             "rust.ui.app.target_size_set",

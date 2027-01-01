@@ -2976,6 +2976,7 @@ impl VidShrinkApp {
         let cancel = Arc::clone(&self.subtitles_online.cancel);
         cx.notify();
 
+        let searched = media.clone();
         let task = cx.background_executor().spawn(async move {
             crate::subtitles_ui::search_subtitles_for_media(
                 &sf, &key, &ver, &media, &langs, &cancel,
@@ -2985,6 +2986,12 @@ impl VidShrinkApp {
             let result = task.await;
             let _ = this.update(cx, |app, cx| {
                 app.subtitles_online.searching = false;
+                if app.current_media_path.as_deref() != Some(searched.as_path()) {
+                    app.subtitles_online.notice = None;
+                    cx.notify();
+                    return;
+                }
+                app.subtitles_online.candidates_for = Some(searched);
                 if result.outcome == vidshrink_subtitles::SubtitleOutcome::Ok {
                     app.subtitles_online.candidates = result.candidates;
                     app.subtitles_online.notice = None;
@@ -3012,6 +3019,12 @@ impl VidShrinkApp {
             cx.notify();
             return;
         };
+        if self.subtitles_online.candidates_for.as_ref() != Some(&media) {
+            self.subtitles_online.candidates.clear();
+            self.subtitles_online.notice = None;
+            cx.notify();
+            return;
+        }
         self.subtitles_online.downloading = true;
         self.subtitles_online
             .cancel
@@ -3022,6 +3035,7 @@ impl VidShrinkApp {
         let cancel = Arc::clone(&self.subtitles_online.cancel);
         cx.notify();
 
+        let target = media.clone();
         let task = cx.background_executor().spawn(async move {
             crate::subtitles_ui::download_subtitle_for_media(
                 &sf, &key, &ver, &candidate, &media, &cancel,
@@ -3034,7 +3048,9 @@ impl VidShrinkApp {
                 if result.outcome == vidshrink_subtitles::SubtitleOutcome::Ok
                     && let Some(path) = result.path
                 {
-                    if let Some(ref engine) = app.mpv_engine {
+                    if app.current_media_path.as_deref() == Some(target.as_path())
+                        && let Some(ref engine) = app.mpv_engine
+                    {
                         let _ = engine.add_subtitle(&path);
                     }
                     let fname = path
@@ -3140,7 +3156,12 @@ impl VidShrinkApp {
             );
         }
 
-        for (idx, cand) in self.subtitles_online.candidates.iter().take(10).enumerate() {
+        let shown = if self.subtitles_online.candidates_for == self.current_media_path {
+            self.subtitles_online.candidates.as_slice()
+        } else {
+            &[]
+        };
+        for (idx, cand) in shown.iter().take(10).enumerate() {
             let title = if !cand.release.is_empty() {
                 format!("[{}] {}", cand.language, cand.release)
             } else {
