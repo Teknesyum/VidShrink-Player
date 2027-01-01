@@ -94,16 +94,48 @@ impl VidShrinkApp {
         .detach();
     }
 
+    pub(super) fn restore_shrink_watch(&mut self, cx: &mut Context<Self>) {
+        let Some(dir_str) = self
+            .settings
+            .watch_directory
+            .as_deref()
+            .filter(|s| !s.is_empty())
+        else {
+            return;
+        };
+        let folder = PathBuf::from(dir_str);
+        self.shrink_watch_folder = Some(folder.clone());
+        if self.settings.watch_enabled && folder.is_dir() {
+            self.start_shrink_watch_internal(folder, false, cx);
+        }
+    }
+
     pub(super) fn start_shrink_watch(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        self.start_shrink_watch_internal(folder, true, cx);
+    }
+
+    fn start_shrink_watch_internal(
+        &mut self,
+        folder: PathBuf,
+        persist: bool,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(prev) = self.shrink_watch_handle.take() {
             prev.stop();
         }
         match ShrinkWatchHandle::start(folder.clone()) {
             Ok(handle) => {
                 let short = handle.short_folder();
-                self.shrink_watch_folder = Some(handle.folder().to_path_buf());
+                let watched_dir = handle.folder().to_path_buf();
+                self.shrink_watch_folder = Some(watched_dir.clone());
                 self.shrink_watch_handle = Some(handle);
                 self.shrink_watch_notice = None;
+                if persist {
+                    self.settings.watch_directory =
+                        Some(watched_dir.to_string_lossy().into_owned());
+                    self.settings.watch_enabled = true;
+                    self.persist_settings();
+                }
                 self.status_line = crate::i18n::tr_fmt("rust.ui.watch.active", &[&short]);
                 cx.spawn(async move |this, cx| {
                     loop {
@@ -137,6 +169,8 @@ impl VidShrinkApp {
         if let Some(handle) = self.shrink_watch_handle.take() {
             let short = handle.short_folder();
             handle.stop();
+            self.settings.watch_enabled = false;
+            self.persist_settings();
             self.status_line = crate::i18n::tr_fmt("rust.ui.watch.stopped", &[&short]);
             cx.notify();
         }
@@ -159,9 +193,7 @@ impl VidShrinkApp {
             }
         }
         if !found_paths.is_empty() {
-            let count = found_paths.len();
-            self.add_shrink_files(found_paths, cx);
-            self.status_line = crate::i18n::tr_fmt("rust.ui.watch.queued", &[&count.to_string()]);
+            self.accept_watched_files(found_paths, cx);
         }
         if let Some(dir) = lost_folder {
             if let Some(handle) = self.shrink_watch_handle.take() {
@@ -171,6 +203,76 @@ impl VidShrinkApp {
             let msg = crate::i18n::tr_fmt("rust.ui.watch.lost", &[&short]);
             self.shrink_watch_notice = Some(msg.clone());
             self.status_line = msg;
+            cx.notify();
+        }
+    }
+
+    fn accept_watched_files(&mut self, found_paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let mut completed = self.shrink_watch_completed.clone();
+        for item in &self.shrink_last_items {
+            if matches!(
+                item.status,
+                ShrinkStatus::InBand | ShrinkStatus::UnderBand | ShrinkStatus::CeilingExceeded
+            ) && !completed
+                .iter()
+                .any(|p| same_media_path(p, &item.input_path))
+            {
+                completed.push(item.input_path.clone());
+            }
+        }
+        let candidates = filter_watched_candidates(found_paths, &completed);
+        if candidates.is_empty() {
+            return;
+        }
+
+        let mut appended = 0usize;
+        let mut to_start = Vec::new();
+        for path in candidates {
+            if let Some(ref handle) = self.shrink_handle {
+                match handle.try_enqueue(path.clone()) {
+                    EnqueueResult::Appended => {
+                        if !self.shrink_queue.iter().any(|p| same_media_path(p, &path)) {
+                            self.shrink_queue.push(path.clone());
+                        }
+                        if !self
+                            .shrink_watch_completed
+                            .iter()
+                            .any(|p| same_media_path(p, &path))
+                        {
+                            self.shrink_watch_completed.push(path);
+                        }
+                        appended += 1;
+                    }
+                    EnqueueResult::Duplicate => {}
+                    EnqueueResult::NotRunning => {
+                        to_start.push(path);
+                    }
+                }
+            } else {
+                to_start.push(path);
+            }
+        }
+
+        let started_count = to_start.len();
+        if !to_start.is_empty() {
+            for path in &to_start {
+                if !self.shrink_queue.iter().any(|p| same_media_path(p, path)) {
+                    self.shrink_queue.push(path.clone());
+                }
+                if !self
+                    .shrink_watch_completed
+                    .iter()
+                    .any(|p| same_media_path(p, path))
+                {
+                    self.shrink_watch_completed.push(path.clone());
+                }
+            }
+            self.start_shrink_with(to_start, self.shrink_options.clone(), None, None, cx);
+        }
+
+        let total = appended + started_count;
+        if total > 0 {
+            self.status_line = crate::i18n::tr_fmt("rust.ui.watch.queued", &[&total.to_string()]);
             cx.notify();
         }
     }
@@ -221,12 +323,20 @@ impl VidShrinkApp {
         cx: &mut Context<Self>,
     ) {
         let label = preset.name.clone().unwrap_or_else(|| preset.id.clone());
-        apply_preset_to_options(&preset, &mut self.shrink_options);
+        let warnings = apply_preset_to_options(&preset, &mut self.shrink_options);
         self.settings.shrink_target_mb = self.shrink_options.target_mb;
+        self.settings.shrink_audio_kbps = self.shrink_options.locked_audio_kbps;
         self.shrink_size_text = format!("{:.0}", self.shrink_options.target_mb);
         self.persist_settings();
         self.refresh_shrink_preview();
-        self.status_line = crate::i18n::tr_fmt("rust.ui.preset.applied", &[&label]);
+        if warnings.is_empty() {
+            self.shrink_preset_notice = None;
+            self.status_line = crate::i18n::tr_fmt("rust.ui.preset.applied", &[&label]);
+        } else {
+            let note = warnings.join(" ");
+            self.shrink_preset_notice = Some(note.clone());
+            self.status_line = note;
+        }
         cx.notify();
     }
 
@@ -1233,6 +1343,55 @@ impl VidShrinkApp {
                         AudioChannelOverride::Mono => AudioChannelOverride::None,
                         _ => AudioChannelOverride::Auto,
                     };
+                    this.refresh_shrink_preview();
+                    cx.notify();
+                }),
+            ))
+            .child(action_button(
+                "opt-audio-kbps",
+                match o.locked_audio_kbps {
+                    None => crate::i18n::tr("rust.ui.shrink.audio_kbps_auto"),
+                    Some(kbps) => {
+                        crate::i18n::tr_fmt("rust.ui.shrink.audio_kbps_val", &[&kbps.to_string()])
+                    }
+                },
+                o.locked_audio_kbps.is_some(),
+                cx.listener(|this, _, _, cx| {
+                    this.shrink_options.locked_audio_kbps =
+                        match this.shrink_options.locked_audio_kbps {
+                            None => Some(AUDIO_KBPS_STEPS[0]),
+                            Some(cur) => AUDIO_KBPS_STEPS
+                                .iter()
+                                .position(|&v| v == cur)
+                                .and_then(|i| AUDIO_KBPS_STEPS.get(i + 1).copied()),
+                        };
+                    this.settings.shrink_audio_kbps = this.shrink_options.locked_audio_kbps;
+                    this.persist_settings();
+                    this.refresh_shrink_preview();
+                    cx.notify();
+                }),
+            ))
+            .child(action_button(
+                "opt-fixed-res",
+                match o.fixed_resolution {
+                    None => crate::i18n::tr("rust.ui.shrink.fixed_res_auto"),
+                    Some(edge) => {
+                        crate::i18n::tr_fmt("rust.ui.shrink.fixed_res_val", &[&edge.to_string()])
+                    }
+                },
+                o.fixed_resolution.is_some(),
+                cx.listener(|this, _, _, cx| {
+                    this.shrink_options.fixed_resolution =
+                        match this.shrink_options.fixed_resolution {
+                            None => Some(FIXED_RES_STEPS[0]),
+                            Some(cur) => FIXED_RES_STEPS
+                                .iter()
+                                .position(|&v| v == cur)
+                                .and_then(|i| FIXED_RES_STEPS.get(i + 1).copied()),
+                        };
+                    if this.shrink_options.fixed_resolution.is_some() {
+                        this.shrink_options.allow_resolution_drop = false;
+                    }
                     this.refresh_shrink_preview();
                     cx.notify();
                 }),

@@ -124,6 +124,7 @@ pub struct AppSettings {
     pub ui_scale: f32,
     pub shrink_target_mb: f64,
     pub shrink_codec: String,
+    pub shrink_audio_kbps: Option<i32>,
     pub theme_name: String,
     pub theme_chosen_by_user: bool,
     pub theme_follow_system: bool,
@@ -132,6 +133,9 @@ pub struct AppSettings {
     pub fast_gpu: Option<bool>,
     pub keep_source_dates: bool,
     pub share_target: Option<String>,
+    pub watch_enabled: bool,
+    pub watch_directory: Option<String>,
+    pub output_name_pattern: String,
 }
 
 impl Default for AppSettings {
@@ -150,6 +154,7 @@ impl Default for AppSettings {
             ui_scale: 1.0,
             shrink_target_mb: 25.0,
             shrink_codec: "Auto".to_string(),
+            shrink_audio_kbps: None,
             theme_name: "Teknesyum".to_string(),
             theme_chosen_by_user: false,
             theme_follow_system: false,
@@ -161,6 +166,9 @@ impl Default for AppSettings {
             fast_gpu: None,
             keep_source_dates: false,
             share_target: None,
+            watch_enabled: false,
+            watch_directory: None,
+            output_name_pattern: vidshrink_core::naming::SHRINK.default.to_string(),
         }
     }
 }
@@ -219,6 +227,21 @@ impl AppSettings {
                     vidshrink_core::engine::codec::HostPlatform::current(),
                 );
                 migrated.auto_update = legacy_update.auto_update;
+                if let Some(on) = val.get("watchEnabled").and_then(|v| v.as_bool()) {
+                    migrated.watch_enabled = on;
+                }
+                if let Some(dir) = val
+                    .get("watchDirectory")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                {
+                    migrated.watch_directory = Some(dir.to_string());
+                }
+                let legacy_pattern = vidshrink_userdata::naming::read(&val);
+                if vidshrink_core::naming::SHRINK.check(legacy_pattern).is_ok() {
+                    migrated.output_name_pattern = legacy_pattern.to_string();
+                }
             }
             migrated
         };
@@ -590,6 +613,7 @@ mod tests {
             ui_scale: 2.0,
             shrink_target_mb: 16.0,
             shrink_codec: "Hevc".to_string(),
+            shrink_audio_kbps: Some(128),
             theme_name: "Nord".to_string(),
             theme_chosen_by_user: true,
             theme_follow_system: false,
@@ -598,6 +622,9 @@ mod tests {
             fast_gpu: Some(true),
             keep_source_dates: true,
             share_target: Some("uguu.se".to_string()),
+            watch_enabled: true,
+            watch_directory: Some("C:\\Watch".to_string()),
+            output_name_pattern: "{ad}_{hedef}_{kodek}".to_string(),
         };
         s.save_to(&dir).expect("save");
         let loaded = AppSettings::load_from(&dir);

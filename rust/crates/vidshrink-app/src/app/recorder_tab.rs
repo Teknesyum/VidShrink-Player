@@ -54,7 +54,7 @@ pub(super) fn check_scheduled_recording_due(
 
 impl VidShrinkApp {
     pub(super) fn persist_recorder_settings(&self) {
-        if self.bench.is_none() {
+        if self.bench.is_none() && !self.userdata_locked {
             let _ = self.recorder_settings.save_to(&self.window_dir);
         }
     }
@@ -2108,7 +2108,129 @@ impl VidShrinkApp {
             .child(options_card)
             .child(schedule_card)
             .child(replay_card)
+            .child(self.render_recent_recordings_card(cx))
             .into_any_element()
+    }
+
+    pub(super) fn refresh_recorder_recent(&mut self, cx: &mut Context<Self>) {
+        let dir = self
+            .recorder_settings
+            .resolved_output_dir(&self.storage_dir);
+        let task = cx
+            .background_executor()
+            .spawn(async move { crate::core_bridges::list_recent_recordings(&dir) });
+        cx.spawn(async move |this, cx| {
+            let items = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.recorder_recent = items;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn render_recent_recordings_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let pal = palette();
+        let mut card = div()
+            .p(px(tema::SPACE_3))
+            .rounded(px(tema::RADIUS))
+            .bg(pal.panel.to_hsla())
+            .border_1()
+            .border_color(pal.border_default.to_hsla())
+            .flex()
+            .flex_col()
+            .gap(px(tema::SPACE_2))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(tema::SPACE_2))
+                    .child(
+                        div()
+                            .text_size(sp(tema::FONT_SIZE_2))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text_body.to_hsla())
+                            .child(SharedString::from(crate::i18n::tr(
+                                "rust.ui.recorder.recent_title",
+                            ))),
+                    )
+                    .child(action_button(
+                        "rec-recent-refresh",
+                        crate::i18n::tr("rust.ui.recorder.recent_refresh"),
+                        false,
+                        cx.listener(|this, _, _, cx| this.refresh_recorder_recent(cx)),
+                    )),
+            );
+
+        if self.recorder_recent.is_empty() {
+            card = card.child(
+                div()
+                    .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                    .text_color(pal.text_muted.to_hsla())
+                    .child(SharedString::from(crate::i18n::tr(
+                        "rust.ui.recorder.recent_empty",
+                    ))),
+            );
+        } else {
+            for (idx, rec) in self.recorder_recent.iter().enumerate() {
+                let name = rec
+                    .path
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| rec.path.to_string_lossy().into_owned());
+                let mb = rec.bytes as f64 / (1024.0 * 1024.0);
+                let open_path = rec.path.to_string_lossy().into_owned();
+                let reveal_path = rec.path.clone();
+                card = card.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(tema::SPACE_2))
+                        .px(px(tema::SPACE_2))
+                        .py(px(tema::SPACE_1))
+                        .rounded(px(tema::RADIUS))
+                        .bg(pal.surface.to_hsla())
+                        .child(
+                            div()
+                                .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                                .text_color(pal.text_body.to_hsla())
+                                .child(SharedString::from(format!("{name} ({mb:.2} MB)"))),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(tema::SPACE_1))
+                                .child(action_button(
+                                    ("rec-recent-open", idx),
+                                    crate::i18n::tr("rust.ui.recorder.recent_open"),
+                                    false,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.active_tab = AppTab::Player;
+                                        this.open_target_string(open_path.clone(), cx);
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(action_button(
+                                    ("rec-recent-reveal", idx),
+                                    crate::i18n::tr("rust.ui.recorder.recent_reveal"),
+                                    false,
+                                    cx.listener(move |this, _, _, _| {
+                                        this.reveal_in_folder(&reveal_path);
+                                    }),
+                                )),
+                        ),
+                );
+            }
+        }
+
+        card.into_any_element()
     }
 }
 

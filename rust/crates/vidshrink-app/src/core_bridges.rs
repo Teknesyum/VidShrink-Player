@@ -1213,6 +1213,127 @@ pub fn share_no_delete_note(target: &vidshrink_core::share_targets::ShareTarget)
     })
 }
 
+pub fn userdata_folder_for(
+    settings_file: &Path,
+) -> Result<vidshrink_userdata::archive::DataFolder, vidshrink_userdata::Error> {
+    let dir = settings_file.parent().unwrap_or_else(|| Path::new("."));
+    let name = settings_file
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(crate::storage::SETTINGS_FILE);
+    vidshrink_userdata::archive::DataFolder::new(dir).with_settings_name(name)
+}
+
+pub fn recover_userdata_on_startup(settings_file: &Path) -> Option<String> {
+    let folder = match userdata_folder_for(settings_file) {
+        Ok(f) => f,
+        Err(err) => {
+            return Some(crate::i18n::tr_fmt(
+                "rust.ui.userdata.recover_settings_err",
+                &[&err.to_string()],
+            ));
+        }
+    };
+    if let Err(err) = folder.recover_import() {
+        return Some(crate::i18n::tr_fmt(
+            "rust.ui.userdata.recover_import_err",
+            &[&err.to_string()],
+        ));
+    }
+    match folder.recover_settings() {
+        Ok(vidshrink_userdata::archive::SettingsRecovery::None) => None,
+        Ok(vidshrink_userdata::archive::SettingsRecovery::Restored) => {
+            Some(crate::i18n::tr("rust.ui.userdata.settings_restored"))
+        }
+        Ok(vidshrink_userdata::archive::SettingsRecovery::Defaulted) => {
+            Some(crate::i18n::tr("rust.ui.userdata.settings_defaulted"))
+        }
+        Err(err) => Some(crate::i18n::tr_fmt(
+            "rust.ui.userdata.recover_settings_err",
+            &[&err.to_string()],
+        )),
+    }
+}
+
+pub fn current_name_date() -> vidshrink_core::naming::NameDate {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let hour = (rem / 3600) as u8;
+    let minute = ((rem % 3600) / 60) as u8;
+    let second = (rem % 60) as u8;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u8;
+    let month = (if mp < 10 { mp + 3 } else { mp - 9 }) as u8;
+    let year = (y + if month <= 2 { 1 } else { 0 }) as i32;
+    vidshrink_core::naming::NameDate {
+        year,
+        month,
+        day,
+        hour,
+        minute,
+        second,
+    }
+}
+
+pub fn preview_output_name_pattern(pattern: &str) -> Result<String, String> {
+    vidshrink_core::naming::SHRINK
+        .check(pattern)
+        .map_err(|err| crate::i18n::tr(err.locale_key()))?;
+    let info = vidshrink_core::naming::NameInfo {
+        stem: "klip",
+        target_mb: Some(25.0),
+        crf: Some(23.0),
+        video_bitrate_k: Some(2400),
+        height: Some(1080),
+        codec: Some("libx264"),
+        date: current_name_date(),
+        fps: Some(30.0),
+        source_folder: Some("Videolar"),
+        counter: Some(1),
+        ..Default::default()
+    };
+    let stem = vidshrink_core::naming::SHRINK.apply(pattern, &info);
+    Ok(format!("{stem}.mp4"))
+}
+
+pub fn export_userdata_backup(settings_file: &Path, dest: &Path) -> Result<usize, String> {
+    let folder = userdata_folder_for(settings_file).map_err(|e| e.to_string())?;
+    folder
+        .export(dest)
+        .map(|names| names.len())
+        .map_err(|e| e.to_string())
+}
+
+pub fn import_userdata_backup(settings_file: &Path, src: &Path) -> Result<usize, String> {
+    let folder = userdata_folder_for(settings_file).map_err(|e| e.to_string())?;
+    folder
+        .import(src)
+        .map(|names| names.len())
+        .map_err(|e| e.to_string())
+}
+
+pub fn reset_userdata_folder(settings_file: &Path) -> Result<usize, String> {
+    let folder = userdata_folder_for(settings_file).map_err(|e| e.to_string())?;
+    folder
+        .reset()
+        .map(|paths| paths.len())
+        .map_err(|e| e.to_string())
+}
+
+pub fn list_recent_recordings(folder: &Path) -> Vec<vidshrink_userdata::history::Recording> {
+    vidshrink_userdata::history::list(folder, vidshrink_userdata::history::LIMIT)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1597,6 +1718,79 @@ mod tests {
         );
         assert!(matched.has_match());
         assert!(!vidshrink_core::edit::filters::color_parts(&matched, &|_, _| None).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn userdata_recovery_backup_restore_and_reset_roundtrip() {
+        let dir = std::env::temp_dir().join(format!(
+            "vidshrink-userdata-test-{}-{}",
+            std::process::id(),
+            crate::storage::now_unix_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let settings_file = dir.join(crate::storage::SETTINGS_FILE);
+
+        let initial = crate::storage::AppSettings {
+            volume: 66.0,
+            ..Default::default()
+        };
+        initial.save_to_file(&settings_file).expect("save initial");
+
+        assert!(recover_userdata_on_startup(&settings_file).is_none());
+
+        let backup_zip = dir.join("backup.zip");
+        let exported = export_userdata_backup(&settings_file, &backup_zip).expect("export");
+        assert!(exported >= 1);
+        assert!(backup_zip.is_file());
+
+        std::fs::write(&settings_file, "{ bozuk json").expect("corrupt");
+        let recovered = recover_userdata_on_startup(&settings_file);
+        assert!(recovered.is_some());
+        let reloaded = crate::storage::AppSettings::load_from_file(&settings_file);
+        assert_eq!(reloaded.volume, 66.0);
+
+        let mut changed = reloaded;
+        changed.volume = 12.0;
+        changed.save_to_file(&settings_file).expect("save changed");
+        let imported = import_userdata_backup(&settings_file, &backup_zip).expect("import");
+        assert!(imported >= 1);
+        let restored = crate::storage::AppSettings::load_from_file(&settings_file);
+        assert_eq!(restored.volume, 66.0);
+
+        let removed = reset_userdata_folder(&settings_file).expect("reset");
+        assert!(removed >= 1);
+        assert!(!settings_file.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn output_name_pattern_preview_validates_and_rejects_invalid() {
+        let ok = preview_output_name_pattern("{ad}_{hedef}_{kodek}").expect("valid");
+        assert!(ok.contains("klip") && ok.ends_with(".mp4"), "{ok}");
+        assert!(preview_output_name_pattern("").is_err());
+        assert!(preview_output_name_pattern("a/b").is_err());
+        assert!(preview_output_name_pattern("{bilinmeyen}").is_err());
+    }
+
+    #[test]
+    fn recent_recordings_lists_only_prefixed_video_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "vidshrink-rec-hist-{}-{}",
+            std::process::id(),
+            crate::storage::now_unix_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let rec = dir.join("kayit_2027-01-01.mp4");
+        let other = dir.join("other.mp4");
+        std::fs::write(&rec, b"1234").expect("write rec");
+        std::fs::write(&other, b"1234").expect("write other");
+
+        let list = list_recent_recordings(&dir);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].path.file_name(), rec.file_name());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
