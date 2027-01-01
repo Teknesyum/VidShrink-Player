@@ -598,7 +598,6 @@
   "rust.ui.shrink.audio_kbps_val": "Audio bitrate: {0} kbps",
   "rust.ui.shrink.fixed_res_auto": "Short edge: Auto",
   "rust.ui.shrink.fixed_res_val": "Short edge: {0}p",
-  "rust.ui.preset.uncapped_not_supported": "This preset has no target size cap (not supported by core); keeping current target ({0} MB).",
   "rust.ui.userdata.section": "User Data & Backup",
   "rust.ui.userdata.export": "Back Up…",
   "rust.ui.userdata.import": "Restore Backup…",

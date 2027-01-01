@@ -598,7 +598,6 @@
   "rust.ui.shrink.audio_kbps_val": "Ses hızı: {0} kbps",
   "rust.ui.shrink.fixed_res_auto": "Kısa kenar: Oto",
   "rust.ui.shrink.fixed_res_val": "Kısa kenar: {0}p",
-  "rust.ui.preset.uncapped_not_supported": "Bu ön ayar hedef boyut sınırı olmadan tanımlı (çekirdekte karşılığı yok); mevcut hedef ({0} MB) korundu.",
   "rust.ui.userdata.section": "Kullanıcı Verisi ve Yedek",
   "rust.ui.userdata.export": "Yedek Al…",
   "rust.ui.userdata.import": "Yedekten Geri Yükle…",

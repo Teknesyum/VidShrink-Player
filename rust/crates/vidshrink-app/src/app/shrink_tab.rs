@@ -326,20 +326,18 @@ impl VidShrinkApp {
         cx: &mut Context<Self>,
     ) {
         let label = preset.name.clone().unwrap_or_else(|| preset.id.clone());
-        let warnings = apply_preset_to_options(&preset, &mut self.shrink_options);
+        let source_mb = self
+            .shrink_probe_cache
+            .as_ref()
+            .map(|cache| cache.info.file_size_mb());
+        apply_preset_to_options(&preset, &mut self.shrink_options, source_mb);
         self.settings.shrink_target_mb = self.shrink_options.target_mb;
         self.settings.shrink_audio_kbps = self.shrink_options.locked_audio_kbps;
         self.shrink_size_text = format!("{:.0}", self.shrink_options.target_mb);
         self.persist_settings();
         self.refresh_shrink_preview();
-        if warnings.is_empty() {
-            self.shrink_preset_notice = None;
-            self.status_line = crate::i18n::tr_fmt("rust.ui.preset.applied", &[&label]);
-        } else {
-            let note = warnings.join(" ");
-            self.shrink_preset_notice = Some(note.clone());
-            self.status_line = note;
-        }
+        self.shrink_preset_notice = None;
+        self.status_line = crate::i18n::tr_fmt("rust.ui.preset.applied", &[&label]);
         cx.notify();
     }
 
@@ -884,11 +882,9 @@ impl VidShrinkApp {
             return;
         };
         self.reset_quality_search();
-        let mut plan_opts = self
-            .shrink_options
-            .to_plan_options(cache.info.duration_seconds);
+        let mut plan_opts = self.shrink_options.to_plan_options(&cache.info);
         plan_opts.filters.crop = measured.preview.detected_crop;
-        let start_mb = self.shrink_options.target_mb;
+        let start_mb = plan_opts.target_mb;
         let scratch = self.storage_dir.join("qsearch");
         self.quality_search_handle = Some(QualitySearchHandle::start(
             cache,
@@ -913,7 +909,7 @@ impl VidShrinkApp {
                         if let Some(st) = status {
                             let running = matches!(st, QualitySearchStatus::Running { .. });
                             if let QualitySearchStatus::Done { target_mb, .. } = st {
-                                app.shrink_options.target_mb = target_mb;
+                                app.shrink_options.set_target(target_mb);
                                 app.shrink_size_text = format!("{target_mb:.1}");
                                 app.settings.shrink_target_mb = target_mb;
                                 app.persist_settings();
@@ -1050,9 +1046,7 @@ impl VidShrinkApp {
             cx.notify();
             return;
         };
-        let opts = self
-            .shrink_options
-            .to_plan_options(cache.info.duration_seconds);
+        let opts = self.shrink_options.to_plan_options(&cache.info);
         let text = AiPlanSession::build_prompt(&cache.info, &measured.decided.plan, &opts);
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.ai_plan_session.status_message = Some(crate::i18n::tr("main.ai.prompt-copied"));
@@ -1073,9 +1067,7 @@ impl VidShrinkApp {
             cx.notify();
             return;
         };
-        let opts = self
-            .shrink_options
-            .to_plan_options(cache.info.duration_seconds);
+        let opts = self.shrink_options.to_plan_options(&cache.info);
         let fp = self.shrink_ai_fingerprint(Some(&cache.input_path));
         self.ai_plan_session
             .evaluate_paste(&raw, &cache.info, &measured.decided.plan, &opts, fp);
@@ -1119,7 +1111,8 @@ impl VidShrinkApp {
             (50.0, "50 MB"),
             (100.0, "100 MB"),
         ] {
-            let active = (self.shrink_options.target_mb - preset).abs() < 0.01;
+            let active = self.shrink_options.size_capped
+                && (self.shrink_options.target_mb - preset).abs() < 0.01;
             let id = SharedString::from(format!("shrink-preset-{preset:.0}"));
             target_row = target_row.child(
                 div()
@@ -1144,7 +1137,7 @@ impl VidShrinkApp {
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !running {
-                            this.shrink_options.target_mb = preset;
+                            this.shrink_options.set_target(preset);
                             this.settings.shrink_target_mb = preset;
                             this.persist_settings();
                             this.refresh_shrink_preview();
@@ -1166,8 +1159,8 @@ impl VidShrinkApp {
                 false,
                 cx.listener(move |this, _, _, cx| {
                     if !running {
-                        this.shrink_options.target_mb =
-                            (this.shrink_options.target_mb + delta).clamp(1.0, 4096.0);
+                        this.shrink_options
+                            .set_target(this.shrink_options.target_mb + delta);
                         this.refresh_shrink_preview();
                         cx.notify();
                     }
@@ -2646,10 +2639,16 @@ impl VidShrinkApp {
                                     .text_size(sp(tema::FONT_SIZE_1 - 1.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_label.to_hsla())
-                                    .child(SharedString::from(format!(
-                                        "Hedef Boyut: {:.1} MB",
-                                        self.shrink_options.target_mb
-                                    ))),
+                                    .child(SharedString::from(
+                                        if self.shrink_options.size_capped {
+                                            crate::i18n::tr_fmt(
+                                                "main.derivation.size",
+                                                &[&format!("{:.1}", self.shrink_options.target_mb)],
+                                            )
+                                        } else {
+                                            crate::i18n::tr("main.derivation.no-cap")
+                                        },
+                                    )),
                             )
                             .child(
                                 div()

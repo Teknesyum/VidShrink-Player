@@ -85,6 +85,7 @@ pub fn nearest_audio_kbps(kbps: i32) -> i32 {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShrinkUiOptions {
     pub target_mb: f64,
+    pub size_capped: bool,
     pub codec: ShrinkCodec,
     pub intent: Intent,
     pub fill_policy: FillPolicy,
@@ -121,6 +122,7 @@ impl Default for ShrinkUiOptions {
     fn default() -> Self {
         Self {
             target_mb: 25.0,
+            size_capped: true,
             codec: ShrinkCodec::Auto,
             intent: Intent::Sharing,
             fill_policy: FillPolicy::FillTarget,
@@ -156,12 +158,29 @@ impl Default for ShrinkUiOptions {
 }
 
 impl ShrinkUiOptions {
-    pub fn to_plan_options(&self, source_duration_sec: f64) -> PlanOptions {
-        let trim = TrimWindow::of(self.trim_start_sec, self.trim_end_sec, source_duration_sec)
-            .ok()
-            .flatten();
+    pub fn plan_target_mb(&self, info: &MediaInfo) -> f64 {
+        if self.size_capped {
+            self.target_mb
+        } else {
+            calculator::quality_ceiling_target_mb(info)
+        }
+    }
+
+    pub fn set_target(&mut self, mb: f64) {
+        self.target_mb = mb.clamp(1.0, 4096.0);
+        self.size_capped = true;
+    }
+
+    pub fn to_plan_options(&self, info: &MediaInfo) -> PlanOptions {
+        let trim = TrimWindow::of(
+            self.trim_start_sec,
+            self.trim_end_sec,
+            info.duration_seconds,
+        )
+        .ok()
+        .flatten();
         PlanOptions {
-            target_mb: self.target_mb,
+            target_mb: self.plan_target_mb(info),
             intent: self.intent,
             codec: match self.codec {
                 ShrinkCodec::H264 => CodecPreference::Compatible,
@@ -332,7 +351,7 @@ pub fn measure_and_plan(
     cancel: &Cancel,
     mut on_stage: impl FnMut(&str),
 ) -> Result<MeasuredPlanEntry, String> {
-    let mut plan_opts = ui_opts.to_plan_options(info.duration_seconds);
+    let mut plan_opts = ui_opts.to_plan_options(info);
     if ui_opts.auto_resolve_filters {
         on_stage(&crate::i18n::tr("rust.ui.shrink.t355"));
         plan_opts.filters =
@@ -377,7 +396,7 @@ pub fn measure_and_plan(
     let source_mb = std::fs::metadata(input_path)
         .map(|m| megabytes(m.len()))
         .unwrap_or(0.0);
-    let regime = CompressionRegime::of(source_mb, ui_opts.target_mb);
+    let regime = CompressionRegime::of(source_mb, plan_opts.target_mb);
     let regime_label = match regime {
         CompressionRegime::Light => crate::i18n::tr("rust.ui.shrink.regime_light"),
         CompressionRegime::Balanced => crate::i18n::tr("rust.ui.shrink.regime_balanced"),
@@ -833,8 +852,8 @@ pub fn preset_from_options(name: &str, opts: &ShrinkUiOptions) -> PresetProfile 
         id: trimmed.clone(),
         name: Some(trimmed),
         kind: PresetKind::User,
-        target_mb: Some(opts.target_mb),
-        size_capped: true,
+        target_mb: opts.size_capped.then_some(opts.target_mb),
+        size_capped: opts.size_capped,
         intent: opts.intent,
         codec: match opts.codec {
             ShrinkCodec::H264 => CodecPreference::Compatible,
@@ -855,17 +874,18 @@ pub fn preset_from_options(name: &str, opts: &ShrinkUiOptions) -> PresetProfile 
     }
 }
 
-pub fn apply_preset_to_options(preset: &PresetProfile, opts: &mut ShrinkUiOptions) -> Vec<String> {
-    let mut warnings = Vec::new();
-    if let Some(mb) = preset.target_mb {
-        opts.target_mb = mb.clamp(1.0, 4096.0);
+pub fn apply_preset_to_options(
+    preset: &PresetProfile,
+    opts: &mut ShrinkUiOptions,
+    source_mb: Option<f64>,
+) {
+    let half = source_mb
+        .filter(|mb| *mb > 0.0 && preset.size_capped)
+        .map(|mb| vidshrink_core::sayi::yuvarla(mb / 2.0, 1));
+    if let Some(mb) = preset.target_mb.or(half) {
+        opts.set_target(mb);
     }
-    if preset.target_mb.is_none() || !preset.size_capped {
-        warnings.push(crate::i18n::tr_fmt(
-            "rust.ui.preset.uncapped_not_supported",
-            &[&format!("{:.1}", opts.target_mb)],
-        ));
-    }
+    opts.size_capped = preset.size_capped;
     opts.intent = preset.intent;
     opts.fill_policy = preset.fill;
     opts.container = preset.container;
@@ -893,7 +913,6 @@ pub fn apply_preset_to_options(preset: &PresetProfile, opts: &mut ShrinkUiOption
             _ => ShrinkCodec::Auto,
         },
     };
-    warnings
 }
 
 pub fn localize_preset_error(err: &PresetError) -> String {
@@ -1104,7 +1123,7 @@ pub fn unique_output_path_for_shrink(
     output_dir: Option<&Path>,
     extension: &str,
     pattern: &str,
-    target_mb: f64,
+    target_mb: Option<f64>,
     codec_name: Option<&str>,
     height: Option<i32>,
     fps: Option<f64>,
@@ -1123,7 +1142,7 @@ pub fn unique_output_path_for_shrink(
     let mut info = vidshrink_core::naming::NameInfo {
         stem: &raw_stem,
         counter: Some(1),
-        target_mb: Some(target_mb),
+        target_mb,
         height,
         codec: codec_name,
         date: crate::recorder::current_name_date(),
@@ -1198,12 +1217,11 @@ pub fn run_shrink_with_cache(
     state: &Arc<Mutex<ShrinkJobState>>,
     decision_cv: Option<&Arc<Condvar>>,
 ) -> ShrinkOutcome {
-    let target_mb = options.target_mb;
     let input_mb = std::fs::metadata(input_path)
         .map(|m| megabytes(m.len()))
         .unwrap_or(0.0);
 
-    let fail = |msg: String| ShrinkOutcome {
+    let fail_at = |msg: String, target_mb: f64| ShrinkOutcome {
         status: if cancel.is_canceled() {
             ShrinkStatus::Canceled
         } else {
@@ -1216,6 +1234,8 @@ pub fn run_shrink_with_cache(
         target_mb,
         message: Some(msg),
     };
+
+    let fail = |msg: String| fail_at(msg, options.target_mb);
 
     if !input_path.is_file() {
         return fail(crate::i18n::tr("rust.ui.shrink.file_not_found"));
@@ -1233,6 +1253,8 @@ pub fn run_shrink_with_cache(
         Ok(i) => i,
         Err(err) => return fail(err.to_string()),
     };
+    let target_mb = options.plan_target_mb(&info);
+    let fail = |msg: String| fail_at(msg, target_mb);
     let capabilities = match Capabilities::load(&tools, cancel) {
         Ok(c) => c,
         Err(err) => return fail(err.to_string()),
@@ -1266,7 +1288,7 @@ pub fn run_shrink_with_cache(
     if let Some(plan) = ai_override {
         decided.plan = plan.clone();
     }
-    let plan_options = options.to_plan_options(info.duration_seconds);
+    let plan_options = options.to_plan_options(&info);
     let container = decided
         .plan
         .streams
@@ -1285,7 +1307,7 @@ pub fn run_shrink_with_cache(
         options.output_dir.as_deref(),
         extension_of(container),
         &options.output_name_pattern,
-        options.target_mb,
+        options.size_capped.then_some(options.target_mb),
         Some(&decided.plan.codec),
         Some(decided.plan.height),
         Some(decided.plan.fps),
@@ -1455,7 +1477,11 @@ mod tests {
             trim_end_sec: Some(8.0),
             ..ShrinkUiOptions::default()
         };
-        let plan_opts = opts.to_plan_options(20.0);
+        let info = MediaInfo {
+            duration_seconds: 20.0,
+            ..MediaInfo::default()
+        };
+        let plan_opts = opts.to_plan_options(&info);
         assert_eq!(plan_opts.target_mb, 12.0);
         assert_eq!(plan_opts.locked_codec.as_deref(), Some("libx265"));
         assert_eq!(plan_opts.intent, Intent::Archive);
@@ -1861,7 +1887,7 @@ mod tests {
         assert_eq!(saved[0].id, "Klip Profilim");
 
         let mut applied = ShrinkUiOptions::default();
-        apply_preset_to_options(&saved[0], &mut applied);
+        apply_preset_to_options(&saved[0], &mut applied, None);
         assert!((applied.target_mb - 14.0).abs() < 0.01);
         assert_eq!(applied.codec, ShrinkCodec::Hevc);
         assert_eq!(applied.intent, Intent::Archive);
@@ -1974,7 +2000,7 @@ mod tests {
     }
 
     #[test]
-    fn preset_applies_audio_kbps_max_short_edge_and_warns_on_uncapped() {
+    fn uncapped_preset_plans_to_the_quality_ceiling() {
         assert_eq!(nearest_audio_kbps(150), 160);
         assert_eq!(nearest_audio_kbps(112), 128);
 
@@ -1991,20 +2017,44 @@ mod tests {
             target_mb: 18.0,
             ..ShrinkUiOptions::default()
         };
-        let warnings = apply_preset_to_options(&uncapped, &mut opts);
+        apply_preset_to_options(&uncapped, &mut opts, Some(40.0));
         assert_eq!(opts.target_mb, 18.0);
         assert_eq!(opts.locked_audio_kbps, Some(160));
         assert_eq!(opts.fixed_resolution, Some(720));
         assert!(!opts.allow_resolution_drop);
-        assert!(!warnings.is_empty());
+        assert!(!opts.size_capped);
 
-        let plan_opts = opts.to_plan_options(60.0);
+        let info = MediaInfo {
+            duration_seconds: 60.0,
+            file_size_bytes: 40 * 1024 * 1024,
+            ..MediaInfo::default()
+        };
+        let plan_opts = opts.to_plan_options(&info);
+        assert_eq!(
+            plan_opts.target_mb,
+            calculator::quality_ceiling_target_mb(&info)
+        );
+        assert!(plan_opts.target_mb > opts.target_mb);
         assert_eq!(plan_opts.locked_audio_kbps, Some(160));
         assert_eq!(plan_opts.fixed_resolution, Some(720));
 
         let saved = preset_from_options("My Audio", &opts);
         assert_eq!(saved.audio_kbps, Some(160));
         assert_eq!(saved.max_short_edge, Some(720));
+        assert_eq!((saved.target_mb, saved.size_capped), (None, false));
+
+        opts.set_target(12.0);
+        assert!(opts.size_capped);
+        assert_eq!(opts.to_plan_options(&info).target_mb, 12.0);
+
+        let half = PresetProfile {
+            id: "half".to_string(),
+            target_mb: None,
+            size_capped: true,
+            ..PresetProfile::default()
+        };
+        apply_preset_to_options(&half, &mut opts, Some(40.5));
+        assert_eq!((opts.target_mb, opts.size_capped), (20.2, true));
     }
 
     #[test]
@@ -2018,7 +2068,7 @@ mod tests {
             Some(&dir),
             "mp4",
             "{ad}_{hedef}_{kodek}",
-            10.0,
+            Some(10.0),
             Some("libx264"),
             Some(1080),
             Some(30.0),
@@ -2032,7 +2082,7 @@ mod tests {
             Some(&dir),
             "mp4",
             "{ad}_{hedef}_{kodek}",
-            10.0,
+            Some(10.0),
             Some("libx264"),
             Some(1080),
             Some(30.0),
@@ -2046,7 +2096,7 @@ mod tests {
                 Some(&dir),
                 "mp4",
                 "{ad}_{sayac}",
-                10.0,
+                Some(10.0),
                 None,
                 None,
                 None,
