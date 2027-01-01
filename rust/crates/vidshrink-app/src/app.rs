@@ -1,4 +1,5 @@
 mod convert_tab;
+pub(crate) mod editor;
 mod editor_tab;
 mod player_tab;
 mod recorder_tab;

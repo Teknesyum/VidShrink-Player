@@ -4,7 +4,7 @@ use crate::editor::{
     load_editor_source, mode_label, save_editor_project, step_ticks, unique_editor_output,
 };
 use vidshrink_core::edit::export::ExportMode;
-use vidshrink_core::edit::seconds;
+use vidshrink_core::edit::{EditError, EditTimeline, seconds};
 use vidshrink_ffmpeg::edit_projects::AUTOSAVE_DELAY;
 
 impl VidShrinkApp {
@@ -44,6 +44,7 @@ impl VidShrinkApp {
         if let Some(prev) = self.color_match_handle.take() {
             prev.cancel();
         }
+        self.editor.media_panel.cancel();
         self.color_match_reference = None;
         self.color_match_status = None;
         self.editor.flush_autosave(&self.storage_dir);
@@ -81,6 +82,9 @@ impl VidShrinkApp {
                         app.editor.source_info = Some(loaded.info);
                         app.editor.sources = loaded.sources;
                         app.editor.timeline = loaded.timeline;
+                        app.editor.clip_panel = Default::default();
+                        app.editor.text_panel = Default::default();
+                        app.editor.media_panel = Default::default();
                         app.editor.export_mode = loaded.mode;
                         app.editor.audio_track = loaded.audio_track;
                         app.editor.selected_clip = 0;
@@ -218,7 +222,38 @@ impl VidShrinkApp {
         cx.notify();
     }
 
-    fn after_editor_timeline_change(&mut self, msg: String, cx: &mut Context<Self>) {
+    pub(super) fn editor_edit_allowed(&self) -> bool {
+        !self.editor.loading
+            && self.editor.source_path.is_some()
+            && !self
+                .editor
+                .export_handle
+                .as_ref()
+                .is_some_and(|handle| handle.snapshot().0)
+    }
+
+    pub(super) fn apply_timeline_edit(
+        &mut self,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut EditTimeline) -> Result<bool, EditError>,
+    ) {
+        if !self.editor_edit_allowed() {
+            return;
+        }
+        match edit(&mut self.editor.timeline) {
+            Ok(true) => self
+                .after_editor_timeline_change(crate::i18n::tr("rust.ui.editor.clip_updated"), cx),
+            Ok(false) => {}
+            Err(error) => self.editor_edit_error(&error.to_string(), cx),
+        }
+    }
+
+    pub(super) fn editor_edit_error(&mut self, error: &str, cx: &mut Context<Self>) {
+        self.status_line = crate::i18n::tr_fmt("rust.ui.editor.edit_error", &[error]);
+        cx.notify();
+    }
+
+    pub(super) fn after_editor_timeline_change(&mut self, msg: String, cx: &mut Context<Self>) {
         let count = self.editor.timeline.clips().len();
         self.editor.selected_clip = self.editor.selected_clip.min(count.saturating_sub(1));
         self.editor.playhead_ticks = self
@@ -965,7 +1000,7 @@ impl VidShrinkApp {
                                 ],
                             ))),
                     )
-                    .when_some(selected_clip, |el, clip| {
+                    .when_some(selected_clip.as_ref(), |el, clip| {
                         el.child(
                             div()
                                 .text_size(sp(tema::FONT_SIZE_1 - 2.0))
@@ -986,6 +1021,8 @@ impl VidShrinkApp {
         div()
             .id("editor-tab-root")
             .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .p(px(tema::SPACE_3))
@@ -997,11 +1034,24 @@ impl VidShrinkApp {
                 }
             }))
             .child(preview_box)
+            .when(super::editor::unrendered(&self.editor.timeline), |col| {
+                col.child(
+                    div()
+                        .text_size(sp(tema::FONT_SIZE_1))
+                        .text_color(pal.text_muted.to_hsla())
+                        .child(crate::i18n::tr("rust.ui.editor.preview_clip_limit")),
+                )
+            })
             .child(transport)
             .child(export_bar)
             .child(timeline_dock)
+            .when_some(selected_clip.as_ref(), |col, clip| {
+                col.child(self.render_clip_panel(clip, cx))
+            })
             .when(!self.editor.timeline.clips().is_empty(), |col| {
-                col.child(self.render_color_match_bar(cx))
+                col.child(self.render_text_panel(cx))
+                    .child(self.render_media_panel(cx))
+                    .child(self.render_color_match_bar(cx))
             })
             .when(!self.remux_rows.is_empty(), |col| {
                 col.child(self.render_remux_dock(cx))
