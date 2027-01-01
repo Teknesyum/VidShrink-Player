@@ -9,6 +9,7 @@ use vidshrink_cli::edit::{self, EditRequest};
 use vidshrink_cli::external;
 use vidshrink_cli::profiles::{self, ProfilesRequest};
 use vidshrink_cli::record::{self, CliRecordRequest, RecordMachine, RecordSettings, Recorded};
+use vidshrink_cli::remote::{self, RemoteRequest};
 use vidshrink_cli::report::{PlanReport, vmaf_text, vmaf_window, with_result};
 use vidshrink_cli::watch::{self, WatchRequest};
 use vidshrink_cli::{
@@ -62,6 +63,7 @@ enum Job {
     Convert(Box<ConvertRequest>),
     Edit(EditRequest),
     Record(CliRecordRequest),
+    Remote(RemoteRequest),
     Watch(WatchRequest),
     Profiles(ProfilesRequest),
     Completion(completion::Shell),
@@ -81,6 +83,7 @@ fn read(args: &[String]) -> Result<Job, String> {
         }
         Some("teslim" | "export") => edit::parse(&args[1..]).map(Job::Edit),
         Some("kaydet" | "record") => record::parse(&args[1..]).map(Job::Record),
+        Some("denetim" | "control") => remote::parse(&args[1..]).map(Job::Remote),
         Some("--gunluk" | "--log" | "gunluk") => Ok(Job::Log),
         Some("profiller" | "presets" | "--profiller" | "--presets") => {
             profiles::parse(&args[1..]).map(Job::Profiles)
@@ -124,6 +127,7 @@ fn main() -> ExitCode {
         Job::Shrink(request) => shrink(request, None, &cancel).map(|s| s.code),
         Job::Convert(request) => convert_file(request, &cancel),
         Job::Edit(request) => deliver(request, &cancel),
+        Job::Remote(request) => Ok(control_window(request)),
         Job::Record(request) => record_screen(request, &cancel),
         Job::Watch(request) => watch_folder(request, &cancel),
         Job::Profiles(request) => show_profiles(request),
@@ -367,6 +371,20 @@ fn delivery_message(error: EditDeliveryError) -> String {
         EditDeliveryError::SameOutput(_) => SAME_OUTPUT.to_owned(),
         EditDeliveryError::Export(error) => error.to_string(),
     }
+}
+
+fn control_window(request: &RemoteRequest) -> u8 {
+    let reply = remote::send(request.command.clone());
+    if request.json {
+        println!("{}", reply.to_line());
+    } else if !reply.ok {
+        eprintln!("{}", remote::error_text(&reply));
+    } else if let Some(status) = &reply.status {
+        for line in remote::status_lines(status) {
+            println!("{line}");
+        }
+    }
+    if reply.ok { exit::IN_BAND } else { exit::ERROR }
 }
 
 fn videos_folder() -> Option<PathBuf> {

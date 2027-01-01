@@ -10,6 +10,7 @@ fn ask(command: &Command, words: &[&str]) -> Result<(), String> {
         "izle" => &["klasor", "--hedef", "10", "--cikti", "c"],
         "donustur" => &["a.mp4"],
         "teslim" => &["a.vsproj"],
+        "denetim" => &["durum"],
         _ => &[],
     };
     let args: Vec<String> = base.iter().chain(words).map(|w| w.to_string()).collect();
@@ -18,6 +19,7 @@ fn ask(command: &Command, words: &[&str]) -> Result<(), String> {
         "izle" => vidshrink_cli::watch::parse(&args).map(drop),
         "donustur" => vidshrink_cli::convert::parse(&args).map(drop),
         "teslim" => vidshrink_cli::edit::parse(&args).map(drop),
+        "denetim" => vidshrink_cli::remote::parse(&args).map(drop),
         "kaydet" => vidshrink_cli::record::parse(&args).map(drop),
         "profiller" => vidshrink_cli::profiles::parse(&args).map(drop),
         other => panic!("{other} seçenek almamalı"),
@@ -59,6 +61,7 @@ fn ayristiricidaki_her_secenek_tabloda() {
         include_str!("../src/external.rs"),
         include_str!("../src/profiles.rs"),
         include_str!("../src/record.rs"),
+        include_str!("../src/remote.rs"),
         include_str!("../src/source_titles.rs"),
         include_str!("../src/tuning.rs"),
         include_str!("../src/watch.rs"),

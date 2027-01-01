@@ -313,6 +313,13 @@ pub fn commands() -> Vec<Command> {
             positional: &[],
         },
         Command {
+            names: &["denetim", "control"],
+            flags: [HELP, &["--json"]].concat(),
+            value_options: Vec::new(),
+            values: Vec::new(),
+            positional: &["kayit-baslat", "kayit-durdur", "durum"],
+        },
+        Command {
             names: &["profiller", "presets"],
             flags: HELP.to_vec(),
             value_options: vec!["--disa-aktar", "--export", "--profil", "--profile"],

@@ -12,6 +12,7 @@ pub mod edit;
 pub mod external;
 pub mod profiles;
 pub mod record;
+pub mod remote;
 pub mod report;
 pub mod source_titles;
 pub mod tuning;
@@ -26,6 +27,7 @@ Kullanım:
   vidshrink donustur <dosya> [seçenekler]
   vidshrink teslim <proje> [seçenekler]
   vidshrink kaydet [seçenekler]
+  vidshrink denetim <kayit-baslat|kayit-durdur|durum> [--json]
   vidshrink tamamlama <bash|zsh|fish|powershell>
   vidshrink --gunluk
   vidshrink --surum
@@ -113,6 +115,10 @@ kaydet (kaydedicinin kayıtlı ayarlarıyla ekranı kaydeder, Ctrl+C ile biter):
   --ayarlar, --settings   okunacak kaydedici ayar dosyası
   --json                  sonucu JSON olarak yaz
   --cikti, --output, -o   kayıt dosyası: .mp4, .mkv, .mov ya da .gif
+
+denetim (--denetim-kanali ile açılmış pencerenin kaydını yönetir):
+  kayit-baslat, kayit-durdur, durum
+  --json                  pencerenin yanıtını JSON olarak yaz
 
 Çıkış kodları: 0 hedefte, 1 hata, 2 hedefin altında kaldı, 3 hedefi aştı,
 4 izlemede düşen ya da atlanan dosya var, 64 yanlış kullanım, 130 iptal
