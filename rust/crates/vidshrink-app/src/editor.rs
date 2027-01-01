@@ -125,6 +125,8 @@ impl Drop for EditorExportHandle {
 }
 
 pub struct EditorWorkspace {
+    pub audio_panel: crate::app::editor::AudioPanel,
+    pub silence_panel: crate::app::editor::SilencePanel,
     pub clip_panel: crate::app::editor::ClipPanel,
     pub text_panel: crate::app::editor::TextPanel,
     pub media_panel: crate::app::editor::MediaPanel,
@@ -156,6 +158,8 @@ pub struct EditorWorkspace {
 impl Default for EditorWorkspace {
     fn default() -> Self {
         Self {
+            audio_panel: Default::default(),
+            silence_panel: Default::default(),
             clip_panel: Default::default(),
             text_panel: Default::default(),
             media_panel: Default::default(),

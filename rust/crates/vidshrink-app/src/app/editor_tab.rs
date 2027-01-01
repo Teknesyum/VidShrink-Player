@@ -45,6 +45,8 @@ impl VidShrinkApp {
             prev.cancel();
         }
         self.editor.media_panel.cancel();
+        self.editor.audio_panel.cancel();
+        self.editor.silence_panel.cancel();
         self.color_match_reference = None;
         self.color_match_status = None;
         self.editor.flush_autosave(&self.storage_dir);
@@ -82,6 +84,8 @@ impl VidShrinkApp {
                         app.editor.source_info = Some(loaded.info);
                         app.editor.sources = loaded.sources;
                         app.editor.timeline = loaded.timeline;
+                        app.editor.audio_panel = Default::default();
+                        app.editor.silence_panel = Default::default();
                         app.editor.clip_panel = Default::default();
                         app.editor.text_panel = Default::default();
                         app.editor.media_panel = Default::default();
@@ -1042,6 +1046,18 @@ impl VidShrinkApp {
                         .child(crate::i18n::tr("rust.ui.editor.preview_clip_limit")),
                 )
             })
+            .when(
+                self.editor.timeline.music().is_some()
+                    || !self.editor.timeline.audio_clips().is_empty(),
+                |col| {
+                    col.child(
+                        div()
+                            .text_size(sp(tema::FONT_SIZE_1))
+                            .text_color(pal.text_muted.to_hsla())
+                            .child(crate::i18n::tr("rust.ui.editor.preview_audio_limit")),
+                    )
+                },
+            )
             .child(transport)
             .child(export_bar)
             .child(timeline_dock)
@@ -1051,6 +1067,8 @@ impl VidShrinkApp {
             .when(!self.editor.timeline.clips().is_empty(), |col| {
                 col.child(self.render_text_panel(cx))
                     .child(self.render_media_panel(cx))
+                    .child(self.render_audio_panel(cx))
+                    .child(self.render_silence_panel(cx))
                     .child(self.render_color_match_bar(cx))
             })
             .when(!self.remux_rows.is_empty(), |col| {
