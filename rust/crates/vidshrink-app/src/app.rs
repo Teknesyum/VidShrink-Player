@@ -205,7 +205,7 @@ impl PlayerDrawerTab {
 }
 
 pub struct VidShrinkApp {
-    focus_handle: FocusHandle,
+    pub(crate) focus_handle: FocusHandle,
     active_tab: AppTab,
     inspector: InspectorDrawer,
     chrome: ChromeAutoHide,
@@ -342,7 +342,7 @@ pub struct VidShrinkApp {
     marked_ime_text: Option<String>,
     kbd_focus_index: Option<usize>,
     app_version: String,
-    strings: UiStrings,
+    pub(crate) strings: UiStrings,
     update_ui: UpdateController,
     applied_update_notice: Option<vidshrink_update::applied_notice::AppliedUpdateNotice>,
     applied_notice_consumed: bool,
@@ -360,8 +360,13 @@ pub struct VidShrinkApp {
     recorder_recent: Vec<vidshrink_userdata::history::Recording>,
     named_playlists: crate::playlists_ui::NamedPlaylistsState,
     subtitle_extract_handle: Option<crate::subtitles_ui::SubtitleExtractHandle>,
+    subtitle_extract_media: Option<PathBuf>,
     subtitle_extract_notice: Option<String>,
+    embedded_subtitles: Vec<crate::subtitles_ui::EmbeddedSubtitleTrack>,
+    selected_subtitle_ordinal: usize,
     subtitles_online: crate::subtitles_ui::SubtitlesOnlineState,
+    pub(crate) keymap: vidshrink_userdata::keymap::Keymap,
+    pub(crate) shortcuts_ui: crate::shortcuts_ui::ShortcutsUiState,
     recorder_settings: RecorderSettings,
     recorder_worker: RecorderWorker,
     recorder_screens: Vec<vidshrink_recorder::ScreenBounds>,
@@ -497,6 +502,11 @@ impl VidShrinkApp {
             username_text: settings.opensubtitles_username.clone(),
             languages_text: settings.subtitle_search_languages.clone(),
             ..Default::default()
+        };
+        let keymap = if is_bench {
+            vidshrink_userdata::keymap::Keymap::default()
+        } else {
+            crate::shortcuts_ui::load_keymap_or_default(&window_dir)
         };
         let shrink_options = ShrinkUiOptions {
             target_mb: settings.shrink_target_mb,
@@ -751,8 +761,13 @@ impl VidShrinkApp {
             recorder_recent: Vec::new(),
             named_playlists: crate::playlists_ui::NamedPlaylistsState::default(),
             subtitle_extract_handle: None,
+            subtitle_extract_media: None,
             subtitle_extract_notice: None,
+            embedded_subtitles: Vec::new(),
+            selected_subtitle_ordinal: 0,
             subtitles_online,
+            keymap,
+            shortcuts_ui: crate::shortcuts_ui::ShortcutsUiState::default(),
             recorder_settings,
             recorder_worker,
             recorder_screens,
@@ -1159,6 +1174,20 @@ impl VidShrinkApp {
         let ctrl = ev.keystroke.modifiers.control;
         let alt = ev.keystroke.modifiers.alt;
 
+        if let Some((cap_map, cap_id)) = self.shortcuts_ui.capturing.clone() {
+            if key == "escape" {
+                self.shortcuts_ui.capturing = None;
+                cx.notify();
+                return;
+            }
+            if let Some(input) = crate::shortcuts_ui::gpui_keystroke_to_input(&ev.keystroke) {
+                self.shortcuts_ui.capturing = None;
+                self.assign_shortcut(cap_map, &cap_id, input, cx);
+                return;
+            }
+            return;
+        }
+
         if let Some(action) = self.recorder_hotkey_editing {
             if key == "escape" {
                 self.recorder_hotkey_editing = None;
@@ -1403,6 +1432,37 @@ impl VidShrinkApp {
             self.show_shortcuts_help = false;
             cx.notify();
             return;
+        }
+
+        if let Some(input) = crate::shortcuts_ui::gpui_keystroke_to_input(&ev.keystroke) {
+            if let Some(binding) = crate::shortcuts_ui::lookup_binding(
+                &self.keymap,
+                vidshrink_userdata::keymap::Map::Shell,
+                &input,
+            ) && self.dispatch_shell_command(binding.command.as_str(), window, cx)
+            {
+                return;
+            }
+            if self.active_tab == AppTab::Player
+                && let Some(binding) = crate::shortcuts_ui::lookup_binding(
+                    &self.keymap,
+                    vidshrink_userdata::keymap::Map::Player,
+                    &input,
+                )
+                && self.dispatch_player_command(binding, window, cx)
+            {
+                return;
+            }
+            if self.active_tab == AppTab::Editor
+                && let Some(binding) = crate::shortcuts_ui::lookup_binding(
+                    &self.keymap,
+                    vidshrink_userdata::keymap::Map::Editor,
+                    &input,
+                )
+                && self.dispatch_editor_command(binding.command.as_str(), cx)
+            {
+                return;
+            }
         }
 
         if ctrl {
@@ -1686,6 +1746,271 @@ impl VidShrinkApp {
             "escape" if window.is_fullscreen() => window.toggle_fullscreen(),
             _ => {}
         }
+    }
+
+    pub(crate) fn assign_shortcut(
+        &mut self,
+        map: vidshrink_userdata::keymap::Map,
+        id: &str,
+        input: vidshrink_userdata::keymap::Input,
+        cx: &mut Context<Self>,
+    ) {
+        match crate::shortcuts_ui::assign_with_notice(&mut self.keymap, map, id, input) {
+            Ok(conflict_notice) => {
+                if self.bench.is_none()
+                    && !self.userdata_locked
+                    && let Err(err) = self.keymap.save(&self.window_dir)
+                {
+                    let msg =
+                        crate::i18n::tr_fmt("rust.ui.shortcuts.save_err", &[&err.to_string()]);
+                    self.shortcuts_ui.notice = Some(msg.clone());
+                    self.show_osd(msg);
+                } else {
+                    self.shortcuts_ui.notice = conflict_notice.clone();
+                    if let Some(msg) = conflict_notice {
+                        self.show_osd(msg);
+                    }
+                }
+            }
+            Err(err) => {
+                self.shortcuts_ui.notice = Some(err.clone());
+                self.show_osd(err);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn unbind_shortcut(
+        &mut self,
+        map: vidshrink_userdata::keymap::Map,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.keymap.unbind(map, id).is_ok() {
+            if self.bench.is_none()
+                && !self.userdata_locked
+                && let Err(err) = self.keymap.save(&self.window_dir)
+            {
+                let msg = crate::i18n::tr_fmt("rust.ui.shortcuts.save_err", &[&err.to_string()]);
+                self.shortcuts_ui.notice = Some(msg.clone());
+                self.show_osd(msg);
+            } else {
+                self.shortcuts_ui.notice = None;
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn reset_shortcuts_map(
+        &mut self,
+        map: vidshrink_userdata::keymap::Map,
+        cx: &mut Context<Self>,
+    ) {
+        self.keymap.reset(map);
+        if self.bench.is_none()
+            && !self.userdata_locked
+            && let Err(err) = self.keymap.save(&self.window_dir)
+        {
+            let msg = crate::i18n::tr_fmt("rust.ui.shortcuts.save_err", &[&err.to_string()]);
+            self.shortcuts_ui.notice = Some(msg.clone());
+            self.show_osd(msg);
+        } else {
+            let msg = crate::i18n::tr("rust.ui.shortcuts.reset_done");
+            self.shortcuts_ui.notice = Some(msg.clone());
+            self.show_osd(msg);
+        }
+        cx.notify();
+    }
+
+    fn dispatch_shell_command(
+        &mut self,
+        command: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match command {
+            "TabPlayer" => self.switch_tab(AppTab::Player, window, cx),
+            "TabEditor" => self.switch_tab(AppTab::Editor, window, cx),
+            "TabShrink" => self.switch_tab(AppTab::Shrink, window, cx),
+            "TabConvert" => self.switch_tab(AppTab::Convert, window, cx),
+            "TabRecorder" => self.switch_tab(AppTab::Recorder, window, cx),
+            "TabSettings" => self.switch_tab(AppTab::Settings, window, cx),
+            "OpenFile" => match self.active_tab {
+                AppTab::Shrink => self.open_shrink_dialog(cx),
+                AppTab::Editor => self.open_editor_dialog(cx),
+                _ => self.open_media_dialog(cx),
+            },
+            "Help" => {
+                self.show_shortcuts_help = !self.show_shortcuts_help;
+                cx.notify();
+            }
+            "NextRegion" | "PreviousRegion" => {
+                let cur = AppTab::ALL
+                    .iter()
+                    .position(|t| *t == self.active_tab)
+                    .unwrap_or(0);
+                let len = AppTab::ALL.len();
+                let next = if command == "PreviousRegion" {
+                    (cur + len - 1) % len
+                } else {
+                    (cur + 1) % len
+                };
+                self.switch_tab(AppTab::ALL[next], window, cx);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn dispatch_player_command(
+        &mut self,
+        binding: &vidshrink_userdata::keymap::Binding,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let amt = binding.amount.unwrap_or(0.0);
+        match binding.command.as_str() {
+            "TogglePlay" => self.toggle_player_play(cx),
+            "Stop" => {
+                if let Some(e) = &self.mpv_engine {
+                    let _ = e.pause();
+                    let _ = e.seek(0.0, SeekPrecision::Exact);
+                }
+                self.player_playing = false;
+                cx.notify();
+            }
+            "GoToStart" => {
+                if let Some(e) = &self.mpv_engine {
+                    let _ = e.seek(0.0, SeekPrecision::Exact);
+                }
+                cx.notify();
+            }
+            "GoToTime" => {
+                self.player_prompt = Some(PlayerPrompt::GoToTime(String::new()));
+                cx.notify();
+            }
+            "ToggleFullscreen" => window.toggle_fullscreen(),
+            "LeaveFullscreen" => {
+                if window.is_fullscreen() {
+                    window.toggle_fullscreen();
+                } else {
+                    return false;
+                }
+            }
+            "Seek" => self.seek_relative(amt, cx),
+            "Volume" => self.adjust_volume(amt, cx),
+            "ToggleMute" => self.toggle_mute(cx),
+            "Speed" => {
+                let cur = self
+                    .mpv_engine
+                    .as_ref()
+                    .map(MpvEngine::speed)
+                    .unwrap_or(1.0);
+                self.adjust_speed(cur + amt, cx);
+            }
+            "SpeedReset" => self.adjust_speed(1.0, cx),
+            "ToggleSilenceSkip" => {
+                self.silence_skip = !self.silence_skip;
+                self.settings.silence_skip = self.silence_skip;
+                if let Some(e) = &self.mpv_engine {
+                    let _ = e.set_silence_skip(SilenceSkipConfig {
+                        enabled: self.silence_skip,
+                        ..SilenceSkipConfig::default()
+                    });
+                }
+                self.persist_settings();
+                cx.notify();
+            }
+            "FrameStep" => {
+                if let Some(e) = &self.mpv_engine {
+                    let _ = e.step_frame(amt < 0.0);
+                }
+            }
+            "LoopStart" | "LoopEnd" | "LoopClear" => self.cycle_ab_loop(cx),
+            "AspectCycle" => self.cycle_aspect_ratio(cx),
+            "Rotate" => self.rotate_90(cx),
+            "ToggleInfo" => {
+                self.show_media_info = !self.show_media_info;
+                cx.notify();
+            }
+            "Screenshot" => self.take_screenshot(cx),
+            "Edit" => {
+                if let Some(path) = self.current_media_path.clone() {
+                    self.switch_tab(AppTab::Editor, window, cx);
+                    self.open_editor_source(path, cx);
+                }
+            }
+            "FileStep" => self.open_folder_neighbor(amt < 0.0, cx),
+            "BookmarkAdd" => self.toggle_bookmark(cx),
+            "BookmarkNext" => self.jump_bookmark(amt < 0.0, cx),
+            "BookmarkList" => {
+                self.player_drawer_tab = PlayerDrawerTab::QueueHistory;
+                if !self.player_drawer.is_open() {
+                    self.player_drawer.set_open(true);
+                }
+                self.last_frame = Instant::now();
+                cx.notify();
+            }
+            "ChapterStep" => {
+                if let Some(e) = &self.mpv_engine {
+                    let _ = e.step_chapter(amt < 0.0);
+                }
+            }
+            "AudioCycle" => self.cycle_track(PlaybackTrackKind::Audio, cx),
+            "SubtitleCycle" => self.cycle_track(PlaybackTrackKind::Subtitle, cx),
+            "SubtitleDelay" => self.adjust_sub_delay(amt, false, cx),
+            "SubtitleVisibility" => {
+                if let Some(e) = &self.mpv_engine {
+                    let vis = !e.subtitle_visible();
+                    let _ = e.set_subtitle_visible(vis);
+                    let state_text = if vis {
+                        crate::i18n::tr("rust.ui.app.visible_on")
+                    } else {
+                        crate::i18n::tr("rust.ui.app.visible_hidden")
+                    };
+                    self.status_line =
+                        crate::i18n::tr_fmt("rust.ui.app.sub_visibility", &[&state_text]);
+                    cx.notify();
+                }
+            }
+            "SubtitleLine" => {
+                if let Some(e) = &self.mpv_engine {
+                    let _ = e.seek_subtitle(amt < 0.0);
+                }
+            }
+            "AudioDelay" => self.adjust_audio_delay(amt, false, cx),
+            "OpenUrl" => {
+                self.player_prompt = Some(PlayerPrompt::OpenUrl(String::new()));
+                cx.notify();
+            }
+            "PasteUrl" => {
+                if let Some(item) = cx.read_from_clipboard()
+                    && let Some(text) = item.text()
+                    && !text.trim().is_empty()
+                {
+                    self.open_target_string(text.trim().to_string(), cx);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn dispatch_editor_command(&mut self, command: &str, cx: &mut Context<Self>) -> bool {
+        match command {
+            "PlayPause" => self.toggle_editor_play(cx),
+            "ShuttleStop" => {
+                self.pause_editor_internal();
+                cx.notify();
+            }
+            "Split" => self.split_at_playhead(cx),
+            "DeleteSelected" => self.delete_selected_clip(cx),
+            "Undo" => self.undo(cx),
+            "Redo" => self.redo(cx),
+            "Export" => self.start_editor_export(cx),
+            _ => return false,
+        }
+        true
     }
 
     fn tick_bench_probes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2809,7 +3134,7 @@ fn slider_step_row(
         .into_any_element()
 }
 
-fn action_button(
+pub(crate) fn action_button(
     id: impl Into<gpui::ElementId>,
     label: impl Into<SharedString>,
     primary: bool,

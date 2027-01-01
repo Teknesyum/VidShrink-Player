@@ -5,7 +5,6 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-#[cfg(test)]
 use vidshrink_core::media::StreamKind;
 use vidshrink_core::subtitles::extraction::{self, ExtractionError};
 use vidshrink_ffmpeg::tools::{self, Cancel, ToolError, Tools};
@@ -174,6 +173,59 @@ pub fn extract_embedded_subtitle(
             Err(ExtractFailure::Message(err.to_string()))
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbeddedSubtitleTrack {
+    pub ordinal: usize,
+    pub codec: String,
+    pub language: Option<String>,
+    pub title: Option<String>,
+    pub extractable: bool,
+}
+
+impl EmbeddedSubtitleTrack {
+    pub fn display_label(&self) -> String {
+        let mut parts = vec![format!("#{}", self.ordinal + 1)];
+        if let Some(ref lang) = self.language
+            && !lang.trim().is_empty()
+        {
+            parts.push(lang.trim().to_string());
+        }
+        if let Some(ref title) = self.title
+            && !title.trim().is_empty()
+        {
+            parts.push(title.trim().to_string());
+        }
+        format!("{} ({})", parts.join(" · "), self.codec)
+    }
+}
+
+pub fn embedded_subtitles_from_info(
+    info: &vidshrink_core::media::MediaInfo,
+) -> Vec<EmbeddedSubtitleTrack> {
+    info.streams
+        .iter()
+        .filter(|s| s.kind == StreamKind::Subtitle)
+        .enumerate()
+        .map(|(ordinal, s)| EmbeddedSubtitleTrack {
+            ordinal,
+            codec: s.codec.clone(),
+            language: s.language.clone(),
+            title: s.title.clone(),
+            extractable: extraction::extension(&s.codec).is_some(),
+        })
+        .collect()
+}
+
+pub fn list_embedded_subtitles(
+    media: &Path,
+    cancel: &Cancel,
+) -> Result<Vec<EmbeddedSubtitleTrack>, String> {
+    let tools = Tools::locate(None).map_err(|e| e.to_string())?;
+    let info =
+        vidshrink_ffmpeg::probe_media(&tools, media, false, cancel).map_err(|e| e.to_string())?;
+    Ok(embedded_subtitles_from_info(&info))
 }
 
 #[cfg(test)]
@@ -489,5 +541,55 @@ mod tests {
 
         assert_eq!(parse_languages("tr, en ; de"), vec!["tr", "en", "de"]);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn embedded_subtitles_lists_multiple_tracks_with_language_and_title() {
+        let mk_stream =
+            |index: i32, kind: StreamKind, codec: &str, lang: Option<&str>, title: Option<&str>| {
+                vidshrink_core::media::SourceStream {
+                    index,
+                    kind,
+                    codec: codec.into(),
+                    language: lang.map(str::to_owned),
+                    is_default: false,
+                    is_forced: false,
+                    channels: 0,
+                    sample_rate: 0,
+                    bitrate_bps: 0,
+                    bytes: 0,
+                    is_attached_picture: false,
+                    title: title.map(str::to_owned),
+                }
+            };
+        let info = vidshrink_core::media::MediaInfo {
+            streams: vec![
+                mk_stream(0, StreamKind::Video, "h264", None, None),
+                mk_stream(
+                    1,
+                    StreamKind::Subtitle,
+                    "subrip",
+                    Some("tur"),
+                    Some("Türkçe"),
+                ),
+                mk_stream(
+                    2,
+                    StreamKind::Subtitle,
+                    "hdmv_pgs_subtitle",
+                    Some("eng"),
+                    Some("English PGS"),
+                ),
+            ],
+            ..Default::default()
+        };
+        let tracks = embedded_subtitles_from_info(&info);
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].ordinal, 0);
+        assert!(tracks[0].extractable);
+        assert!(tracks[0].display_label().contains("tur"));
+        assert!(tracks[0].display_label().contains("Türkçe"));
+        assert_eq!(tracks[1].ordinal, 1);
+        assert!(!tracks[1].extractable);
+        assert!(tracks[1].display_label().contains("English PGS"));
     }
 }
