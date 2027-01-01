@@ -358,6 +358,10 @@ pub struct VidShrinkApp {
     output_name_editing: bool,
     output_name_text: String,
     recorder_recent: Vec<vidshrink_userdata::history::Recording>,
+    named_playlists: crate::playlists_ui::NamedPlaylistsState,
+    subtitle_extract_handle: Option<crate::subtitles_ui::SubtitleExtractHandle>,
+    subtitle_extract_notice: Option<String>,
+    subtitles_online: crate::subtitles_ui::SubtitlesOnlineState,
     recorder_settings: RecorderSettings,
     recorder_worker: RecorderWorker,
     recorder_screens: Vec<vidshrink_recorder::ScreenBounds>,
@@ -488,6 +492,12 @@ impl VidShrinkApp {
             _ => ShrinkCodec::Auto,
         };
         let output_name_text = settings.output_name_pattern.clone();
+        let subtitles_online = crate::subtitles_ui::SubtitlesOnlineState {
+            api_key_text: settings.opensubtitles_api_key.clone(),
+            username_text: settings.opensubtitles_username.clone(),
+            languages_text: settings.subtitle_search_languages.clone(),
+            ..Default::default()
+        };
         let shrink_options = ShrinkUiOptions {
             target_mb: settings.shrink_target_mb,
             codec: initial_codec,
@@ -739,6 +749,10 @@ impl VidShrinkApp {
             output_name_editing: false,
             output_name_text,
             recorder_recent: Vec::new(),
+            named_playlists: crate::playlists_ui::NamedPlaylistsState::default(),
+            subtitle_extract_handle: None,
+            subtitle_extract_notice: None,
+            subtitles_online,
             recorder_settings,
             recorder_worker,
             recorder_screens,
@@ -773,6 +787,7 @@ impl VidShrinkApp {
         if !is_bench {
             app.restore_shrink_watch(cx);
             app.refresh_recorder_recent(cx);
+            app.refresh_named_playlists(cx);
         }
         if let Some(req_res) = shell_shrink {
             app.apply_shell_shrink_request(req_res, cx);
@@ -1030,7 +1045,13 @@ impl VidShrinkApp {
     fn is_editing_text(&self) -> bool {
         (self.active_tab == AppTab::Shrink
             && (self.shrink_size_editing || self.shrink_preset_name_editing))
-            || (self.active_tab == AppTab::Settings && self.output_name_editing)
+            || (self.active_tab == AppTab::Settings
+                && (self.output_name_editing
+                    || self.subtitles_online.api_key_editing
+                    || self.subtitles_online.username_editing
+                    || self.subtitles_online.password_editing
+                    || self.subtitles_online.languages_editing))
+            || (self.active_tab == AppTab::Player && self.named_playlists.name_editing)
             || (self.active_tab == AppTab::Recorder && self.recorder_schedule_time_editing)
             || self.player_prompt.is_some()
             || self.history_filter_editing
@@ -1045,6 +1066,21 @@ impl VidShrinkApp {
         }
         if self.active_tab == AppTab::Settings && self.output_name_editing {
             return Some((&mut self.output_name_text, 120));
+        }
+        if self.active_tab == AppTab::Settings && self.subtitles_online.api_key_editing {
+            return Some((&mut self.subtitles_online.api_key_text, 128));
+        }
+        if self.active_tab == AppTab::Settings && self.subtitles_online.username_editing {
+            return Some((&mut self.subtitles_online.username_text, 96));
+        }
+        if self.active_tab == AppTab::Settings && self.subtitles_online.password_editing {
+            return Some((&mut self.subtitles_online.password_text, 128));
+        }
+        if self.active_tab == AppTab::Settings && self.subtitles_online.languages_editing {
+            return Some((&mut self.subtitles_online.languages_text, 48));
+        }
+        if self.active_tab == AppTab::Player && self.named_playlists.name_editing {
+            return Some((&mut self.named_playlists.name_input, 64));
         }
         if self.active_tab == AppTab::Recorder && self.recorder_schedule_time_editing {
             return Some((&mut self.recorder_settings.schedule_time, 5));
@@ -1068,6 +1104,21 @@ impl VidShrinkApp {
         }
         if self.active_tab == AppTab::Settings && self.output_name_editing {
             return Some(&self.output_name_text);
+        }
+        if self.active_tab == AppTab::Settings && self.subtitles_online.api_key_editing {
+            return Some(&self.subtitles_online.api_key_text);
+        }
+        if self.active_tab == AppTab::Settings && self.subtitles_online.username_editing {
+            return Some(&self.subtitles_online.username_text);
+        }
+        if self.active_tab == AppTab::Settings && self.subtitles_online.password_editing {
+            return Some(&self.subtitles_online.password_text);
+        }
+        if self.active_tab == AppTab::Settings && self.subtitles_online.languages_editing {
+            return Some(&self.subtitles_online.languages_text);
+        }
+        if self.active_tab == AppTab::Player && self.named_playlists.name_editing {
+            return Some(&self.named_playlists.name_input);
         }
         if self.active_tab == AppTab::Recorder && self.recorder_schedule_time_editing {
             return Some(&self.recorder_settings.schedule_time);
@@ -1223,6 +1274,64 @@ impl VidShrinkApp {
                 }
                 "backspace" => {
                     self.output_name_text.pop();
+                }
+                _ => {}
+            }
+            cx.notify();
+            return;
+        }
+
+        if self.active_tab == AppTab::Settings
+            && (self.subtitles_online.api_key_editing
+                || self.subtitles_online.username_editing
+                || self.subtitles_online.password_editing
+                || self.subtitles_online.languages_editing)
+        {
+            match key {
+                "enter" => {
+                    self.marked_ime_text = None;
+                    if self.subtitles_online.password_editing {
+                        self.sign_in_opensubtitles(cx);
+                    } else {
+                        self.save_opensubtitles_settings(cx);
+                    }
+                }
+                "escape" => {
+                    self.subtitles_online.api_key_editing = false;
+                    self.subtitles_online.username_editing = false;
+                    self.subtitles_online.password_editing = false;
+                    self.subtitles_online.languages_editing = false;
+                    self.marked_ime_text = None;
+                }
+                "backspace" => {
+                    if self.subtitles_online.api_key_editing {
+                        self.subtitles_online.api_key_text.pop();
+                    } else if self.subtitles_online.username_editing {
+                        self.subtitles_online.username_text.pop();
+                    } else if self.subtitles_online.password_editing {
+                        self.subtitles_online.password_text.pop();
+                    } else if self.subtitles_online.languages_editing {
+                        self.subtitles_online.languages_text.pop();
+                    }
+                }
+                _ => {}
+            }
+            cx.notify();
+            return;
+        }
+
+        if self.active_tab == AppTab::Player && self.named_playlists.name_editing {
+            match key {
+                "enter" => {
+                    self.marked_ime_text = None;
+                    self.save_current_queue_as_named_playlist(cx);
+                }
+                "escape" => {
+                    self.named_playlists.name_editing = false;
+                    self.marked_ime_text = None;
+                }
+                "backspace" => {
+                    self.named_playlists.name_input.pop();
                 }
                 _ => {}
             }
@@ -1694,6 +1803,13 @@ impl Drop for VidShrinkApp {
         if let Some(h) = self.remux_handle.take() {
             h.cancel();
         }
+        if let Some(h) = self.subtitle_extract_handle.take() {
+            h.cancel();
+        }
+        self.subtitles_online
+            .cancel
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.subtitles_online.password_text.clear();
         self.recorder_worker.set_level_monitoring(false, None, None);
         self.recorder_worker.shutdown();
         if let Some(mut mpris) = self.mpris_bridge.take() {

@@ -136,6 +136,9 @@ pub struct AppSettings {
     pub watch_enabled: bool,
     pub watch_directory: Option<String>,
     pub output_name_pattern: String,
+    pub opensubtitles_api_key: String,
+    pub opensubtitles_username: String,
+    pub subtitle_search_languages: String,
 }
 
 impl Default for AppSettings {
@@ -169,6 +172,9 @@ impl Default for AppSettings {
             watch_enabled: false,
             watch_directory: None,
             output_name_pattern: vidshrink_core::naming::SHRINK.default.to_string(),
+            opensubtitles_api_key: String::new(),
+            opensubtitles_username: String::new(),
+            subtitle_search_languages: "tr,en".to_string(),
         }
     }
 }
@@ -625,6 +631,9 @@ mod tests {
             watch_enabled: true,
             watch_directory: Some("C:\\Watch".to_string()),
             output_name_pattern: "{ad}_{hedef}_{kodek}".to_string(),
+            opensubtitles_api_key: String::new(),
+            opensubtitles_username: "alice".to_string(),
+            subtitle_search_languages: "tr,en".to_string(),
         };
         s.save_to(&dir).expect("save");
         let loaded = AppSettings::load_from(&dir);
