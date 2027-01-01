@@ -1,0 +1,17 @@
+[package]
+name = "vidshrink-userdata"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+jiff = "=0.2.46"
+serde.workspace = true
+serde_json.workspace = true
+tempfile = "3.27.0"
+thiserror.workspace = true
+vidshrink-core.workspace = true
+vidshrink-ffmpeg.workspace = true
+vidshrink-recorder = { path = "../vidshrink-recorder" }
+vidshrink-share = { path = "../vidshrink-share" }
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }

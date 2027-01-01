@@ -5270,6 +5270,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "vidshrink-userdata"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "vidshrink-core",
+ "vidshrink-ffmpeg",
+ "vidshrink-recorder",
+ "vidshrink-share",
+ "zip",
+]
+
+[[package]]
 name = "vswhom"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
