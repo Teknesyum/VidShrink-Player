@@ -5093,6 +5093,7 @@ dependencies = [
  "vidshrink-setup",
  "vidshrink-ui",
  "vidshrink-update",
+ "vidshrink-userdata",
 ]
 
 [[package]]

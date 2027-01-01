@@ -236,7 +236,7 @@ impl VidShrinkApp {
         cx: &mut Context<Self>,
     ) {
         let label = preset.name.clone().unwrap_or_else(|| preset.id.clone());
-        match delete_preset_in_dir(&self.storage_dir, &self.user_presets, &preset.id) {
+        match delete_preset_in_dir(&self.storage_dir, &preset.id) {
             Ok(remaining) => {
                 self.user_presets = remaining;
                 self.shrink_deleted_preset = Some(preset);
@@ -280,7 +280,7 @@ impl VidShrinkApp {
                 && let Some(path) = paths.into_iter().next()
             {
                 let _ = this.update(cx, |app, cx| {
-                    match import_presets_into_dir(&path, &app.storage_dir, &app.user_presets) {
+                    match import_presets_into_dir(&path, &app.storage_dir) {
                         Ok(report) => {
                             app.user_presets = report.stored;
                             let notice = report.lines.join("\n");

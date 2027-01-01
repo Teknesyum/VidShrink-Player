@@ -688,10 +688,7 @@ pub struct ShrinkWatchHandle {
 impl ShrinkWatchHandle {
     pub fn start(folder: PathBuf) -> Result<Self, String> {
         if !folder.is_dir() {
-            return Err(crate::i18n::tr_fmt(
-                "rust.ui.watch.error",
-                &[&folder.to_string_lossy()],
-            ));
+            return Err(folder.to_string_lossy().into_owned());
         }
         let watcher = QueueWatch::new(&folder).map_err(|e| e.to_string())?;
         Ok(Self::spawn(watcher))
@@ -700,10 +697,7 @@ impl ShrinkWatchHandle {
     #[cfg(test)]
     pub fn start_with_interval(folder: PathBuf, interval_ticks: i64) -> Result<Self, String> {
         if !folder.is_dir() {
-            return Err(crate::i18n::tr_fmt(
-                "rust.ui.watch.error",
-                &[&folder.to_string_lossy()],
-            ));
+            return Err(folder.to_string_lossy().into_owned());
         }
         let watcher =
             QueueWatch::with_interval(&folder, interval_ticks).map_err(|e| e.to_string())?;
@@ -836,16 +830,9 @@ pub fn save_user_preset_in_dir(
     preset_files::save_user(storage_dir, profile).map_err(|e| localize_preset_store_error(&e))
 }
 
-pub fn delete_preset_in_dir(
-    storage_dir: &Path,
-    current: &[PresetProfile],
-    id: &str,
-) -> Result<Vec<PresetProfile>, String> {
-    let remaining: Vec<PresetProfile> = current
-        .iter()
-        .filter(|p| !p.id.eq_ignore_ascii_case(id))
-        .cloned()
-        .collect();
+pub fn delete_preset_in_dir(storage_dir: &Path, id: &str) -> Result<Vec<PresetProfile>, String> {
+    let mut remaining = load_user_presets(storage_dir)?;
+    remaining.retain(|p| !p.id.eq_ignore_ascii_case(id));
     preset_files::export(&storage_dir.join(USER_FILE), &remaining).map_err(|e| e.to_string())?;
     Ok(remaining)
 }
@@ -949,8 +936,8 @@ pub struct PresetImportReport {
 pub fn import_presets_into_dir(
     path: &Path,
     storage_dir: &Path,
-    current: &[PresetProfile],
 ) -> Result<PresetImportReport, String> {
+    let mut stored = load_user_presets(storage_dir)?;
     let mut detail_lines = Vec::new();
     let incoming = match preset_files::import(path) {
         Ok(list) => list,
@@ -962,7 +949,6 @@ pub fn import_presets_into_dir(
         }
         Err(err) => return Err(localize_preset_store_error(&err)),
     };
-    let mut stored = current.to_vec();
     let imported_count = incoming.len();
     for profile in incoming {
         let unique = unique_preset_profile(profile, &stored);
@@ -1742,7 +1728,7 @@ mod tests {
         let corrupt_path = dir.join("corrupt.json");
         std::fs::write(&corrupt_path, "{ not valid json").expect("write corrupt");
         assert!(
-            import_presets_into_dir(&corrupt_path, &dir, &saved).is_err(),
+            import_presets_into_dir(&corrupt_path, &dir).is_err(),
             "corrupt file must fail"
         );
         let still_there = load_user_presets(&dir).expect("reload after corrupt");
@@ -1763,7 +1749,7 @@ mod tests {
             }"#,
         )
         .expect("write hb");
-        let report = import_presets_into_dir(&hb_path, &dir, &still_there).expect("import hb");
+        let report = import_presets_into_dir(&hb_path, &dir).expect("import hb");
         assert_eq!(report.imported_count, 1);
         assert_eq!(report.stored.len(), 2);
         let joined = report.lines.join("\n");
@@ -1775,9 +1761,20 @@ mod tests {
         assert!(joined.contains("VideoQualitySlider"), "{joined}");
         assert!(joined.contains("PictureDeblock"), "{joined}");
 
-        let after_del = delete_preset_in_dir(&dir, &report.stored, "Klip Profilim").expect("del");
+        let after_del = delete_preset_in_dir(&dir, "Klip Profilim").expect("del");
         assert_eq!(after_del.len(), 1);
         assert_eq!(load_user_presets(&dir).expect("reload").len(), 1);
+
+        let broken = dir.join("bozuk");
+        std::fs::create_dir_all(&broken).expect("mkdir");
+        let store = broken.join(USER_FILE);
+        std::fs::write(&store, "{ yarim").expect("write broken store");
+        assert!(import_presets_into_dir(&export_path, &broken).is_err());
+        assert!(delete_preset_in_dir(&broken, "Klip Profilim").is_err());
+        assert_eq!(
+            std::fs::read_to_string(&store).expect("read store"),
+            "{ yarim"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
