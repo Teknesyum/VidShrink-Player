@@ -67,6 +67,21 @@ pub enum ShrinkCropMode {
     Conservative,
 }
 
+pub const AUDIO_KBPS_STEPS: [i32; 7] = [64, 96, 128, 160, 192, 256, 320];
+pub const FIXED_RES_STEPS: [i32; 5] = [480, 720, 1080, 1440, 2160];
+
+pub fn nearest_audio_kbps(kbps: i32) -> i32 {
+    AUDIO_KBPS_STEPS
+        .into_iter()
+        .min_by(|a, b| {
+            (a - kbps)
+                .abs()
+                .cmp(&(b - kbps).abs())
+                .then_with(|| b.cmp(a))
+        })
+        .unwrap_or(128)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShrinkUiOptions {
     pub target_mb: f64,
@@ -79,6 +94,8 @@ pub struct ShrinkUiOptions {
     pub hdr_policy: HdrPolicy,
     pub allow_resolution_drop: bool,
     pub allow_fps_drop: bool,
+    pub fixed_resolution: Option<i32>,
+    pub locked_audio_kbps: Option<i32>,
     pub audio_channels: AudioChannelOverride,
     pub audio_loudnorm: bool,
     pub audio_denoise: bool,
@@ -96,6 +113,7 @@ pub struct ShrinkUiOptions {
     pub auto_crop: Option<ShrinkCropMode>,
     pub priority: EncodePriority,
     pub output_dir: Option<PathBuf>,
+    pub output_name_pattern: String,
     pub keep_source_dates: bool,
 }
 
@@ -112,6 +130,8 @@ impl Default for ShrinkUiOptions {
             hdr_policy: HdrPolicy::Preserve,
             allow_resolution_drop: true,
             allow_fps_drop: true,
+            fixed_resolution: None,
+            locked_audio_kbps: None,
             audio_channels: AudioChannelOverride::Auto,
             audio_loudnorm: false,
             audio_denoise: false,
@@ -129,6 +149,7 @@ impl Default for ShrinkUiOptions {
             auto_crop: None,
             priority: EncodePriority::Normal,
             output_dir: None,
+            output_name_pattern: vidshrink_core::naming::SHRINK.default.to_string(),
             keep_source_dates: false,
         }
     }
@@ -159,6 +180,8 @@ impl ShrinkUiOptions {
             hdr_policy: self.hdr_policy,
             allow_resolution_drop: self.allow_resolution_drop,
             allow_fps_drop: self.allow_fps_drop,
+            fixed_resolution: self.fixed_resolution,
+            locked_audio_kbps: self.locked_audio_kbps,
             audio_channels: self.audio_channels,
             audio_loudnorm: self.audio_loudnorm,
             audio_denoise: self.audio_denoise,
@@ -548,6 +571,35 @@ pub type BatchSnapshot = (
     Option<PendingOvershoot>,
 );
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnqueueResult {
+    Duplicate,
+    Appended,
+    NotRunning,
+}
+
+pub fn same_media_path(a: &Path, b: &Path) -> bool {
+    if cfg!(target_os = "windows") {
+        a.to_string_lossy()
+            .eq_ignore_ascii_case(&b.to_string_lossy())
+    } else {
+        a == b
+    }
+}
+
+pub fn filter_watched_candidates(found: Vec<PathBuf>, completed: &[PathBuf]) -> Vec<PathBuf> {
+    let mut accepted: Vec<PathBuf> = Vec::new();
+    for path in found {
+        if completed.iter().any(|p| same_media_path(p, &path))
+            || accepted.iter().any(|p| same_media_path(p, &path))
+        {
+            continue;
+        }
+        accepted.push(path);
+    }
+    accepted
+}
+
 impl ShrinkBatchHandle {
     pub fn start_with_override(
         paths: Vec<PathBuf>,
@@ -580,20 +632,22 @@ impl ShrinkBatchHandle {
         thread::Builder::new()
             .name("vidshrink-shrink-batch".to_string())
             .spawn(move || {
-                let count = {
-                    let guard = bg_state.lock().unwrap_or_else(|e| e.into_inner());
-                    guard.items.len()
-                };
-                for idx in 0..count {
-                    if bg_cancel.is_canceled() {
-                        let mut guard = bg_state.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.items[idx].status = ShrinkStatus::Canceled;
-                        guard.items[idx].message =
-                            Some(crate::i18n::tr("rust.ui.shrink.canceled_dot"));
-                        continue;
-                    }
+                let mut idx = 0usize;
+                loop {
                     let input_path = {
                         let mut guard = bg_state.lock().unwrap_or_else(|e| e.into_inner());
+                        if idx >= guard.items.len() {
+                            guard.running = false;
+                            guard.active_index = None;
+                            break;
+                        }
+                        if bg_cancel.is_canceled() {
+                            guard.items[idx].status = ShrinkStatus::Canceled;
+                            guard.items[idx].message =
+                                Some(crate::i18n::tr("rust.ui.shrink.canceled_dot"));
+                            idx += 1;
+                            continue;
+                        }
                         guard.active_index = Some(idx);
                         guard.items[idx].status = ShrinkStatus::Running;
                         guard.progress = Some(ShrinkProgressSnapshot {
@@ -622,10 +676,8 @@ impl ShrinkBatchHandle {
                     guard.items[idx].output_path = outcome.output_path.clone();
                     guard.items[idx].message = outcome.message.clone();
                     guard.outcome = Some(outcome);
+                    idx += 1;
                 }
-                let mut guard = bg_state.lock().unwrap_or_else(|e| e.into_inner());
-                guard.running = false;
-                guard.active_index = None;
             })
             .ok();
 
@@ -634,6 +686,22 @@ impl ShrinkBatchHandle {
             state,
             decision_cv,
         }
+    }
+
+    pub fn try_enqueue(&self, path: PathBuf) -> EnqueueResult {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.running || self.cancel.is_canceled() {
+            return EnqueueResult::NotRunning;
+        }
+        if guard
+            .items
+            .iter()
+            .any(|item| same_media_path(&item.input_path, &path))
+        {
+            return EnqueueResult::Duplicate;
+        }
+        guard.items.push(ShrinkQueueItem::new(path));
+        EnqueueResult::Appended
     }
 
     pub fn respond_overshoot(&self, choice: OvershootChoice) {
@@ -780,19 +848,35 @@ pub fn preset_from_options(name: &str, opts: &ShrinkUiOptions) -> PresetProfile 
             ShrinkCodec::Vp9 => Some("libvpx-vp9".into()),
             _ => None,
         },
+        max_short_edge: opts.fixed_resolution,
+        audio_kbps: opts.locked_audio_kbps,
         drop_metadata: opts.drop_metadata,
         ..PresetProfile::default()
     }
 }
 
-pub fn apply_preset_to_options(preset: &PresetProfile, opts: &mut ShrinkUiOptions) {
+pub fn apply_preset_to_options(preset: &PresetProfile, opts: &mut ShrinkUiOptions) -> Vec<String> {
+    let mut warnings = Vec::new();
     if let Some(mb) = preset.target_mb {
         opts.target_mb = mb.clamp(1.0, 4096.0);
+    }
+    if preset.target_mb.is_none() || !preset.size_capped {
+        warnings.push(crate::i18n::tr_fmt(
+            "rust.ui.preset.uncapped_not_supported",
+            &[&format!("{:.1}", opts.target_mb)],
+        ));
     }
     opts.intent = preset.intent;
     opts.fill_policy = preset.fill;
     opts.container = preset.container;
     opts.drop_metadata = preset.drop_metadata;
+    if let Some(edge) = preset.max_short_edge {
+        opts.fixed_resolution = Some(edge);
+        opts.allow_resolution_drop = false;
+    }
+    if let Some(kbps) = preset.audio_kbps {
+        opts.locked_audio_kbps = Some(nearest_audio_kbps(kbps));
+    }
     opts.codec = match preset.locked_codec.as_deref() {
         Some(c) if c.eq_ignore_ascii_case("libx265") || c.eq_ignore_ascii_case("hevc") => {
             ShrinkCodec::Hevc
@@ -806,6 +890,7 @@ pub fn apply_preset_to_options(preset: &PresetProfile, opts: &mut ShrinkUiOption
             _ => ShrinkCodec::Auto,
         },
     };
+    warnings
 }
 
 pub fn localize_preset_error(err: &PresetError) -> String {
@@ -1010,6 +1095,52 @@ pub fn unique_output_path_in(input: &Path, output_dir: Option<&Path>, extension:
     candidate
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn unique_output_path_for_shrink(
+    input: &Path,
+    output_dir: Option<&Path>,
+    extension: &str,
+    pattern: &str,
+    target_mb: f64,
+    codec_name: Option<&str>,
+    height: Option<i32>,
+    fps: Option<f64>,
+) -> PathBuf {
+    if vidshrink_core::naming::SHRINK.check(pattern).is_err() {
+        return unique_output_path_in(input, output_dir, extension);
+    }
+    let raw_stem = input
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let source_folder = input
+        .parent()
+        .and_then(|p| p.file_name())
+        .map(|s| s.to_string_lossy().into_owned());
+    let info = vidshrink_core::naming::NameInfo {
+        stem: &raw_stem,
+        target_mb: Some(target_mb),
+        height,
+        codec: codec_name,
+        date: crate::core_bridges::current_name_date(),
+        fps,
+        source_folder: source_folder.as_deref(),
+        ..Default::default()
+    };
+    let rendered = vidshrink_core::naming::SHRINK.apply(pattern, &info);
+    let make = |file_name: String| match output_dir {
+        Some(dir) => dir.join(file_name),
+        None => input.with_file_name(file_name),
+    };
+    let mut candidate = make(format!("{rendered}.{extension}"));
+    let mut index = 2;
+    while candidate == input || candidate.exists() {
+        candidate = make(format!("{rendered}_{index}.{extension}"));
+        index += 1;
+    }
+    candidate
+}
+
 pub fn trim_output_manual(
     input: &Path,
     target_mb: f64,
@@ -1135,10 +1266,15 @@ pub fn run_shrink_with_cache(
             &[&err.to_string()],
         ));
     }
-    let output = unique_output_path_in(
+    let output = unique_output_path_for_shrink(
         &input,
         options.output_dir.as_deref(),
         extension_of(container),
+        &options.output_name_pattern,
+        options.target_mb,
+        Some(&decided.plan.codec),
+        Some(decided.plan.height),
+        Some(decided.plan.fps),
     );
     mark_own(&output);
     let same = matches!(
@@ -1776,6 +1912,119 @@ mod tests {
             "{ yarim"
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn watched_enqueue_appends_during_run_skips_duplicates_and_completed() {
+        let a = PathBuf::from("watch/clip_a.mp4");
+        let b = PathBuf::from("watch/clip_b.mp4");
+        let mut running_item = ShrinkQueueItem::new(a.clone());
+        running_item.status = ShrinkStatus::Running;
+        let state = Arc::new(Mutex::new(ShrinkJobState {
+            running: true,
+            active_index: Some(0),
+            items: vec![running_item],
+            progress: None,
+            outcome: None,
+            overshoot: None,
+            overshoot_decision: None,
+        }));
+        let handle = ShrinkBatchHandle {
+            cancel: Cancel::default(),
+            state: Arc::clone(&state),
+            decision_cv: Arc::new(Condvar::new()),
+        };
+
+        assert_eq!(handle.try_enqueue(a.clone()), EnqueueResult::Duplicate);
+        assert_eq!(handle.try_enqueue(b.clone()), EnqueueResult::Appended);
+        assert_eq!(handle.try_enqueue(b.clone()), EnqueueResult::Duplicate);
+        assert_eq!(handle.snapshot().2.len(), 2);
+
+        state.lock().unwrap_or_else(|e| e.into_inner()).running = false;
+        assert_eq!(
+            handle.try_enqueue(PathBuf::from("watch/clip_c.mp4")),
+            EnqueueResult::NotRunning
+        );
+
+        let filtered = filter_watched_candidates(
+            vec![
+                a.clone(),
+                b.clone(),
+                b.clone(),
+                PathBuf::from("watch/clip_c.mp4"),
+            ],
+            std::slice::from_ref(&a),
+        );
+        assert_eq!(filtered, vec![b, PathBuf::from("watch/clip_c.mp4")]);
+    }
+
+    #[test]
+    fn preset_applies_audio_kbps_max_short_edge_and_warns_on_uncapped() {
+        assert_eq!(nearest_audio_kbps(150), 160);
+        assert_eq!(nearest_audio_kbps(112), 128);
+
+        let uncapped = PresetProfile {
+            id: "HandBrake".to_string(),
+            name: Some("HandBrake".to_string()),
+            target_mb: None,
+            size_capped: false,
+            audio_kbps: Some(150),
+            max_short_edge: Some(720),
+            ..PresetProfile::default()
+        };
+        let mut opts = ShrinkUiOptions {
+            target_mb: 18.0,
+            ..ShrinkUiOptions::default()
+        };
+        let warnings = apply_preset_to_options(&uncapped, &mut opts);
+        assert_eq!(opts.target_mb, 18.0);
+        assert_eq!(opts.locked_audio_kbps, Some(160));
+        assert_eq!(opts.fixed_resolution, Some(720));
+        assert!(!opts.allow_resolution_drop);
+        assert!(!warnings.is_empty());
+
+        let plan_opts = opts.to_plan_options(60.0);
+        assert_eq!(plan_opts.locked_audio_kbps, Some(160));
+        assert_eq!(plan_opts.fixed_resolution, Some(720));
+
+        let saved = preset_from_options("My Audio", &opts);
+        assert_eq!(saved.audio_kbps, Some(160));
+        assert_eq!(saved.max_short_edge, Some(720));
+    }
+
+    #[test]
+    fn shrink_output_path_uses_naming_pattern_and_avoids_overwrite() {
+        let dir = temp_dir("naming-pattern");
+        let input = dir.join("tatil.mp4");
+        std::fs::write(&input, b"src").expect("write input");
+
+        let out1 = unique_output_path_for_shrink(
+            &input,
+            Some(&dir),
+            "mp4",
+            "{ad}_{hedef}_{kodek}",
+            10.0,
+            Some("libx264"),
+            Some(1080),
+            Some(30.0),
+        );
+        let name1 = out1.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(name1, "tatil_10mb_h264.mp4");
+
+        std::fs::write(&out1, b"existing").expect("write existing");
+        let out2 = unique_output_path_for_shrink(
+            &input,
+            Some(&dir),
+            "mp4",
+            "{ad}_{hedef}_{kodek}",
+            10.0,
+            Some("libx264"),
+            Some(1080),
+            Some(30.0),
+        );
+        let name2 = out2.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(name2, "tatil_10mb_h264_2.mp4");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

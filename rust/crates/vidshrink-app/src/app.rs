@@ -31,11 +31,12 @@ use crate::recorder_helpers::{
 };
 use crate::recorder_targets::{enumerate_screens, enumerate_window_titles};
 use crate::shrink::{
-    MeasuredPlanEntry, PendingOvershoot, PreviewMeasureHandle, ProbeCache, ShrinkBatchHandle,
-    ShrinkCodec, ShrinkCropMode, ShrinkOutcome, ShrinkPreview, ShrinkProgressSnapshot,
-    ShrinkQueueItem, ShrinkStatus, ShrinkUiOptions, ShrinkWatchHandle, WatchNotice,
-    apply_preset_to_options, delete_preset_in_dir, export_presets_to_file, import_presets_into_dir,
-    load_user_presets, parse_size_mb, preset_from_options, save_user_preset_in_dir,
+    AUDIO_KBPS_STEPS, EnqueueResult, FIXED_RES_STEPS, MeasuredPlanEntry, PendingOvershoot,
+    PreviewMeasureHandle, ProbeCache, ShrinkBatchHandle, ShrinkCodec, ShrinkCropMode,
+    ShrinkOutcome, ShrinkPreview, ShrinkProgressSnapshot, ShrinkQueueItem, ShrinkStatus,
+    ShrinkUiOptions, ShrinkWatchHandle, WatchNotice, apply_preset_to_options, delete_preset_in_dir,
+    export_presets_to_file, filter_watched_candidates, import_presets_into_dir, load_user_presets,
+    parse_size_mb, preset_from_options, same_media_path, save_user_preset_in_dir,
     shorten_watch_folder, trim_output_manual,
 };
 use crate::storage::{
@@ -249,6 +250,7 @@ pub struct VidShrinkApp {
     shrink_watch_folder: Option<PathBuf>,
     shrink_watch_handle: Option<ShrinkWatchHandle>,
     shrink_watch_notice: Option<String>,
+    shrink_watch_completed: Vec<PathBuf>,
     user_presets: Vec<vidshrink_core::engine::presets::PresetProfile>,
     shrink_preset_name_editing: bool,
     shrink_preset_name_text: String,
@@ -346,6 +348,14 @@ pub struct VidShrinkApp {
     support_log_visible: bool,
     support_log_text: String,
     support_status: Option<String>,
+    userdata_locked: bool,
+    userdata_busy: bool,
+    userdata_notice: Option<String>,
+    userdata_confirm_reset: bool,
+    userdata_confirm_import: Option<PathBuf>,
+    output_name_editing: bool,
+    output_name_text: String,
+    recorder_recent: Vec<vidshrink_userdata::history::Recording>,
     recorder_settings: RecorderSettings,
     recorder_worker: RecorderWorker,
     recorder_screens: Vec<vidshrink_recorder::ScreenBounds>,
@@ -394,6 +404,11 @@ impl VidShrinkApp {
                 let sf = dir.join(SETTINGS_FILE);
                 (dir.clone(), dir, sf)
             }
+        };
+        let userdata_notice = if is_bench {
+            None
+        } else {
+            crate::core_bridges::recover_userdata_on_startup(&settings_file)
         };
         let settings = if is_bench {
             AppSettings::default()
@@ -470,9 +485,12 @@ impl VidShrinkApp {
             "Vp9" => ShrinkCodec::Vp9,
             _ => ShrinkCodec::Auto,
         };
+        let output_name_text = settings.output_name_pattern.clone();
         let shrink_options = ShrinkUiOptions {
             target_mb: settings.shrink_target_mb,
             codec: initial_codec,
+            locked_audio_kbps: settings.shrink_audio_kbps,
+            output_name_pattern: settings.output_name_pattern.clone(),
             speed_mode: if settings.fast_gpu == Some(true) {
                 SpeedMode::Fast
             } else {
@@ -612,6 +630,7 @@ impl VidShrinkApp {
             shrink_watch_folder: None,
             shrink_watch_handle: None,
             shrink_watch_notice: None,
+            shrink_watch_completed: Vec::new(),
             user_presets,
             shrink_preset_name_editing: false,
             shrink_preset_name_text: String::new(),
@@ -709,6 +728,14 @@ impl VidShrinkApp {
             support_log_visible: false,
             support_log_text: String::new(),
             support_status: None,
+            userdata_locked: false,
+            userdata_busy: false,
+            userdata_notice: userdata_notice.clone(),
+            userdata_confirm_reset: false,
+            userdata_confirm_import: None,
+            output_name_editing: false,
+            output_name_text,
+            recorder_recent: Vec::new(),
             recorder_settings,
             recorder_worker,
             recorder_screens,
@@ -737,6 +764,13 @@ impl VidShrinkApp {
         };
 
         app.apply_active_theme(window);
+        if let Some(ref notice) = userdata_notice {
+            app.status_line = notice.clone();
+        }
+        if !is_bench {
+            app.restore_shrink_watch(cx);
+            app.refresh_recorder_recent(cx);
+        }
         if let Some(req_res) = shell_shrink {
             app.apply_shell_shrink_request(req_res, cx);
         }
@@ -887,19 +921,19 @@ impl VidShrinkApp {
     }
 
     fn persist_settings(&self) {
-        if self.bench.is_none() {
+        if self.bench.is_none() && !self.userdata_locked {
             let _ = self.settings.save_to_file(&self.settings_file);
         }
     }
 
     fn persist_history(&self) {
-        if self.bench.is_none() {
+        if self.bench.is_none() && !self.userdata_locked {
             let _ = self.history.save_to(&self.window_dir);
         }
     }
 
     fn persist_queue(&self) {
-        if self.bench.is_none() {
+        if self.bench.is_none() && !self.userdata_locked {
             let _ = self.queue_store.save_to(&self.window_dir);
         }
     }
@@ -993,6 +1027,7 @@ impl VidShrinkApp {
     fn is_editing_text(&self) -> bool {
         (self.active_tab == AppTab::Shrink
             && (self.shrink_size_editing || self.shrink_preset_name_editing))
+            || (self.active_tab == AppTab::Settings && self.output_name_editing)
             || (self.active_tab == AppTab::Recorder && self.recorder_schedule_time_editing)
             || self.player_prompt.is_some()
             || self.history_filter_editing
@@ -1004,6 +1039,9 @@ impl VidShrinkApp {
         }
         if self.active_tab == AppTab::Shrink && self.shrink_preset_name_editing {
             return Some((&mut self.shrink_preset_name_text, 64));
+        }
+        if self.active_tab == AppTab::Settings && self.output_name_editing {
+            return Some((&mut self.output_name_text, 120));
         }
         if self.active_tab == AppTab::Recorder && self.recorder_schedule_time_editing {
             return Some((&mut self.recorder_settings.schedule_time, 5));
@@ -1024,6 +1062,9 @@ impl VidShrinkApp {
         }
         if self.active_tab == AppTab::Shrink && self.shrink_preset_name_editing {
             return Some(&self.shrink_preset_name_text);
+        }
+        if self.active_tab == AppTab::Settings && self.output_name_editing {
+            return Some(&self.output_name_text);
         }
         if self.active_tab == AppTab::Recorder && self.recorder_schedule_time_editing {
             return Some(&self.recorder_settings.schedule_time);
@@ -1159,6 +1200,26 @@ impl VidShrinkApp {
                 "backspace" => {
                     self.shrink_preset_name_text.pop();
                     self.shrink_preset_overwrite_asked = None;
+                }
+                _ => {}
+            }
+            cx.notify();
+            return;
+        }
+
+        if self.active_tab == AppTab::Settings && self.output_name_editing {
+            match key {
+                "enter" => {
+                    self.marked_ime_text = None;
+                    self.save_output_name_pattern(cx);
+                }
+                "escape" => {
+                    self.output_name_editing = false;
+                    self.output_name_text = self.settings.output_name_pattern.clone();
+                    self.marked_ime_text = None;
+                }
+                "backspace" => {
+                    self.output_name_text.pop();
                 }
                 _ => {}
             }

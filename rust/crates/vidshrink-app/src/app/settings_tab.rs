@@ -706,6 +706,8 @@ impl VidShrinkApp {
                     ))),
             )
             .child(update_section)
+            .child(self.render_output_name_section(cx))
+            .child(self.render_userdata_section(cx))
             .child(self.render_support_section(cx))
             .child(self.render_performance_section(cx))
             .child(self.render_hotkeys_section(cx))
@@ -1132,6 +1134,375 @@ impl VidShrinkApp {
                     .child(SharedString::from(preview)),
             );
         }
+        card.into_any_element()
+    }
+
+    pub(super) fn save_output_name_pattern(&mut self, cx: &mut Context<Self>) {
+        let candidate = self.output_name_text.trim().to_string();
+        match crate::core_bridges::preview_output_name_pattern(&candidate) {
+            Ok(_) => {
+                self.settings.output_name_pattern = candidate.clone();
+                self.shrink_options.output_name_pattern = candidate.clone();
+                self.output_name_text = candidate;
+                self.output_name_editing = false;
+                self.persist_settings();
+                self.show_osd(crate::i18n::tr("rust.ui.userdata.pattern_saved"));
+            }
+            Err(err) => {
+                self.show_osd(err);
+            }
+        }
+        cx.notify();
+    }
+
+    fn reset_output_name_pattern(&mut self, cx: &mut Context<Self>) {
+        let default_pat = vidshrink_core::naming::SHRINK.default.to_string();
+        self.output_name_text = default_pat.clone();
+        self.settings.output_name_pattern = default_pat.clone();
+        self.shrink_options.output_name_pattern = default_pat;
+        self.output_name_editing = false;
+        self.persist_settings();
+        self.show_osd(crate::i18n::tr("rust.ui.userdata.pattern_saved"));
+        cx.notify();
+    }
+
+    fn render_output_name_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let pal = palette();
+        let preview_res = crate::core_bridges::preview_output_name_pattern(&self.output_name_text);
+        let can_save = preview_res.is_ok();
+        let (preview_line, is_err) = match preview_res {
+            Ok(sample) => (
+                crate::i18n::tr_fmt("settings-tab.output-name.preview", &[&sample]),
+                false,
+            ),
+            Err(err) => (err, true),
+        };
+        let mut field_display = self.output_name_text.clone();
+        if self.output_name_editing {
+            if let Some(ref ime) = self.marked_ime_text {
+                field_display.push_str(ime);
+            }
+            field_display.push('|');
+        }
+
+        div()
+            .p(px(tema::SPACE_3))
+            .rounded(px(tema::RADIUS))
+            .bg(pal.panel.to_hsla())
+            .border_1()
+            .border_color(pal.border_default.to_hsla())
+            .flex()
+            .flex_col()
+            .gap(px(tema::SPACE_2))
+            .child(
+                div()
+                    .text_size(sp(tema::FONT_SIZE_2))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(pal.text_body.to_hsla())
+                    .child(SharedString::from(
+                        self.strings.t("settings-tab.output-name.label"),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(tema::SPACE_2))
+                    .child(
+                        div()
+                            .id("set-output-name-input")
+                            .min_w(px(260.0))
+                            .px(px(tema::SPACE_2))
+                            .py(px(tema::SPACE_1))
+                            .rounded(px(tema::RADIUS))
+                            .bg(pal.surface.to_hsla())
+                            .border_1()
+                            .border_color(if is_err {
+                                pal.danger_text.to_hsla()
+                            } else if self.output_name_editing {
+                                pal.renk_1.to_hsla()
+                            } else {
+                                pal.border_default.to_hsla()
+                            })
+                            .text_size(sp(tema::FONT_SIZE_1 - 1.0))
+                            .text_color(pal.text_body.to_hsla())
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.output_name_editing = true;
+                                window.focus(&this.focus_handle, cx);
+                                cx.notify();
+                            }))
+                            .child(SharedString::from(field_display)),
+                    )
+                    .child(action_button(
+                        "set-output-name-save",
+                        crate::i18n::tr("rust.ui.userdata.save_pattern"),
+                        can_save && self.output_name_text != self.settings.output_name_pattern,
+                        cx.listener(|this, _, _, cx| this.save_output_name_pattern(cx)),
+                    ))
+                    .child(action_button(
+                        "set-output-name-reset",
+                        self.strings.t("settings-tab.output-name.reset"),
+                        false,
+                        cx.listener(|this, _, _, cx| this.reset_output_name_pattern(cx)),
+                    )),
+            )
+            .child(
+                div()
+                    .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                    .text_color(if is_err {
+                        pal.danger_text.to_hsla()
+                    } else {
+                        pal.text_muted.to_hsla()
+                    })
+                    .child(SharedString::from(preview_line)),
+            )
+            .into_any_element()
+    }
+
+    fn export_userdata_dialog(&mut self, cx: &mut Context<Self>) {
+        if self.userdata_busy {
+            return;
+        }
+        let default_dir = self.storage_dir.clone();
+        let rx = cx.prompt_for_new_path(&default_dir, Some("vidshrink-yedek.zip"));
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(dest))) = rx.await {
+                let _ = this.update(cx, |app, cx| {
+                    app.userdata_busy = true;
+                    let sf = app.settings_file.clone();
+                    cx.notify();
+                    let task = cx.background_executor().spawn(async move {
+                        crate::core_bridges::export_userdata_backup(&sf, &dest)
+                    });
+                    cx.spawn(async move |this, cx| {
+                        let res = task.await;
+                        let _ = this.update(cx, |app, cx| {
+                            app.userdata_busy = false;
+                            let msg = match res {
+                                Ok(n) => crate::i18n::tr_fmt(
+                                    "rust.ui.userdata.exported",
+                                    &[&n.to_string()],
+                                ),
+                                Err(err) => crate::i18n::tr_fmt("rust.ui.userdata.error", &[&err]),
+                            };
+                            app.userdata_notice = Some(msg.clone());
+                            app.show_osd(msg);
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn pick_userdata_import_dialog(&mut self, cx: &mut Context<Self>) {
+        if self.userdata_busy {
+            return;
+        }
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(crate::i18n::tr("rust.ui.userdata.import").into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(src) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |app, cx| {
+                    app.userdata_confirm_reset = false;
+                    app.userdata_confirm_import = Some(src);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn run_userdata_import(&mut self, src: PathBuf, cx: &mut Context<Self>) {
+        if self.userdata_busy {
+            return;
+        }
+        self.userdata_confirm_import = None;
+        self.userdata_busy = true;
+        let sf = self.settings_file.clone();
+        cx.notify();
+        let task = cx
+            .background_executor()
+            .spawn(async move { crate::core_bridges::import_userdata_backup(&sf, &src) });
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.userdata_busy = false;
+                let msg = match res {
+                    Ok(n) => {
+                        app.userdata_locked = true;
+                        crate::i18n::tr_fmt("rust.ui.userdata.imported", &[&n.to_string()])
+                    }
+                    Err(err) => crate::i18n::tr_fmt("rust.ui.userdata.error", &[&err]),
+                };
+                app.userdata_notice = Some(msg.clone());
+                app.show_osd(msg);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn run_userdata_reset(&mut self, cx: &mut Context<Self>) {
+        if self.userdata_busy {
+            return;
+        }
+        self.userdata_confirm_reset = false;
+        self.userdata_busy = true;
+        let sf = self.settings_file.clone();
+        cx.notify();
+        let task = cx
+            .background_executor()
+            .spawn(async move { crate::core_bridges::reset_userdata_folder(&sf) });
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.userdata_busy = false;
+                let msg = match res {
+                    Ok(n) => {
+                        app.userdata_locked = true;
+                        crate::i18n::tr_fmt("rust.ui.userdata.reset_done", &[&n.to_string()])
+                    }
+                    Err(err) => crate::i18n::tr_fmt("rust.ui.userdata.error", &[&err]),
+                };
+                app.userdata_notice = Some(msg.clone());
+                app.show_osd(msg);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn render_userdata_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let pal = palette();
+        let mut card = div()
+            .p(px(tema::SPACE_3))
+            .rounded(px(tema::RADIUS))
+            .bg(pal.panel.to_hsla())
+            .border_1()
+            .border_color(pal.border_default.to_hsla())
+            .flex()
+            .flex_col()
+            .gap(px(tema::SPACE_2))
+            .child(
+                div()
+                    .text_size(sp(tema::FONT_SIZE_2))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(pal.text_body.to_hsla())
+                    .child(SharedString::from(crate::i18n::tr(
+                        "rust.ui.userdata.section",
+                    ))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(tema::SPACE_2))
+                    .child(action_button(
+                        "set-ud-export",
+                        crate::i18n::tr("rust.ui.userdata.export"),
+                        false,
+                        cx.listener(|this, _, _, cx| this.export_userdata_dialog(cx)),
+                    ))
+                    .child(action_button(
+                        "set-ud-import",
+                        crate::i18n::tr("rust.ui.userdata.import"),
+                        self.userdata_confirm_import.is_some(),
+                        cx.listener(|this, _, _, cx| this.pick_userdata_import_dialog(cx)),
+                    ))
+                    .child(action_button(
+                        "set-ud-reset",
+                        crate::i18n::tr("rust.ui.userdata.reset"),
+                        self.userdata_confirm_reset,
+                        cx.listener(|this, _, _, cx| {
+                            this.userdata_confirm_import = None;
+                            this.userdata_confirm_reset = true;
+                            cx.notify();
+                        }),
+                    )),
+            );
+
+        if let Some(ref src) = self.userdata_confirm_import {
+            let src_clone = src.clone();
+            let fname = src
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| src.to_string_lossy().into_owned());
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(tema::SPACE_2))
+                    .child(action_button(
+                        "set-ud-import-confirm",
+                        crate::i18n::tr_fmt("rust.ui.userdata.confirm_import", &[&fname]),
+                        true,
+                        cx.listener(move |this, _, _, cx| {
+                            this.run_userdata_import(src_clone.clone(), cx);
+                        }),
+                    ))
+                    .child(action_button(
+                        "set-ud-import-cancel",
+                        self.strings.t("main.action.cancel"),
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.userdata_confirm_import = None;
+                            cx.notify();
+                        }),
+                    )),
+            );
+        }
+
+        if self.userdata_confirm_reset {
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(tema::SPACE_2))
+                    .child(action_button(
+                        "set-ud-reset-confirm",
+                        crate::i18n::tr("rust.ui.userdata.confirm_reset"),
+                        true,
+                        cx.listener(|this, _, _, cx| this.run_userdata_reset(cx)),
+                    ))
+                    .child(action_button(
+                        "set-ud-reset-cancel",
+                        self.strings.t("main.action.cancel"),
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.userdata_confirm_reset = false;
+                            cx.notify();
+                        }),
+                    )),
+            );
+        }
+
+        if let Some(ref notice) = self.userdata_notice {
+            card = card.child(
+                div()
+                    .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                    .text_color(pal.renk_1.to_hsla())
+                    .child(SharedString::from(notice.clone())),
+            );
+        }
+
         card.into_any_element()
     }
 }
