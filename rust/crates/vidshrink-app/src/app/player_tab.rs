@@ -546,6 +546,32 @@ impl VidShrinkApp {
     }
 
     pub(super) fn open_folder_neighbor(&mut self, backward: bool, cx: &mut Context<Self>) {
+        if self.queue_store.items.len() > 1
+            && let Some(ref current) = self.current_media_path
+            && let Some(pos) = self.queue_store.items.iter().position(|p| p == current)
+        {
+            let total = self.queue_store.items.len();
+            let mut step = 1usize;
+            while step < total {
+                let candidate_idx = if backward {
+                    if pos < step {
+                        break;
+                    }
+                    pos - step
+                } else {
+                    if pos + step >= total {
+                        break;
+                    }
+                    pos + step
+                };
+                let candidate = self.queue_store.items[candidate_idx].clone();
+                if crate::playlists_ui::is_entry_playable(&candidate) {
+                    self.open_target_string(candidate.to_string_lossy().into_owned(), cx);
+                    return;
+                }
+                step += 1;
+            }
+        }
         let Some(ref current) = self.current_media_path else {
             return;
         };
@@ -1971,6 +1997,8 @@ impl VidShrinkApp {
                                     cx.listener(|this, _, _, cx| this.cycle_secondary_subtitle(cx)),
                                 )),
                         )
+                        .child(self.render_subtitle_extract_section(cx))
+                        .child(self.render_subtitle_online_section(cx))
                         .child(
                             div()
                                 .text_size(sp(tema::FONT_SIZE_1 - 2.0))
@@ -2183,6 +2211,7 @@ impl VidShrinkApp {
                                 )),
                         )
                         .child(q_list)
+                        .child(self.render_named_playlists_section(cx))
                         .child(
                             div()
                                 .flex()
@@ -2289,5 +2318,860 @@ impl VidShrinkApp {
         }
 
         root.into_any_element()
+    }
+
+    pub(super) fn refresh_named_playlists(&mut self, cx: &mut Context<Self>) {
+        let storage_dir = self.storage_dir.clone();
+        let prev_selected = self.named_playlists.selected.clone();
+        let task = cx.background_executor().spawn(async move {
+            let store = crate::playlists_ui::store_for(&storage_dir);
+            let lists = store.list();
+            let entries = prev_selected
+                .as_deref()
+                .and_then(|sel| lists.iter().find(|l| l.name == sel))
+                .and_then(|l| store.entries(&l.file).ok())
+                .unwrap_or_default();
+            (lists, entries)
+        });
+        cx.spawn(async move |this, cx| {
+            let (lists, entries) = task.await;
+            let _ = this.update(cx, |app, cx| {
+                if let Some(ref sel) = app.named_playlists.selected
+                    && !lists.iter().any(|l| &l.name == sel)
+                {
+                    app.named_playlists.selected = None;
+                    app.named_playlists.selected_entries.clear();
+                } else {
+                    app.named_playlists.selected_entries = entries;
+                }
+                app.named_playlists.lists = lists;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn select_named_playlist(&mut self, name: String, file: PathBuf, cx: &mut Context<Self>) {
+        self.named_playlists.selected = Some(name.clone());
+        self.named_playlists.name_input = name;
+        self.named_playlists.confirm_delete = None;
+        let storage_dir = self.storage_dir.clone();
+        let task = cx.background_executor().spawn(async move {
+            crate::playlists_ui::store_for(&storage_dir)
+                .entries(&file)
+                .unwrap_or_default()
+        });
+        cx.spawn(async move |this, cx| {
+            let entries = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.named_playlists.selected_entries = entries;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn save_current_queue_as_named_playlist(&mut self, cx: &mut Context<Self>) {
+        let name = self.named_playlists.name_input.trim().to_string();
+        let entries = crate::playlists_ui::queue_to_playlist_entries(&self.queue_store.items);
+        let storage_dir = self.storage_dir.clone();
+        let task = cx.background_executor().spawn(async move {
+            crate::playlists_ui::store_for(&storage_dir)
+                .save(&name, &entries)
+                .map_err(|e| crate::playlists_ui::localize_playlist_error(&e))
+        });
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+            let _ = this.update(cx, |app, cx| {
+                match res {
+                    Ok(saved) => {
+                        app.named_playlists.selected = Some(saved.clone());
+                        app.named_playlists.name_editing = false;
+                        let msg = crate::i18n::tr_fmt("player.list.saved", &[&saved]);
+                        app.named_playlists.notice = Some(msg.clone());
+                        app.show_osd(msg);
+                        app.refresh_named_playlists(cx);
+                    }
+                    Err(err) => {
+                        app.named_playlists.notice = Some(err.clone());
+                        app.show_osd(err);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_named_playlist(&mut self, cx: &mut Context<Self>) {
+        let targets = crate::playlists_ui::playable_targets(&self.named_playlists.selected_entries);
+        let Some(first) = targets.first().cloned() else {
+            let msg = crate::i18n::tr("player.list.missing");
+            self.named_playlists.notice = Some(msg.clone());
+            self.show_osd(msg);
+            cx.notify();
+            return;
+        };
+        let queue_paths: Vec<PathBuf> = targets.iter().map(PathBuf::from).collect();
+        self.queue_store.clear();
+        self.queue_store.add_paths(&queue_paths);
+        self.persist_queue();
+        self.open_target_string(first, cx);
+        cx.notify();
+    }
+
+    fn rename_named_playlist(&mut self, cx: &mut Context<Self>) {
+        let Some(current) = self.named_playlists.selected.clone() else {
+            return;
+        };
+        let new_name = self.named_playlists.name_input.trim().to_string();
+        let storage_dir = self.storage_dir.clone();
+        let task = cx.background_executor().spawn(async move {
+            crate::playlists_ui::store_for(&storage_dir)
+                .rename(&current, &new_name)
+                .map_err(|e| crate::playlists_ui::localize_playlist_error(&e))
+        });
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+            let _ = this.update(cx, |app, cx| {
+                match res {
+                    Ok(renamed) => {
+                        app.named_playlists.selected = Some(renamed.clone());
+                        app.named_playlists.name_input = renamed.clone();
+                        app.named_playlists.name_editing = false;
+                        let msg = crate::i18n::tr_fmt("rust.ui.playlists.renamed", &[&renamed]);
+                        app.named_playlists.notice = Some(msg.clone());
+                        app.show_osd(msg);
+                        app.refresh_named_playlists(cx);
+                    }
+                    Err(err) => {
+                        app.named_playlists.notice = Some(err.clone());
+                        app.show_osd(err);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn delete_named_playlist(&mut self, name: String, cx: &mut Context<Self>) {
+        self.named_playlists.confirm_delete = None;
+        let storage_dir = self.storage_dir.clone();
+        let name_for_bg = name.clone();
+        let task = cx.background_executor().spawn(async move {
+            crate::playlists_ui::store_for(&storage_dir)
+                .delete(&name_for_bg)
+                .map_err(|e| crate::playlists_ui::localize_playlist_error(&e))
+        });
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+            let _ = this.update(cx, |app, cx| {
+                match res {
+                    Ok(()) => {
+                        app.named_playlists.selected = None;
+                        app.named_playlists.selected_entries.clear();
+                        let msg = crate::i18n::tr_fmt("rust.ui.playlists.deleted", &[&name]);
+                        app.named_playlists.notice = Some(msg.clone());
+                        app.show_osd(msg);
+                        app.refresh_named_playlists(cx);
+                    }
+                    Err(err) => {
+                        app.named_playlists.notice = Some(err.clone());
+                        app.show_osd(err);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn import_named_playlist_dialog(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(crate::i18n::tr("player.playlists.import").into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(src) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |app, cx| {
+                    let storage_dir = app.storage_dir.clone();
+                    let task = cx.background_executor().spawn(async move {
+                        crate::playlists_ui::store_for(&storage_dir)
+                            .import(&src)
+                            .map_err(|e| crate::playlists_ui::localize_playlist_error(&e))
+                    });
+                    cx.spawn(async move |this, cx| {
+                        let res = task.await;
+                        let _ = this.update(cx, |app, cx| {
+                            match res {
+                                Ok(name) => {
+                                    app.named_playlists.selected = Some(name.clone());
+                                    let msg =
+                                        crate::i18n::tr_fmt("rust.ui.playlists.imported", &[&name]);
+                                    app.named_playlists.notice = Some(msg.clone());
+                                    app.show_osd(msg);
+                                    app.refresh_named_playlists(cx);
+                                }
+                                Err(err) => {
+                                    app.named_playlists.notice = Some(err.clone());
+                                    app.show_osd(err);
+                                }
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn export_named_playlist_dialog(&mut self, cx: &mut Context<Self>) {
+        let Some(name) = self.named_playlists.selected.clone() else {
+            return;
+        };
+        let default_name = format!("{name}.m3u8");
+        let default_dir = self.storage_dir.clone();
+        let rx = cx.prompt_for_new_path(&default_dir, Some(&default_name));
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(target))) = rx.await {
+                let _ = this.update(cx, |app, cx| {
+                    let storage_dir = app.storage_dir.clone();
+                    let name_bg = name.clone();
+                    let task = cx.background_executor().spawn(async move {
+                        crate::playlists_ui::store_for(&storage_dir)
+                            .export(&name_bg, &target)
+                            .map_err(|e| crate::playlists_ui::localize_playlist_error(&e))
+                    });
+                    cx.spawn(async move |this, cx| {
+                        let res = task.await;
+                        let _ = this.update(cx, |app, cx| {
+                            let msg = match res {
+                                Ok(()) => {
+                                    crate::i18n::tr_fmt("rust.ui.playlists.exported", &[&name])
+                                }
+                                Err(err) => err,
+                            };
+                            app.named_playlists.notice = Some(msg.clone());
+                            app.show_osd(msg);
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn render_named_playlists_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let pal = palette();
+        let mut display_input =
+            if self.named_playlists.name_input.is_empty() && !self.named_playlists.name_editing {
+                self.strings.t("player.playlists.name")
+            } else {
+                self.named_playlists.name_input.clone()
+            };
+        if self.named_playlists.name_editing {
+            if let Some(ref ime) = self.marked_ime_text {
+                display_input.push_str(ime);
+            }
+            display_input.push('|');
+        }
+
+        let mut card = div()
+            .p(px(tema::SPACE_2))
+            .rounded(px(tema::RADIUS))
+            .bg(pal.surface.to_hsla())
+            .border_1()
+            .border_color(pal.border_default.to_hsla())
+            .flex()
+            .flex_col()
+            .gap(px(tema::SPACE_2))
+            .child(
+                div()
+                    .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(pal.text_label.to_hsla())
+                    .child(SharedString::from(self.strings.t("player.playlists.title"))),
+            )
+            .child(
+                div()
+                    .id("named-pl-input")
+                    .role(Role::TextInput)
+                    .aria_label(self.strings.t("player.playlists.name"))
+                    .px(px(tema::SPACE_2))
+                    .py(px(tema::SPACE_1))
+                    .rounded(px(tema::RADIUS))
+                    .bg(pal.panel.to_hsla())
+                    .border_1()
+                    .border_color(if self.named_playlists.name_editing {
+                        pal.renk_1.to_hsla()
+                    } else {
+                        pal.border_default.to_hsla()
+                    })
+                    .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                    .text_color(
+                        if self.named_playlists.name_input.is_empty()
+                            && !self.named_playlists.name_editing
+                        {
+                            pal.text_muted.to_hsla()
+                        } else {
+                            pal.text_body.to_hsla()
+                        },
+                    )
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.named_playlists.name_editing = true;
+                        window.focus(&this.focus_handle, cx);
+                        cx.notify();
+                    }))
+                    .child(SharedString::from(display_input)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(tema::SPACE_1))
+                    .child(action_button(
+                        "named-pl-save",
+                        self.strings.t("player.playlists.save"),
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.save_current_queue_as_named_playlist(cx);
+                        }),
+                    ))
+                    .child(action_button(
+                        "named-pl-import",
+                        self.strings.t("player.playlists.import"),
+                        false,
+                        cx.listener(|this, _, _, cx| this.import_named_playlist_dialog(cx)),
+                    )),
+            );
+
+        if self.named_playlists.lists.is_empty() {
+            card = card.child(
+                div()
+                    .text_size(sp(tema::FONT_SIZE_1 - 3.0))
+                    .text_color(pal.text_muted.to_hsla())
+                    .child(SharedString::from(self.strings.t("player.playlists.empty"))),
+            );
+        } else {
+            for (idx, item) in self.named_playlists.lists.iter().enumerate() {
+                let is_selected = self.named_playlists.selected.as_deref() == Some(&item.name);
+                let row_label = if item.missing > 0 {
+                    crate::i18n::tr_fmt(
+                        "player.playlists.row-missing",
+                        &[
+                            &item.name,
+                            &item.count.to_string(),
+                            &item.missing.to_string(),
+                        ],
+                    )
+                } else {
+                    crate::i18n::tr_fmt(
+                        "player.playlists.row",
+                        &[&item.name, &item.count.to_string()],
+                    )
+                };
+                let sel_name = item.name.clone();
+                let sel_file = item.file.clone();
+                card = card.child(
+                    div()
+                        .id(("named-pl-row", idx))
+                        .px(px(tema::SPACE_2))
+                        .py(px(tema::SPACE_1))
+                        .rounded(px(tema::RADIUS))
+                        .bg(if is_selected {
+                            pal.renk_1.with_alpha(51).to_hsla()
+                        } else {
+                            pal.panel.to_hsla()
+                        })
+                        .border_1()
+                        .border_color(if is_selected {
+                            pal.renk_1.to_hsla()
+                        } else {
+                            pal.border_default.to_hsla()
+                        })
+                        .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                        .text_color(if item.missing > 0 {
+                            pal.danger_text.to_hsla()
+                        } else {
+                            pal.text_body.to_hsla()
+                        })
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.select_named_playlist(sel_name.clone(), sel_file.clone(), cx);
+                        }))
+                        .child(SharedString::from(row_label)),
+                );
+            }
+        }
+
+        if let Some(ref sel) = self.named_playlists.selected {
+            let sel_del = sel.clone();
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(tema::SPACE_1))
+                    .child(action_button(
+                        "named-pl-open",
+                        self.strings.t("player.playlists.open"),
+                        true,
+                        cx.listener(|this, _, _, cx| this.open_named_playlist(cx)),
+                    ))
+                    .child(action_button(
+                        "named-pl-rename",
+                        self.strings.t("player.playlists.rename"),
+                        false,
+                        cx.listener(|this, _, _, cx| this.rename_named_playlist(cx)),
+                    ))
+                    .child(action_button(
+                        "named-pl-export",
+                        self.strings.t("player.playlists.export"),
+                        false,
+                        cx.listener(|this, _, _, cx| this.export_named_playlist_dialog(cx)),
+                    ))
+                    .child(action_button(
+                        "named-pl-delete",
+                        self.strings.t("player.playlists.delete"),
+                        self.named_playlists.confirm_delete.is_some(),
+                        cx.listener(move |this, _, _, cx| {
+                            this.named_playlists.confirm_delete = Some(sel_del.clone());
+                            cx.notify();
+                        }),
+                    )),
+            );
+
+            if let Some(ref pending_del) = self.named_playlists.confirm_delete {
+                let del_name = pending_del.clone();
+                card = card.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(tema::SPACE_1))
+                        .child(action_button(
+                            "named-pl-del-confirm",
+                            crate::i18n::tr_fmt("rust.ui.playlists.confirm_delete", &[pending_del]),
+                            true,
+                            cx.listener(move |this, _, _, cx| {
+                                this.delete_named_playlist(del_name.clone(), cx);
+                            }),
+                        ))
+                        .child(action_button(
+                            "named-pl-del-cancel",
+                            self.strings.t("main.action.cancel"),
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                this.named_playlists.confirm_delete = None;
+                                cx.notify();
+                            }),
+                        )),
+                );
+            }
+
+            if !self.named_playlists.selected_entries.is_empty() {
+                let mut entries_box = div().flex().flex_col().gap(px(2.0)).child(
+                    div()
+                        .text_size(sp(tema::FONT_SIZE_1 - 3.0))
+                        .text_color(pal.text_muted.to_hsla())
+                        .child(SharedString::from(self.strings.t("player.playlists.items"))),
+                );
+                for (i, entry) in self.named_playlists.selected_entries.iter().enumerate() {
+                    let label = crate::playlists_ui::entry_display_name(entry);
+                    let missing = entry.missing;
+                    let target = entry.path.clone();
+                    entries_box = entries_box.child(
+                        div()
+                            .id(("named-pl-entry", i))
+                            .text_size(sp(tema::FONT_SIZE_1 - 3.0))
+                            .text_color(if missing {
+                                pal.danger_text.to_hsla()
+                            } else {
+                                pal.text_body.to_hsla()
+                            })
+                            .when(!missing, |el| {
+                                el.cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_target_string(target.clone(), cx);
+                                    }))
+                            })
+                            .child(SharedString::from(label)),
+                    );
+                }
+                card = card.child(entries_box);
+            }
+        }
+
+        if let Some(ref notice) = self.named_playlists.notice {
+            card = card.child(
+                div()
+                    .text_size(sp(tema::FONT_SIZE_1 - 3.0))
+                    .text_color(pal.renk_1.to_hsla())
+                    .child(SharedString::from(notice.clone())),
+            );
+        }
+
+        card.into_any_element()
+    }
+
+    fn start_subtitle_extract(&mut self, cx: &mut Context<Self>) {
+        if self.subtitle_extract_handle.is_some() {
+            return;
+        }
+        let Some(media) = self.current_media_path.clone() else {
+            self.subtitle_extract_notice = Some(self.strings.t("player.subtitle.novideo"));
+            cx.notify();
+            return;
+        };
+        let handle = crate::subtitles_ui::SubtitleExtractHandle::start(media, 0);
+        self.subtitle_extract_handle = Some(handle);
+        self.subtitle_extract_notice = Some(crate::i18n::tr("rust.ui.subtitles.extracting"));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(120))
+                    .await;
+                let keep = this
+                    .update(cx, |app, cx| {
+                        let Some(ref handle) = app.subtitle_extract_handle else {
+                            return false;
+                        };
+                        match handle.snapshot() {
+                            crate::subtitles_ui::ExtractStatus::Running => true,
+                            crate::subtitles_ui::ExtractStatus::Done(path) => {
+                                app.subtitle_extract_handle = None;
+                                let name = path
+                                    .file_name()
+                                    .map(|s| s.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| path.to_string_lossy().into_owned());
+                                let msg =
+                                    crate::i18n::tr_fmt("rust.ui.subtitles.extracted", &[&name]);
+                                app.subtitle_extract_notice = Some(msg.clone());
+                                app.show_osd(msg);
+                                cx.notify();
+                                false
+                            }
+                            crate::subtitles_ui::ExtractStatus::Canceled => {
+                                app.subtitle_extract_handle = None;
+                                let msg = crate::i18n::tr("rust.ui.subtitles.extract_canceled");
+                                app.subtitle_extract_notice = Some(msg.clone());
+                                app.show_osd(msg);
+                                cx.notify();
+                                false
+                            }
+                            crate::subtitles_ui::ExtractStatus::Failed(err) => {
+                                app.subtitle_extract_handle = None;
+                                app.subtitle_extract_notice = Some(err.clone());
+                                app.show_osd(err);
+                                cx.notify();
+                                false
+                            }
+                        }
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn cancel_subtitle_extract(&mut self, cx: &mut Context<Self>) {
+        if let Some(ref handle) = self.subtitle_extract_handle {
+            handle.cancel();
+            self.subtitle_extract_notice =
+                Some(crate::i18n::tr("rust.ui.subtitles.extract_canceled"));
+            cx.notify();
+        }
+    }
+
+    fn render_subtitle_extract_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let pal = palette();
+        let running = self.subtitle_extract_handle.is_some();
+        let mut card = div()
+            .p(px(tema::SPACE_2))
+            .rounded(px(tema::RADIUS))
+            .bg(pal.surface.to_hsla())
+            .border_1()
+            .border_color(pal.border_default.to_hsla())
+            .flex()
+            .flex_col()
+            .gap(px(tema::SPACE_1))
+            .child(
+                div()
+                    .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(pal.text_label.to_hsla())
+                    .child(crate::i18n::tr("rust.ui.subtitles.extract_title")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(tema::SPACE_1))
+                    .child(action_button(
+                        "sub-extract-run",
+                        crate::i18n::tr("rust.ui.subtitles.extract_btn"),
+                        false,
+                        cx.listener(|this, _, _, cx| this.start_subtitle_extract(cx)),
+                    ))
+                    .when(running, |el| {
+                        el.child(action_button(
+                            "sub-extract-cancel",
+                            self.strings.t("main.action.cancel"),
+                            true,
+                            cx.listener(|this, _, _, cx| this.cancel_subtitle_extract(cx)),
+                        ))
+                    }),
+            );
+        if let Some(ref notice) = self.subtitle_extract_notice {
+            card = card.child(
+                div()
+                    .text_size(sp(tema::FONT_SIZE_1 - 3.0))
+                    .text_color(pal.renk_1.to_hsla())
+                    .child(SharedString::from(notice.clone())),
+            );
+        }
+        card.into_any_element()
+    }
+
+    fn search_online_subtitles(&mut self, cx: &mut Context<Self>) {
+        if self.subtitles_online.searching || self.subtitles_online.downloading {
+            return;
+        }
+        let Some(media) = self.current_media_path.clone() else {
+            self.subtitles_online.notice = Some(self.strings.t("player.subtitle.novideo"));
+            cx.notify();
+            return;
+        };
+        if self.settings.opensubtitles_api_key.trim().is_empty() {
+            self.subtitles_online.notice = Some(self.strings.t("player.subtitle.download.nokey"));
+            cx.notify();
+            return;
+        }
+        self.subtitles_online.searching = true;
+        self.subtitles_online.candidates.clear();
+        self.subtitles_online.notice = Some(self.strings.t("player.subtitle.download.working"));
+        self.subtitles_online
+            .cancel
+            .store(false, std::sync::atomic::Ordering::Release);
+        let sf = self.settings_file.clone();
+        let key = self.settings.opensubtitles_api_key.clone();
+        let ver = self.app_version.clone();
+        let langs = self.settings.subtitle_search_languages.clone();
+        let cancel = Arc::clone(&self.subtitles_online.cancel);
+        cx.notify();
+
+        let task = cx.background_executor().spawn(async move {
+            crate::subtitles_ui::search_subtitles_for_media(
+                &sf, &key, &ver, &media, &langs, &cancel,
+            )
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.subtitles_online.searching = false;
+                if result.outcome == vidshrink_subtitles::SubtitleOutcome::Ok {
+                    app.subtitles_online.candidates = result.candidates;
+                    app.subtitles_online.notice = None;
+                } else {
+                    let msg = crate::subtitles_ui::localize_subtitle_outcome(result.outcome, 0);
+                    app.subtitles_online.notice = Some(msg.clone());
+                    app.show_osd(msg);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn download_online_subtitle(
+        &mut self,
+        candidate: vidshrink_subtitles::SubtitleCandidate,
+        cx: &mut Context<Self>,
+    ) {
+        if self.subtitles_online.downloading {
+            return;
+        }
+        let Some(media) = self.current_media_path.clone() else {
+            self.subtitles_online.notice = Some(self.strings.t("player.subtitle.novideo"));
+            cx.notify();
+            return;
+        };
+        self.subtitles_online.downloading = true;
+        self.subtitles_online
+            .cancel
+            .store(false, std::sync::atomic::Ordering::Release);
+        let sf = self.settings_file.clone();
+        let key = self.settings.opensubtitles_api_key.clone();
+        let ver = self.app_version.clone();
+        let cancel = Arc::clone(&self.subtitles_online.cancel);
+        cx.notify();
+
+        let task = cx.background_executor().spawn(async move {
+            crate::subtitles_ui::download_subtitle_for_media(
+                &sf, &key, &ver, &candidate, &media, &cancel,
+            )
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.subtitles_online.downloading = false;
+                if result.outcome == vidshrink_subtitles::SubtitleOutcome::Ok
+                    && let Some(path) = result.path
+                {
+                    if let Some(ref engine) = app.mpv_engine {
+                        let _ = engine.add_subtitle(&path);
+                    }
+                    let fname = path
+                        .file_name()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.to_string_lossy().into_owned());
+                    let msg = crate::i18n::tr_fmt("player.subtitle.download.done", &[&fname]);
+                    app.subtitles_online.notice = Some(msg.clone());
+                    app.show_osd(msg);
+                } else {
+                    let msg = crate::subtitles_ui::localize_subtitle_outcome(
+                        result.outcome,
+                        result.retry_after_seconds,
+                    );
+                    app.subtitles_online.notice = Some(msg.clone());
+                    app.show_osd(msg);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn render_subtitle_online_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let pal = palette();
+        let has_key = !self.settings.opensubtitles_api_key.trim().is_empty();
+        let busy = self.subtitles_online.searching || self.subtitles_online.downloading;
+
+        let mut card = div()
+            .p(px(tema::SPACE_2))
+            .rounded(px(tema::RADIUS))
+            .bg(pal.surface.to_hsla())
+            .border_1()
+            .border_color(pal.border_default.to_hsla())
+            .flex()
+            .flex_col()
+            .gap(px(tema::SPACE_1))
+            .child(
+                div()
+                    .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(pal.text_label.to_hsla())
+                    .child(SharedString::from(
+                        self.strings.t("player.subtitle.download"),
+                    )),
+            );
+
+        if !has_key {
+            card = card
+                .child(
+                    div()
+                        .text_size(sp(tema::FONT_SIZE_1 - 3.0))
+                        .text_color(pal.text_muted.to_hsla())
+                        .child(SharedString::from(
+                            self.strings.t("player.subtitle.download.nokey"),
+                        )),
+                )
+                .child(action_button(
+                    "sub-online-getkey",
+                    self.strings.t("player.subtitle.download.getkey"),
+                    false,
+                    cx.listener(|_, _, _, _| {
+                        let _ = crate::core_bridges::open_url_in_browser(
+                            vidshrink_subtitles::KEY_PAGE_URL,
+                        );
+                    }),
+                ));
+        } else {
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(tema::SPACE_1))
+                    .child(action_button(
+                        "sub-online-search",
+                        crate::i18n::tr("rust.ui.subtitles.search_btn"),
+                        false,
+                        cx.listener(|this, _, _, cx| this.search_online_subtitles(cx)),
+                    ))
+                    .when(busy, |el| {
+                        el.child(action_button(
+                            "sub-online-cancel",
+                            self.strings.t("main.action.cancel"),
+                            true,
+                            cx.listener(|this, _, _, cx| {
+                                this.subtitles_online
+                                    .cancel
+                                    .store(true, std::sync::atomic::Ordering::Release);
+                                cx.notify();
+                            }),
+                        ))
+                    }),
+            );
+        }
+
+        if let Some(ref notice) = self.subtitles_online.notice {
+            card = card.child(
+                div()
+                    .text_size(sp(tema::FONT_SIZE_1 - 3.0))
+                    .text_color(pal.renk_1.to_hsla())
+                    .child(SharedString::from(notice.clone())),
+            );
+        }
+
+        for (idx, cand) in self.subtitles_online.candidates.iter().take(10).enumerate() {
+            let title = if !cand.release.is_empty() {
+                format!("[{}] {}", cand.language, cand.release)
+            } else {
+                format!("[{}] {}", cand.language, cand.file_name)
+            };
+            let cand_clone = cand.clone();
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(tema::SPACE_1))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(sp(tema::FONT_SIZE_1 - 3.0))
+                            .text_color(pal.text_body.to_hsla())
+                            .child(SharedString::from(title)),
+                    )
+                    .child(action_button(
+                        ("sub-online-dl", idx),
+                        crate::i18n::tr("rust.ui.subtitles.download_btn"),
+                        false,
+                        cx.listener(move |this, _, _, cx| {
+                            this.download_online_subtitle(cand_clone.clone(), cx);
+                        }),
+                    )),
+            );
+        }
+
+        card.into_any_element()
     }
 }

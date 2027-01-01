@@ -10,11 +10,13 @@ mod i18n;
 mod instance;
 mod mpris_bridge;
 mod playlist;
+mod playlists_ui;
 mod recorder;
 mod recorder_helpers;
 mod recorder_targets;
 mod shrink;
 mod storage;
+mod subtitles_ui;
 mod update_ui;
 
 use app::VidShrinkApp;

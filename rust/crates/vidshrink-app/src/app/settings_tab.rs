@@ -707,6 +707,7 @@ impl VidShrinkApp {
             )
             .child(update_section)
             .child(self.render_output_name_section(cx))
+            .child(self.render_opensubtitles_section(cx))
             .child(self.render_userdata_section(cx))
             .child(self.render_support_section(cx))
             .child(self.render_performance_section(cx))
@@ -1505,6 +1506,333 @@ impl VidShrinkApp {
             );
         }
 
+        card.into_any_element()
+    }
+
+    pub(super) fn save_opensubtitles_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings.opensubtitles_api_key = self.subtitles_online.api_key_text.trim().to_string();
+        self.settings.opensubtitles_username =
+            self.subtitles_online.username_text.trim().to_string();
+        let langs = self.subtitles_online.languages_text.trim().to_string();
+        self.settings.subtitle_search_languages = if langs.is_empty() {
+            "tr,en".to_string()
+        } else {
+            langs
+        };
+        self.subtitles_online.api_key_editing = false;
+        self.subtitles_online.username_editing = false;
+        self.subtitles_online.languages_editing = false;
+        self.persist_settings();
+        cx.notify();
+    }
+
+    pub(super) fn sign_in_opensubtitles(&mut self, cx: &mut Context<Self>) {
+        if self.subtitles_online.signing_in {
+            return;
+        }
+        self.save_opensubtitles_settings(cx);
+        let api_key = self.settings.opensubtitles_api_key.clone();
+        let username = self.settings.opensubtitles_username.clone();
+        let password = std::mem::take(&mut self.subtitles_online.password_text);
+        self.subtitles_online.password_editing = false;
+        if api_key.is_empty() {
+            self.subtitles_online.account_notice =
+                Some(self.strings.t("player.subtitle.download.nokey"));
+            cx.notify();
+            return;
+        }
+        self.subtitles_online.signing_in = true;
+        self.subtitles_online.account_notice =
+            Some(self.strings.t("settings-tab.opensubtitles.signingin"));
+        let sf = self.settings_file.clone();
+        let ver = self.app_version.clone();
+        let cancel = Arc::clone(&self.subtitles_online.cancel);
+        cancel.store(false, std::sync::atomic::Ordering::Release);
+        cx.notify();
+
+        let task = cx.background_executor().spawn(async move {
+            let client = crate::subtitles_ui::open_subtitles_client(&sf, &api_key, &ver);
+            client.login(&username, &password, &cancel)
+        });
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.subtitles_online.signing_in = false;
+                let msg = if res.outcome == vidshrink_subtitles::SubtitleOutcome::Ok {
+                    crate::i18n::tr_fmt(
+                        "settings-tab.opensubtitles.signedin",
+                        &[&app.settings.opensubtitles_username],
+                    )
+                } else {
+                    app.strings.t("settings-tab.opensubtitles.signinfailed")
+                };
+                app.subtitles_online.account_notice = Some(msg.clone());
+                app.show_osd(msg);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn sign_out_opensubtitles(&mut self, cx: &mut Context<Self>) {
+        let client = crate::subtitles_ui::open_subtitles_client(
+            &self.settings_file,
+            &self.settings.opensubtitles_api_key,
+            &self.app_version,
+        );
+        client.sign_out();
+        let msg = self.strings.t("settings-tab.opensubtitles.signedout");
+        self.subtitles_online.account_notice = Some(msg.clone());
+        self.show_osd(msg);
+        cx.notify();
+    }
+
+    fn render_opensubtitles_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let pal = palette();
+        let has_session = crate::subtitles_ui::open_subtitles_client(
+            &self.settings_file,
+            &self.settings.opensubtitles_api_key,
+            &self.app_version,
+        )
+        .has_session();
+        let key_display = if self.subtitles_online.api_key_editing {
+            format!("{}|", self.subtitles_online.api_key_text)
+        } else if self.subtitles_online.api_key_text.is_empty() {
+            self.strings.t("settings-tab.opensubtitles.label")
+        } else {
+            "••••••••••••".to_string()
+        };
+        let user_display = if self.subtitles_online.username_editing {
+            format!("{}|", self.subtitles_online.username_text)
+        } else if self.subtitles_online.username_text.is_empty() {
+            self.strings.t("settings-tab.opensubtitles.user")
+        } else {
+            self.subtitles_online.username_text.clone()
+        };
+        let pass_masked: String = "•".repeat(self.subtitles_online.password_text.chars().count());
+        let pass_display = if self.subtitles_online.password_editing {
+            format!("{pass_masked}|")
+        } else if pass_masked.is_empty() {
+            self.strings.t("settings-tab.opensubtitles.password")
+        } else {
+            pass_masked
+        };
+        let langs_display = if self.subtitles_online.languages_editing {
+            format!("{}|", self.subtitles_online.languages_text)
+        } else {
+            self.subtitles_online.languages_text.clone()
+        };
+
+        let mut card = div()
+            .p(px(tema::SPACE_3))
+            .rounded(px(tema::RADIUS))
+            .bg(pal.panel.to_hsla())
+            .border_1()
+            .border_color(pal.border_default.to_hsla())
+            .flex()
+            .flex_col()
+            .gap(px(tema::SPACE_2))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(tema::SPACE_2))
+                    .child(
+                        div()
+                            .text_size(sp(tema::FONT_SIZE_2))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text_body.to_hsla())
+                            .child(SharedString::from(
+                                self.strings.t("settings-tab.opensubtitles.label"),
+                            )),
+                    )
+                    .child(action_button(
+                        "set-osub-getkey",
+                        self.strings.t("settings-tab.opensubtitles.get"),
+                        false,
+                        cx.listener(|_, _, _, _| {
+                            let _ = crate::core_bridges::open_url_in_browser(
+                                vidshrink_subtitles::KEY_PAGE_URL,
+                            );
+                        }),
+                    )),
+            )
+            .child(
+                div()
+                    .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                    .text_color(pal.text_muted.to_hsla())
+                    .child(SharedString::from(
+                        self.strings.t("settings-tab.opensubtitles.hint"),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(tema::SPACE_2))
+                    .child(
+                        div()
+                            .id("set-osub-key-input")
+                            .min_w(px(220.0))
+                            .px(px(tema::SPACE_2))
+                            .py(px(tema::SPACE_1))
+                            .rounded(px(tema::RADIUS))
+                            .bg(pal.surface.to_hsla())
+                            .border_1()
+                            .border_color(if self.subtitles_online.api_key_editing {
+                                pal.renk_1.to_hsla()
+                            } else {
+                                pal.border_default.to_hsla()
+                            })
+                            .text_size(sp(tema::FONT_SIZE_1 - 1.0))
+                            .text_color(pal.text_body.to_hsla())
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.output_name_editing = false;
+                                this.subtitles_online.api_key_editing = true;
+                                this.subtitles_online.username_editing = false;
+                                this.subtitles_online.password_editing = false;
+                                this.subtitles_online.languages_editing = false;
+                                window.focus(&this.focus_handle, cx);
+                                cx.notify();
+                            }))
+                            .child(SharedString::from(key_display)),
+                    )
+                    .child(
+                        div()
+                            .id("set-osub-lang-input")
+                            .min_w(px(120.0))
+                            .px(px(tema::SPACE_2))
+                            .py(px(tema::SPACE_1))
+                            .rounded(px(tema::RADIUS))
+                            .bg(pal.surface.to_hsla())
+                            .border_1()
+                            .border_color(if self.subtitles_online.languages_editing {
+                                pal.renk_1.to_hsla()
+                            } else {
+                                pal.border_default.to_hsla()
+                            })
+                            .text_size(sp(tema::FONT_SIZE_1 - 1.0))
+                            .text_color(pal.text_body.to_hsla())
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.output_name_editing = false;
+                                this.subtitles_online.api_key_editing = false;
+                                this.subtitles_online.username_editing = false;
+                                this.subtitles_online.password_editing = false;
+                                this.subtitles_online.languages_editing = true;
+                                window.focus(&this.focus_handle, cx);
+                                cx.notify();
+                            }))
+                            .child(SharedString::from(langs_display)),
+                    )
+                    .child(action_button(
+                        "set-osub-save",
+                        self.strings.t("main.preset.save"),
+                        false,
+                        cx.listener(|this, _, _, cx| this.save_opensubtitles_settings(cx)),
+                    )),
+            )
+            .child(
+                div()
+                    .text_size(sp(tema::FONT_SIZE_1 - 1.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(pal.text_body.to_hsla())
+                    .child(SharedString::from(
+                        self.strings.t("settings-tab.opensubtitles.account"),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(tema::SPACE_2))
+                    .child(
+                        div()
+                            .id("set-osub-user-input")
+                            .min_w(px(160.0))
+                            .px(px(tema::SPACE_2))
+                            .py(px(tema::SPACE_1))
+                            .rounded(px(tema::RADIUS))
+                            .bg(pal.surface.to_hsla())
+                            .border_1()
+                            .border_color(if self.subtitles_online.username_editing {
+                                pal.renk_1.to_hsla()
+                            } else {
+                                pal.border_default.to_hsla()
+                            })
+                            .text_size(sp(tema::FONT_SIZE_1 - 1.0))
+                            .text_color(pal.text_body.to_hsla())
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.output_name_editing = false;
+                                this.subtitles_online.api_key_editing = false;
+                                this.subtitles_online.username_editing = true;
+                                this.subtitles_online.password_editing = false;
+                                this.subtitles_online.languages_editing = false;
+                                window.focus(&this.focus_handle, cx);
+                                cx.notify();
+                            }))
+                            .child(SharedString::from(user_display)),
+                    )
+                    .child(
+                        div()
+                            .id("set-osub-pass-input")
+                            .min_w(px(160.0))
+                            .px(px(tema::SPACE_2))
+                            .py(px(tema::SPACE_1))
+                            .rounded(px(tema::RADIUS))
+                            .bg(pal.surface.to_hsla())
+                            .border_1()
+                            .border_color(if self.subtitles_online.password_editing {
+                                pal.renk_1.to_hsla()
+                            } else {
+                                pal.border_default.to_hsla()
+                            })
+                            .text_size(sp(tema::FONT_SIZE_1 - 1.0))
+                            .text_color(pal.text_body.to_hsla())
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.output_name_editing = false;
+                                this.subtitles_online.api_key_editing = false;
+                                this.subtitles_online.username_editing = false;
+                                this.subtitles_online.password_editing = true;
+                                this.subtitles_online.languages_editing = false;
+                                window.focus(&this.focus_handle, cx);
+                                cx.notify();
+                            }))
+                            .child(SharedString::from(pass_display)),
+                    )
+                    .child(action_button(
+                        "set-osub-signin",
+                        self.strings.t("settings-tab.opensubtitles.signin"),
+                        false,
+                        cx.listener(|this, _, _, cx| this.sign_in_opensubtitles(cx)),
+                    ))
+                    .when(has_session, |el| {
+                        el.child(action_button(
+                            "set-osub-signout",
+                            self.strings.t("settings-tab.opensubtitles.signout"),
+                            false,
+                            cx.listener(|this, _, _, cx| this.sign_out_opensubtitles(cx)),
+                        ))
+                    }),
+            );
+
+        if let Some(ref notice) = self.subtitles_online.account_notice {
+            card = card.child(
+                div()
+                    .text_size(sp(tema::FONT_SIZE_1 - 2.0))
+                    .text_color(pal.renk_1.to_hsla())
+                    .child(SharedString::from(notice.clone())),
+            );
+        }
         card.into_any_element()
     }
 }
